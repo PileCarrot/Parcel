@@ -1278,7 +1278,50 @@ class App(tk.Tk):
             self.replan()
             self.status.set(f'已保存大类：{category}')
 
-        d.footer(save)
+        def delete_category():
+            category = existing.get()
+            if not category:
+                mb.showinfo('删除大类', '请先选择要删除的大类。', parent=d)
+                return
+            tasks = [task for task in self.data['tasks'] if task.get('category') == category]
+            if tasks:
+                targets = [target for target in categories if target != category]
+                if not targets:
+                    mb.showinfo('删除大类', '请先新增一个大类，用于接收这些待办。', parent=d)
+                    return
+                move = Dialog(d, '移动待办并删除大类')
+                target = move.field('目标大类', '', targets)
+                target.configure(state='readonly')
+                label(move.body, f'请选择“{category}”中的 {len(tasks)} 条待办要移到哪里。',
+                      color=MUTED, wraplength=420, justify='left').grid(
+                          row=move.column, column=0, columnspan=2, sticky='w', pady=(8, 0))
+
+                def confirm():
+                    if not target.get():
+                        mb.showwarning('移动待办', '请选择目标大类。', parent=move)
+                        return
+                    move.result = target.get()
+                    move.destroy()
+
+                move.footer(confirm, '移动并删除')
+                target.focus_set()
+                d.wait_window(move)
+                if not d.winfo_exists():
+                    return
+                d.grab_set()
+                if move.result is None:
+                    return
+                for task in tasks:
+                    task['category'] = move.result
+            elif not mb.askyesno('删除大类', f'删除空大类“{category}”？', parent=d):
+                return
+            categories.remove(category)
+            priorities.pop(category, None)
+            d.destroy()
+            self.replan()
+            self.status.set(f'已删除大类：{category}')
+
+        d.footer(save, secondary=('删除大类…', delete_category))
 
     def complete_task(self, task):
         if self.data.get('active') and self.data['active']['task_id'] == task['id']:
