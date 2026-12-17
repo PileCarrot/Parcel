@@ -27,6 +27,8 @@ struct WorkTask: Codable, Identifiable, Equatable {
     var segment = 30
     var priority = 2
     var isOptional: Bool?
+    /// Never done this kind of work before: plan with `Settings.unfamiliarFactor` instead of the usual factor.
+    var unfamiliar: Bool?
     var energy = Energy.medium
     var kind = TaskKind.other
     var earliest: Date?
@@ -124,6 +126,11 @@ struct Settings: Codable, Equatable {
     var windDown = 22 * 60 + 30
     /// Today's cap is multiplied by this after focus between 01:00 and 05:00.
     var lateNightFactor = 0.7
+    /// Estimates are minimums: plan this many times the estimate, unless past tasks in the
+    /// same category show the real ratio.
+    var estimateFactor = 1.5
+    /// Factor for unfamiliar work (`WorkTask.unfamiliar`).
+    var unfamiliarFactor = 2.5
 
     func minutes(for mode: FocusMode) -> Int {
         switch mode {
@@ -153,7 +160,8 @@ struct Settings: Codable, Equatable {
             zip(sorted, sorted.dropFirst()).allSatisfy { $0.end <= $1.start } &&
             (0...40).contains(dailyPomodoroCap) && (0.1...1).contains(fillRatio) &&
             (0..<1440).contains(peakFrom) && (1...1440).contains(peakUntil) && peakFrom < peakUntil &&
-            (1...1440).contains(windDown) && (0.1...1).contains(lateNightFactor)
+            (1...1440).contains(windDown) && (0.1...1).contains(lateNightFactor) &&
+            (1...4).contains(estimateFactor) && (1...5).contains(unfamiliarFactor)
     }
 }
 
@@ -176,6 +184,8 @@ extension Settings {
         peakUntil = try c.decodeIfPresent(Int.self, forKey: .peakUntil) ?? d.peakUntil
         windDown = try c.decodeIfPresent(Int.self, forKey: .windDown) ?? d.windDown
         lateNightFactor = try c.decodeIfPresent(Double.self, forKey: .lateNightFactor) ?? d.lateNightFactor
+        estimateFactor = try c.decodeIfPresent(Double.self, forKey: .estimateFactor) ?? d.estimateFactor
+        unfamiliarFactor = try c.decodeIfPresent(Double.self, forKey: .unfamiliarFactor) ?? d.unfamiliarFactor
     }
 }
 
@@ -194,9 +204,32 @@ struct ParcelData: Codable, Equatable {
         tasks.filter { $0.parentTaskID == task.id }
     }
 
+    /// Minutes still planned for a task: the estimate with its buffer, minus work done.
     func remaining(_ task: WorkTask) -> Int {
         if task.status == .done { return 0 }
-        return max(0, task.estimate - workedSeconds(for: task) / 60)
+        return max(0, plannedMinutes(task) - workedSeconds(for: task) / 60)
+    }
+
+    /// The estimate is the least it could take; plan for what it usually takes.
+    func plannedMinutes(_ task: WorkTask) -> Int {
+        Int((Double(task.estimate) * estimateFactor(for: task)).rounded(.up))
+    }
+
+    func estimateFactor(for task: WorkTask) -> Double {
+        if task.unfamiliar == true { return settings.unfamiliarFactor }
+        return learnedFactor(category: task.category) ?? settings.estimateFactor
+    }
+
+    /// Median of worked ÷ estimated time over finished, familiar tasks in a category,
+    /// once there are at least two of them. Kept between 1 and 3.
+    func learnedFactor(category: String?) -> Double? {
+        let ratios = tasks.filter { task in
+            task.status == .done && task.unfamiliar != true && task.category == category && subtasks(of: task).isEmpty
+        }.map { Double(workedSeconds(for: $0)) / 60 / Double($0.estimate) }.filter { $0 > 0 }.sorted()
+        guard ratios.count >= 2 else { return nil }
+        let mid = ratios.count / 2
+        let median = ratios.count % 2 == 0 ? (ratios[mid - 1] + ratios[mid]) / 2 : ratios[mid]
+        return min(3, max(1, median))
     }
 
     func workedSeconds(for task: WorkTask) -> Int {

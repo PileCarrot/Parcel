@@ -13,7 +13,9 @@ enum Scheduler {
     // - a daily budget: the smaller of the pomodoro cap and fillRatio of the day's free time,
     //   minus focus already done or planned that day; today's cap shrinks after a late night
     // - demanding tasks (high energy or output) go to peak hours, unless due by the end of the day
-    // - only tasks with a deadline get a warning when they don't fit; the rest wait quietly
+    // - only required tasks with a deadline get a warning when they don't fit; the rest wait quietly
+    // - optional tasks come after required ones
+    // - task lengths include the estimate buffer (ParcelData.plannedMinutes)
     static func generate(_ data: ParcelData, now: Date = .now, calendar: Calendar = .current) -> SchedulePreview {
         let settings = data.settings
         var result = SchedulePreview(blocks: data.plan.filter { $0.start < now })
@@ -29,7 +31,8 @@ enum Scheduler {
         let groupIDs = Set(data.tasks.compactMap(\.parentTaskID))
         let tasks = data.tasks.filter { !groupIDs.contains($0.id) && data.remaining($0) > 0 }
         var remaining = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, data.remaining($0)) })
-        var urgency = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, min($0.due ?? horizon, horizon)) })
+        // Real deadlines, even past the horizon, rank ahead of tasks without one.
+        var urgency = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0.due ?? .distantFuture) })
         for _ in tasks {
             var changed = false
             for task in tasks {
@@ -43,7 +46,7 @@ enum Scheduler {
             if !changed { break }
         }
         let ordered = tasks.sorted { a, b in
-            if urgency[a.id] != urgency[b.id] { return urgency[a.id, default: horizon] < urgency[b.id, default: horizon] }
+            if urgency[a.id] != urgency[b.id] { return urgency[a.id, default: .distantFuture] < urgency[b.id, default: .distantFuture] }
             if a.priority != b.priority { return a.priority > b.priority }
             if a.energy != b.energy {
                 if a.energy == settings.preferredEnergy { return true }
@@ -109,7 +112,7 @@ enum Scheduler {
         }
 
         for task in ordered where remaining[task.id, default: 0] > 0 {
-            guard let due = task.due else { continue }
+            guard let due = task.due, task.isOptional != true else { continue }
             let reason: String
             if task.dependencies.contains(where: { completion[$0] == nil }) { reason = "前置任务未排完" }
             else if due <= now { reason = "已过截止日期" }
@@ -149,14 +152,19 @@ enum Scheduler {
         }
     }
 
-    private static func pick(_ candidates: [WorkTask], at cursor: Date, dayEnd: Date,
+    private static func pick(_ all: [WorkTask], at cursor: Date, dayEnd: Date,
                              settings: Settings, calendar: Calendar) -> WorkTask? {
+        // Optional tasks only get what required ones leave over.
+        let required = all.filter { $0.isOptional != true }
+        let candidates = required.isEmpty ? all : required
+        // Whatever is due by the end of the day goes first, in deadline order.
+        if let urgent = candidates.first(where: { $0.due.map { $0 <= dayEnd } ?? false }) { return urgent }
         let parts = calendar.dateComponents([.hour, .minute], from: cursor)
         let demanding = { (task: WorkTask) in task.energy == .high || task.kind == .output }
         if settings.isPeak(minute: (parts.hour ?? 0) * 60 + (parts.minute ?? 0)) {
             return candidates.first(where: demanding) ?? candidates.first
         }
-        return candidates.first { !demanding($0) || ($0.due.map { $0 <= dayEnd } ?? false) } ?? candidates.first
+        return candidates.first { !demanding($0) } ?? candidates.first
     }
 
     private static func boundary(_ minutes: Int, on day: Date, calendar: Calendar) -> Date? {

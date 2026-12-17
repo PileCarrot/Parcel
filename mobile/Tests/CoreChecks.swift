@@ -19,6 +19,7 @@ struct CoreChecks {
         let fixed = FixedEvent(title: "会议", start: now.addingTimeInterval(30 * 60),
                                end: now.addingTimeInterval(60 * 60))
         var data = ParcelData(tasks: [second, first], events: [fixed], active: session)
+        data.settings.estimateFactor = 1
         var progress = data
         progress.records = [FocusRecord(taskID: first.id, seconds: 60)]
         precondition(progress.pomodoroCount(for: first) == "0")
@@ -71,6 +72,7 @@ struct CoreChecks {
             var s = Settings()
             s.dailyPomodoroCap = 0
             s.fillRatio = 1
+            s.estimateFactor = 1
             change(&s)
             return s
         }
@@ -119,6 +121,15 @@ struct CoreChecks {
         data = ParcelData(tasks: [hard, easy], settings: open { _ in })
         precondition(Scheduler.generate(data, now: at(15), calendar: calendar).blocks.first?.taskID == hard.id)
         precondition(Scheduler.generate(data, now: at(9), calendar: calendar).blocks.first?.taskID == easy.id)
+        // ... unless the light one is due today.
+        data.tasks[1].due = at(20)
+        precondition(Scheduler.generate(data, now: at(15), calendar: calendar).blocks.first?.taskID == easy.id)
+
+        // A deadline beyond the 21-day horizon still ranks ahead of a task without one.
+        let later = WorkTask(title: "下月截止", estimate: 25, segment: 25, priority: 1, due: at(9, plusDays: 30))
+        let open1 = WorkTask(title: "没有截止", estimate: 25, segment: 25, priority: 3)
+        data = ParcelData(tasks: [open1, later], settings: open { _ in })
+        precondition(Scheduler.generate(data, now: at(9), calendar: calendar).blocks.first?.taskID == later.id)
 
         // Missed or overflowing work without a deadline waits quietly; a deadline at risk still warns.
         let someday = WorkTask(title: "以后再说", estimate: 10000, segment: 25)
@@ -127,10 +138,41 @@ struct CoreChecks {
         data.tasks[0].due = at(10, plusDays: 1)
         precondition(Scheduler.generate(data, now: at(9), calendar: calendar).warnings.contains { $0.contains("截止前的可用时间不足") })
 
+        // Estimates are minimums: plan 1.5x, 2.5x for unfamiliar work, or what past tasks in the category took.
+        var buffered = ParcelData(tasks: [WorkTask(title: "画情绪板", category: "设计", estimate: 100)])
+        precondition(buffered.remaining(buffered.tasks[0]) == 150)
+        buffered.tasks[0].unfamiliar = true
+        precondition(buffered.remaining(buffered.tasks[0]) == 250)
+        buffered.tasks[0].unfamiliar = nil
+        let past = [WorkTask(title: "旧情绪板", category: "设计", status: .done, estimate: 100),
+                    WorkTask(title: "旧草图", category: "设计", status: .done, estimate: 100),
+                    WorkTask(title: "陌生的", category: "设计", status: .done, estimate: 100, unfamiliar: true)]
+        buffered.tasks += past
+        buffered.records = [FocusRecord(taskID: past[0].id, seconds: 120 * 60), FocusRecord(taskID: past[1].id, seconds: 140 * 60),
+                            FocusRecord(taskID: past[2].id, seconds: 400 * 60)]
+        precondition(abs(buffered.learnedFactor(category: "设计")! - 1.3) < 1e-9)
+        precondition(buffered.remaining(buffered.tasks[0]) == 130)
+        precondition(buffered.learnedFactor(category: "金融") == nil)
+        // Work beyond the estimate stays startable while it is inside the buffer.
+        buffered.records.append(FocusRecord(taskID: buffered.tasks[0].id, seconds: 100 * 60))
+        precondition(buffered.remaining(buffered.tasks[0]) == 30)
+
+        // Optional tasks come after required ones, even with an earlier deadline, and never warn.
+        let maybe = WorkTask(title: "备选申请", estimate: 50, segment: 25, isOptional: true, due: at(12, plusDays: 1))
+        let must = WorkTask(title: "必做", estimate: 50, segment: 25)
+        data = ParcelData(tasks: [maybe, must], settings: open { $0.dailyPomodoroCap = 2 })
+        plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks
+        precondition(plan.prefix(2).allSatisfy { $0.taskID == must.id })
+        precondition(plan.contains { $0.taskID == maybe.id })
+        data.tasks[0].due = at(9.5)
+        data.tasks[0].estimate = 500
+        precondition(Scheduler.generate(data, now: at(9), calendar: calendar).warnings.isEmpty)
+
         // Backups made before v1 decode with the new defaults; invalid settings are rejected.
         var old = try JSONSerialization.jsonObject(with: ParcelData().encoded()) as! [String: Any]
         var oldSettings = old["settings"] as! [String: Any]
-        for key in ["windows", "dailyPomodoroCap", "fillRatio", "peakFrom", "peakUntil", "windDown", "lateNightFactor"] {
+        for key in ["windows", "dailyPomodoroCap", "fillRatio", "peakFrom", "peakUntil", "windDown", "lateNightFactor",
+                    "estimateFactor", "unfamiliarFactor"] {
             oldSettings.removeValue(forKey: key)
         }
         old["settings"] = oldSettings
