@@ -85,10 +85,18 @@ struct CoreChecks {
         precondition(minutes(plan, from: today.0, to: today.1) == 50)
         precondition(minutes(plan, from: at(24), to: at(48)) == 50)
 
-        // Fill ratio: half of a two-hour window.
-        data.settings = open { $0.windows = [TimeWindow(start: 9 * 60, end: 11 * 60)]; $0.fillRatio = 0.5 }
+        // Today, the fill ratio applies only to the time left.
+        data.settings = open { $0.fillRatio = 0.5 }
+        precondition(minutes(Scheduler.generate(data, now: at(18), calendar: calendar).blocks, from: today.0, to: today.1) == 90)
+        // Focus done this morning is already behind us: it doesn't shrink the share of the evening.
+        data.records = [FocusRecord(taskID: nil, date: at(10), seconds: 3600)]
+        precondition(minutes(Scheduler.generate(data, now: at(18), calendar: calendar).blocks, from: today.0, to: today.1) == 90)
+        data.records = []
+
+        // Fill ratio: half of a three-hour window.
+        data.settings = open { $0.windows = [TimeWindow(start: 9 * 60, end: 12 * 60)]; $0.fillRatio = 0.5 }
         plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks
-        precondition(minutes(plan, from: today.0, to: today.1) == 60)
+        precondition(minutes(plan, from: today.0, to: today.1) == 90)
 
         // Focus already recorded today counts against the budget; a late night cuts today's cap by 30%.
         data.settings = open { $0.dailyPomodoroCap = 4 }
@@ -106,24 +114,99 @@ struct CoreChecks {
         precondition(plan.allSatisfy { ($0.start >= at(10) && $0.end <= at(12)) || ($0.start >= at(20) && $0.end <= at(22.5)) })
         precondition(plan.contains { $0.start >= at(20) })
 
-        // Peak hours: a demanding task waits for the peak, unless it is due today.
+        // The budget goes to the peak hours (15:00–19:30) first.
+        data = ParcelData(tasks: [long], settings: open { $0.dailyPomodoroCap = 2 })
+        plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks.filter { $0.start < today.1 }
+        precondition(plan.count == 2 && plan.allSatisfy { $0.start >= at(15) && $0.end <= at(19.5) })
+
         // Off-peak, the less important light task goes first ...
+        let morning = { (s: inout Settings) in s.windows = [TimeWindow(start: 9 * 60, end: 12 * 60)] }
         var hard = WorkTask(title: "写报告", estimate: 50, segment: 25, priority: 3, energy: .high)
         var easy = WorkTask(title: "整理资料", estimate: 50, segment: 25, priority: 1)
-        data = ParcelData(tasks: [hard, easy], settings: open { _ in })
+        data = ParcelData(tasks: [hard, easy], settings: open(morning))
         precondition(Scheduler.generate(data, now: at(9), calendar: calendar).blocks.first?.taskID == easy.id)
-        // ... unless the demanding one is due today.
+        // ... unless the demanding one is due today, even when the peak comes first.
         data.tasks[0].due = at(12)
         precondition(Scheduler.generate(data, now: at(9), calendar: calendar).blocks.first?.taskID == hard.id)
+        data.settings = open { $0.dailyPomodoroCap = 2 }
+        plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks
+        precondition(plan.prefix(2).allSatisfy { $0.taskID == hard.id && $0.end <= at(12) })
         // In the peak, the less important demanding task goes first.
         hard.priority = 1
         easy.priority = 3
-        data = ParcelData(tasks: [hard, easy], settings: open { _ in })
-        precondition(Scheduler.generate(data, now: at(15), calendar: calendar).blocks.first?.taskID == hard.id)
+        data = ParcelData(tasks: [hard, easy], settings: open { $0.dailyPomodoroCap = 1 })
+        plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks.filter { $0.start < today.1 }
+        precondition(plan.count == 1 && plan[0].taskID == hard.id && plan[0].start >= at(15))
+        data.settings = open(morning)
         precondition(Scheduler.generate(data, now: at(9), calendar: calendar).blocks.first?.taskID == easy.id)
         // ... unless the light one is due today.
+        data.settings = open { _ in }
         data.tasks[1].due = at(20)
         precondition(Scheduler.generate(data, now: at(15), calendar: calendar).blocks.first?.taskID == easy.id)
+
+        // No block shorter than 15 minutes just to use up the budget.
+        data = ParcelData(tasks: [long], settings: open { $0.dailyPomodoroCap = 1; $0.work = 25 })
+        data.records = [FocusRecord(taskID: nil, date: at(8), seconds: 15 * 60)]
+        precondition(Scheduler.generate(data, now: at(9), calendar: calendar).blocks.allSatisfy { $0.start >= at(24) })
+        data.records = [FocusRecord(taskID: nil, date: at(8), seconds: 10 * 60)]
+        precondition(minutes(Scheduler.generate(data, now: at(9), calendar: calendar).blocks, from: today.0, to: today.1) == 15)
+
+        // Chores get no buffer and don't use the focus budget.
+        let cook = WorkTask(title: "买菜做饭", estimate: 90, segment: 90, kind: .chore, due: at(20))
+        data = ParcelData(tasks: [cook, long], settings: open { $0.dailyPomodoroCap = 6 })
+        precondition(data.remaining(data.tasks[0]) == 90)
+        plan = Scheduler.generate(data, now: at(16), calendar: calendar).blocks
+        precondition(minutes(plan.filter { $0.taskID == cook.id }, from: today.0, to: today.1) == 90)
+        precondition(minutes(plan.filter { $0.taskID == long.id }, from: today.0, to: today.1) == 150)
+        // ... and chore time already done doesn't count as focus either.
+        data.records = [FocusRecord(taskID: cook.id, date: at(10), seconds: 3600)]
+        precondition(minutes(Scheduler.generate(data, now: at(16), calendar: calendar).blocks.filter { $0.taskID == long.id },
+                             from: today.0, to: today.1) == 150)
+        // ... so they still fit when the day's focus is used up.
+        data.records = [FocusRecord(taskID: nil, date: at(10), seconds: 150 * 60)]
+        precondition(minutes(Scheduler.generate(data, now: at(16), calendar: calendar).blocks.filter { $0.taskID == cook.id },
+                             from: today.0, to: today.1) == 90)
+
+        // ... but they do take free time, so the fill-ratio share shrinks: half of 3 hours, minus half of a 30-minute chore.
+        data = ParcelData(tasks: [WorkTask(title: "倒垃圾", estimate: 30, segment: 30, kind: .chore, due: at(21)), long],
+                          settings: open { $0.fillRatio = 0.5 })
+        plan = Scheduler.generate(data, now: at(18), calendar: calendar).blocks.filter { $0.taskID == long.id }
+        precondition(minutes(plan, from: today.0, to: today.1) == 75)
+
+        // Blocks from different passes still keep a break between them.
+        data = ParcelData(tasks: [WorkTask(title: "长任务", estimate: 2000, segment: 30)], settings: open { _ in })
+        plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks
+        precondition(plan.contains { $0.end == at(19.5) })
+        precondition(zip(plan, plan.dropFirst()).allSatisfy { $1.start.timeIntervalSince($0.end) >= Double(data.settings.breakMinutes * 60) })
+
+        // A prerequisite split between the peak and the morning is done only after its last block.
+        let prep = WorkTask(title: "前置", estimate: 100, segment: 25)
+        let follow = WorkTask(title: "后续", estimate: 25, segment: 25, dependencies: [prep.id])
+        data = ParcelData(tasks: [prep, follow], settings: open {
+            $0.windows = [TimeWindow(start: 9 * 60, end: 12 * 60), TimeWindow(start: 15 * 60, end: 16 * 60)]
+        })
+        plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks
+        precondition(plan.filter { $0.taskID == prep.id }.contains { $0.start >= at(15) })
+        precondition(plan.first { $0.taskID == follow.id }!.start >= plan.filter { $0.taskID == prep.id }.last!.end)
+
+        // Work without a deadline: planned a week ahead at most, and one category takes at most half a day.
+        let parcelA = WorkTask(title: "开发 A", category: "Parcel", estimate: 5000, segment: 25)
+        let parcelB = WorkTask(title: "开发 B", category: "Parcel", estimate: 5000, segment: 25)
+        let resume = WorkTask(title: "简历", category: "求职", estimate: 5000, segment: 25, priority: 1)
+        data = ParcelData(tasks: [parcelA, parcelB, resume], settings: open { $0.dailyPomodoroCap = 4 })
+        plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks
+        let parcelIDs: Set = [parcelA.id, parcelB.id]
+        for offset in 0..<7 {
+            let dayPlan = plan.filter { $0.start >= at(0, plusDays: offset) && $0.start < at(24, plusDays: offset) }
+            precondition(minutes(dayPlan.filter { parcelIDs.contains($0.taskID) }, from: at(0, plusDays: offset), to: at(24, plusDays: offset)) == 50)
+            precondition(minutes(dayPlan.filter { $0.taskID == resume.id }, from: at(0, plusDays: offset), to: at(24, plusDays: offset)) == 50)
+        }
+        precondition(plan.allSatisfy { $0.start < at(0, plusDays: Scheduler.openTaskDays) })
+        // A deadline lifts both limits.
+        data.tasks[0].due = at(12, plusDays: 10)
+        plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks
+        precondition(minutes(plan.filter { $0.taskID == parcelA.id }, from: today.0, to: today.1) == 100)
+        precondition(plan.contains { $0.start >= at(0, plusDays: Scheduler.openTaskDays) })
 
         // A deadline beyond the 21-day horizon still ranks ahead of a task without one.
         let later = WorkTask(title: "下月截止", estimate: 25, segment: 25, priority: 1, due: at(9, plusDays: 30))
@@ -160,13 +243,25 @@ struct CoreChecks {
         // Optional tasks come after required ones, even with an earlier deadline, and never warn.
         let maybe = WorkTask(title: "备选申请", estimate: 50, segment: 25, isOptional: true, due: at(12, plusDays: 1))
         let must = WorkTask(title: "必做", estimate: 50, segment: 25)
-        data = ParcelData(tasks: [maybe, must], settings: open { $0.dailyPomodoroCap = 2 })
+        data = ParcelData(tasks: [maybe, must], settings: open { $0.dailyPomodoroCap = 4 })
         plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks
         precondition(plan.prefix(2).allSatisfy { $0.taskID == must.id })
         precondition(plan.contains { $0.taskID == maybe.id })
         data.tasks[0].due = at(9.5)
         data.tasks[0].estimate = 500
         precondition(Scheduler.generate(data, now: at(9), calendar: calendar).warnings.isEmpty)
+        // Required work not due today leaves one pomodoro a day for a waiting optional task.
+        let visa = WorkTask(title: "查签证", category: "生活", estimate: 25, segment: 25, isOptional: true)
+        let big = WorkTask(title: "大项目", category: "生活", estimate: 5000, segment: 25)
+        data = ParcelData(tasks: [visa, big], settings: open { $0.dailyPomodoroCap = 2; $0.work = 25 })
+        plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks.filter { $0.start < today.1 }
+        precondition(plan.contains { $0.taskID == visa.id } && plan.contains { $0.taskID == big.id })
+        data.tasks[1].due = at(12, plusDays: 5)
+        plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks.filter { $0.start < today.1 }
+        precondition(plan.contains { $0.taskID == visa.id })
+        data.tasks[1].due = at(23)
+        plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks.filter { $0.start < today.1 }
+        precondition(plan.allSatisfy { $0.taskID == big.id })
 
         // Backups made before v1 decode with the new defaults; invalid settings are rejected.
         var old = try JSONSerialization.jsonObject(with: ParcelData().encoded()) as! [String: Any]

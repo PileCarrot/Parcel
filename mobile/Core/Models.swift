@@ -2,7 +2,8 @@ import Foundation
 
 enum TaskStatus: String, Codable, CaseIterable { case pending = "未开始", active = "进行中", done = "已完成" }
 enum Energy: String, Codable, CaseIterable { case low = "低", medium = "中", high = "高" }
-enum TaskKind: String, Codable, CaseIterable { case input = "输入", output = "输出", other = "其他" }
+/// `chore`: errands and housework. Planned at face value and not counted as focus.
+enum TaskKind: String, Codable, CaseIterable { case input = "输入", output = "输出", other = "其他", chore = "生活" }
 
 enum TaskCategory {
     static let coursework = "课内作业和复习"
@@ -212,7 +213,8 @@ struct ParcelData: Codable, Equatable {
 
     /// The estimate is the least it could take; plan for what it usually takes.
     func plannedMinutes(_ task: WorkTask) -> Int {
-        Int((Double(task.estimate) * estimateFactor(for: task)).rounded(.up))
+        if task.kind == .chore { return task.estimate }
+        return Int((Double(task.estimate) * estimateFactor(for: task)).rounded(.up))
     }
 
     func estimateFactor(for task: WorkTask) -> Double {
