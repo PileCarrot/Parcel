@@ -13,7 +13,7 @@ struct CoreChecks {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
         let now = calendar.startOfDay(for: start).addingTimeInterval(9 * 3600)
-        let first = WorkTask(title: "准备")
+        let first = WorkTask(title: "准备", estimate: 120)
         let second = WorkTask(title: "交付", estimate: 30, due: now.addingTimeInterval(4 * 3600),
                               dependencies: [first.id])
         let fixed = FixedEvent(title: "会议", start: now.addingTimeInterval(30 * 60),
@@ -58,6 +58,89 @@ struct CoreChecks {
             _ = try ParcelData.decode(data.encoded())
             preconditionFailure("未知备份版本应被拒绝")
         } catch DataError.invalid { }
+        try schedulerV1Checks(calendar: calendar, day: calendar.startOfDay(for: start))
         print("Core checks passed")
+    }
+
+    static func schedulerV1Checks(calendar: Calendar, day: Date) throws {
+        func at(_ hour: Double, plusDays: Int = 0) -> Date { day.addingTimeInterval(Double(plusDays) * 86400 + hour * 3600) }
+        func minutes(_ blocks: [PlanBlock], from: Date, to: Date) -> Int {
+            blocks.filter { $0.start >= from && $0.start < to }.reduce(0) { $0 + Int($1.end.timeIntervalSince($1.start) / 60) }
+        }
+        func open(_ change: (inout Settings) -> Void) -> Settings {
+            var s = Settings()
+            s.dailyPomodoroCap = 0
+            s.fillRatio = 1
+            change(&s)
+            return s
+        }
+        let today = (at(0), at(24))
+        let long = WorkTask(title: "长任务", estimate: 2000, segment: 25)
+
+        // Daily cap: 2 pomodoros of 25 minutes today, and the rest moves to later days.
+        var data = ParcelData(tasks: [long], settings: open { $0.dailyPomodoroCap = 2 })
+        var plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks
+        precondition(minutes(plan, from: today.0, to: today.1) == 50)
+        precondition(minutes(plan, from: at(24), to: at(48)) == 50)
+
+        // Fill ratio: half of a two-hour window.
+        data.settings = open { $0.windows = [TimeWindow(start: 9 * 60, end: 11 * 60)]; $0.fillRatio = 0.5 }
+        plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks
+        precondition(minutes(plan, from: today.0, to: today.1) == 60)
+
+        // Focus already recorded today counts against the budget; a late night cuts today's cap by 30%.
+        data.settings = open { $0.dailyPomodoroCap = 4 }
+        data.records = [FocusRecord(taskID: nil, date: at(8), seconds: 1500)]
+        precondition(minutes(Scheduler.generate(data, now: at(9), calendar: calendar).blocks, from: today.0, to: today.1) == 75)
+        data.records = [FocusRecord(taskID: nil, date: at(2), seconds: 1500)]
+        precondition(Scheduler.hadLateNight(data.records, day: day))
+        precondition(minutes(Scheduler.generate(data, now: at(9), calendar: calendar).blocks, from: today.0, to: today.1) == 45)
+        data.records = []
+
+        // Windows: only inside them, and never past the wind-down time.
+        data.settings = open { $0.windows = [TimeWindow(start: 10 * 60, end: 12 * 60), TimeWindow(start: 20 * 60, end: 1440)] }
+        plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks.filter { $0.start < today.1 }
+        precondition(!plan.isEmpty)
+        precondition(plan.allSatisfy { ($0.start >= at(10) && $0.end <= at(12)) || ($0.start >= at(20) && $0.end <= at(22.5)) })
+        precondition(plan.contains { $0.start >= at(20) })
+
+        // Peak hours: a demanding task waits for the peak, unless it is due today.
+        // Off-peak, the less important light task goes first ...
+        var hard = WorkTask(title: "写报告", estimate: 50, segment: 25, priority: 3, energy: .high)
+        var easy = WorkTask(title: "整理资料", estimate: 50, segment: 25, priority: 1)
+        data = ParcelData(tasks: [hard, easy], settings: open { _ in })
+        precondition(Scheduler.generate(data, now: at(9), calendar: calendar).blocks.first?.taskID == easy.id)
+        // ... unless the demanding one is due today.
+        data.tasks[0].due = at(12)
+        precondition(Scheduler.generate(data, now: at(9), calendar: calendar).blocks.first?.taskID == hard.id)
+        // In the peak, the less important demanding task goes first.
+        hard.priority = 1
+        easy.priority = 3
+        data = ParcelData(tasks: [hard, easy], settings: open { _ in })
+        precondition(Scheduler.generate(data, now: at(15), calendar: calendar).blocks.first?.taskID == hard.id)
+        precondition(Scheduler.generate(data, now: at(9), calendar: calendar).blocks.first?.taskID == easy.id)
+
+        // Missed or overflowing work without a deadline waits quietly; a deadline at risk still warns.
+        let someday = WorkTask(title: "以后再说", estimate: 10000, segment: 25)
+        data = ParcelData(tasks: [someday], settings: Settings())
+        precondition(Scheduler.generate(data, now: at(9), calendar: calendar).warnings.isEmpty)
+        data.tasks[0].due = at(10, plusDays: 1)
+        precondition(Scheduler.generate(data, now: at(9), calendar: calendar).warnings.contains { $0.contains("截止前的可用时间不足") })
+
+        // Backups made before v1 decode with the new defaults; invalid settings are rejected.
+        var old = try JSONSerialization.jsonObject(with: ParcelData().encoded()) as! [String: Any]
+        var oldSettings = old["settings"] as! [String: Any]
+        for key in ["windows", "dailyPomodoroCap", "fillRatio", "peakFrom", "peakUntil", "windDown", "lateNightFactor"] {
+            oldSettings.removeValue(forKey: key)
+        }
+        old["settings"] = oldSettings
+        let decoded = try ParcelData.decode(JSONSerialization.data(withJSONObject: old))
+        precondition(decoded.settings == Settings())
+        var bad = ParcelData()
+        bad.settings.windows = [TimeWindow(start: 600, end: 720), TimeWindow(start: 700, end: 800)]
+        do {
+            try bad.validate()
+            preconditionFailure("重叠的时间窗应被拒绝")
+        } catch DataError.invalid { }
     }
 }

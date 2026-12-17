@@ -96,6 +96,12 @@ struct FocusRecord: Codable, Identifiable, Equatable {
     var notes: String?
 }
 
+/// One daily stretch of schedulable time, in minutes since midnight.
+struct TimeWindow: Codable, Equatable {
+    var start: Int
+    var end: Int
+}
+
 struct Settings: Codable, Equatable {
     var work = 25
     var rest = 5
@@ -105,12 +111,71 @@ struct Settings: Codable, Equatable {
     var availableUntil = 21 * 60
     var preferredEnergy = Energy.medium
 
+    /// Daily windows. Empty means the single range availableFrom–availableUntil.
+    var windows: [TimeWindow] = []
+    /// Most focus per day, in pomodoros of `work` minutes. 0 means no cap.
+    var dailyPomodoroCap = 6
+    /// Share of the free time in a day that may be planned; the rest is buffer.
+    var fillRatio = 0.6
+    /// Hours when demanding tasks (high energy or output) are preferred.
+    var peakFrom = 15 * 60
+    var peakUntil = 19 * 60 + 30
+    /// Nothing is planned after this time of day.
+    var windDown = 22 * 60 + 30
+    /// Today's cap is multiplied by this after focus between 01:00 and 05:00.
+    var lateNightFactor = 0.7
+
     func minutes(for mode: FocusMode) -> Int {
         switch mode {
         case .work: return work
         case .rest: return rest
         case .longRest: return longRest
         }
+    }
+
+    /// Windows to schedule in, clipped to the wind-down time.
+    var effectiveWindows: [TimeWindow] {
+        let base = windows.isEmpty ? [TimeWindow(start: availableFrom, end: availableUntil)] : windows
+        return base.compactMap { window in
+            let end = min(window.end, windDown)
+            return window.start < end ? TimeWindow(start: window.start, end: end) : nil
+        }
+    }
+
+    func isPeak(minute: Int) -> Bool { (peakFrom..<peakUntil).contains(minute) }
+
+    var isValid: Bool {
+        let sorted = windows.sorted { $0.start < $1.start }
+        return (1...180).contains(work) && (1...180).contains(rest) && (1...180).contains(longRest) &&
+            (0...120).contains(breakMinutes) && (0..<1440).contains(availableFrom) &&
+            (1...1440).contains(availableUntil) && availableFrom < availableUntil &&
+            windows.allSatisfy { (0..<1440).contains($0.start) && (1...1440).contains($0.end) && $0.start < $0.end } &&
+            zip(sorted, sorted.dropFirst()).allSatisfy { $0.end <= $1.start } &&
+            (0...40).contains(dailyPomodoroCap) && (0.1...1).contains(fillRatio) &&
+            (0..<1440).contains(peakFrom) && (1...1440).contains(peakUntil) && peakFrom < peakUntil &&
+            (1...1440).contains(windDown) && (0.1...1).contains(lateNightFactor)
+    }
+}
+
+extension Settings {
+    // Backups made before a field existed decode with that field's default.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = Settings()
+        work = try c.decodeIfPresent(Int.self, forKey: .work) ?? d.work
+        rest = try c.decodeIfPresent(Int.self, forKey: .rest) ?? d.rest
+        longRest = try c.decodeIfPresent(Int.self, forKey: .longRest) ?? d.longRest
+        breakMinutes = try c.decodeIfPresent(Int.self, forKey: .breakMinutes) ?? d.breakMinutes
+        availableFrom = try c.decodeIfPresent(Int.self, forKey: .availableFrom) ?? d.availableFrom
+        availableUntil = try c.decodeIfPresent(Int.self, forKey: .availableUntil) ?? d.availableUntil
+        preferredEnergy = try c.decodeIfPresent(Energy.self, forKey: .preferredEnergy) ?? d.preferredEnergy
+        windows = try c.decodeIfPresent([TimeWindow].self, forKey: .windows) ?? d.windows
+        dailyPomodoroCap = try c.decodeIfPresent(Int.self, forKey: .dailyPomodoroCap) ?? d.dailyPomodoroCap
+        fillRatio = try c.decodeIfPresent(Double.self, forKey: .fillRatio) ?? d.fillRatio
+        peakFrom = try c.decodeIfPresent(Int.self, forKey: .peakFrom) ?? d.peakFrom
+        peakUntil = try c.decodeIfPresent(Int.self, forKey: .peakUntil) ?? d.peakUntil
+        windDown = try c.decodeIfPresent(Int.self, forKey: .windDown) ?? d.windDown
+        lateNightFactor = try c.decodeIfPresent(Double.self, forKey: .lateNightFactor) ?? d.lateNightFactor
     }
 }
 
@@ -178,10 +243,7 @@ struct ParcelData: Codable, Equatable {
         let nodeIDs = Set(nodes.map(\.id))
         let projectIDs = Set(nodes.filter { $0.taskID == nil }.map(\.id))
         let nodeByTask = nodes.compactMap(\.taskID)
-        let s = settings
-        guard (1...180).contains(s.work), (1...180).contains(s.rest), (1...180).contains(s.longRest),
-              (0...120).contains(s.breakMinutes), (0..<1440).contains(s.availableFrom),
-              (1...1440).contains(s.availableUntil), s.availableFrom < s.availableUntil,
+        guard settings.isValid,
               tasks.allSatisfy({ task in
                   !task.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
                   (1...10100).contains(task.estimate) && (1...180).contains(task.segment) &&
