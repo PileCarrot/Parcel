@@ -69,7 +69,7 @@ final class ParcelStore: ObservableObject {
             return
         }
         let now = Date()
-        let minutes = task.map { min($0.segment, data.remaining($0)) } ?? data.settings.minutes(for: mode)
+        let minutes = task.map { min(data.segment(for: $0), data.remaining($0)) } ?? data.settings.minutes(for: mode)
         change {
             $0.active = FocusSession(taskID: task?.id, projectID: task?.projectID,
                                      title: task?.displayTitle ?? mode.rawValue, mode: mode,
@@ -81,9 +81,7 @@ final class ParcelStore: ObservableObject {
     }
 
     func isBlocked(_ task: WorkTask) -> Bool {
-        task.dependencies.contains { id in
-            data.tasks.first(where: { $0.id == id }).map { data.remaining($0) > 0 } ?? true
-        }
+        data.isBlocked(task)
     }
 
     func togglePause() {

@@ -25,6 +25,7 @@ struct WorkTask: Codable, Identifiable, Equatable {
     var completedAt: Date?
     var estimate = 125
     var plannedPomodoros: Int { (estimate + 24) / 25 }
+    /// Unused: blocks are one pomodoro of `Settings.work`. Kept so older backups still decode.
     var segment = 30
     var priority = 2
     var isOptional: Bool?
@@ -203,6 +204,99 @@ struct ParcelData: Codable, Equatable {
 
     func subtasks(of task: WorkTask) -> [WorkTask] {
         tasks.filter { $0.parentTaskID == task.id }
+    }
+
+    /// A subtask without its own deadline works to its parent's.
+    func due(of task: WorkTask) -> Date? {
+        task.due ?? task.parentTaskID.flatMap { id in tasks.first { $0.id == id }?.due }
+    }
+
+    /// Length of one block: a pomodoro of `settings.work` minutes. A chore is done in one go.
+    func segment(for task: WorkTask) -> Int {
+        task.kind == .chore ? max(1, min(180, remaining(task))) : settings.work
+    }
+
+    /// Waiting on a prerequisite that still has work left.
+    func isBlocked(_ task: WorkTask) -> Bool {
+        task.dependencies.contains { id in tasks.first { $0.id == id }.map { remaining($0) > 0 } ?? true }
+    }
+
+    /// Done, or a parent whose subtasks are all done.
+    func isDone(_ task: WorkTask) -> Bool {
+        let steps = subtasks(of: task)
+        return task.status == .done || (!steps.isEmpty && steps.allSatisfy { $0.status == .done })
+    }
+
+    /// When a task was finished: for a parent, when its last subtask was.
+    func doneAt(_ task: WorkTask) -> Date? {
+        guard isDone(task) else { return nil }
+        let times = ([task] + subtasks(of: task)).compactMap(\.completedAt)
+        return task.status == .done ? task.completedAt ?? times.max() : times.max()
+    }
+
+    /// Marks a task done or not done; a parent takes its subtasks with it. Done work leaves the plan.
+    mutating func setDone(_ id: UUID, _ done: Bool, at now: Date = .now) {
+        let ids = Set([id] + tasks.filter { $0.parentTaskID == id }.map(\.id))
+        for index in tasks.indices where ids.contains(tasks[index].id) {
+            if done {
+                if tasks[index].status != .done { tasks[index].completedAt = now }
+                tasks[index].status = .done
+            } else {
+                tasks[index].status = .pending
+                tasks[index].completedAt = nil
+            }
+        }
+        // Finished work leaves the plan.
+        if done { plan.removeAll { ids.contains($0.taskID) && $0.end > now } }
+        // Un-finishing a subtask reopens its parent.
+        if !done, let parent = tasks.first(where: { $0.id == id })?.parentTaskID,
+           let index = tasks.firstIndex(where: { $0.id == parent }) {
+            tasks[index].status = .pending
+            tasks[index].completedAt = nil
+        }
+    }
+
+    /// Pomodoros planned for a task; a parent's are its subtasks' together.
+    func plannedPomodoros(for task: WorkTask) -> Int {
+        let steps = subtasks(of: task)
+        return steps.isEmpty ? task.plannedPomodoros : steps.reduce(0) { $0 + $1.plannedPomodoros }
+    }
+
+    /// Share of a task done, 0–1: pomodoros worked over pomodoros planned. A finished task or
+    /// step counts in full, so a parent moves forward with each step ticked off.
+    func progress(of task: WorkTask) -> Double {
+        let steps = subtasks(of: task)
+        if isDone(task) { return 1 }
+        let planned = Double(plannedPomodoros(for: task) * 25 * 60)
+        guard !steps.isEmpty else { return min(1, Double(workedSeconds(for: task)) / planned) }
+        let done = steps.reduce(0.0) { sum, step in
+            let full = Double(step.plannedPomodoros * 25 * 60)
+            return sum + (step.status == .done ? full : min(full, Double(workedSeconds(for: step))))
+        }
+        return min(1, done / planned)
+    }
+
+    /// Subtasks in the order they can be done: each after the siblings it depends on.
+    func steps(of task: WorkTask) -> [WorkTask] {
+        var result: [WorkTask] = []
+        var left = subtasks(of: task)
+        while !left.isEmpty {
+            let open = Set(left.map(\.id))
+            let index = left.firstIndex { $0.dependencies.isDisjoint(with: open) } ?? 0
+            result.append(left.remove(at: index))
+        }
+        return result
+    }
+
+    /// The subtask to work on when a parent is started: the one planned soonest from now,
+    /// else the first one that can be done, in step order.
+    func currentStep(of task: WorkTask, now: Date = .now) -> WorkTask? {
+        let ready = steps(of: task).filter { remaining($0) > 0 && !isBlocked($0) && ($0.earliest ?? now) <= now }
+        let ids = Set(ready.map(\.id))
+        if let block = plan.filter({ ids.contains($0.taskID) && $0.end > now }).min(by: { $0.start < $1.start }) {
+            return ready.first { $0.id == block.taskID }
+        }
+        return ready.first
     }
 
     /// Minutes still planned for a task: the estimate with its buffer, minus work done.

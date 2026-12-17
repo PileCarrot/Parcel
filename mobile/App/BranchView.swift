@@ -54,7 +54,6 @@ struct BranchView: View {
             }.onEnded { zoom = min(4, max(0.01, zoom * $0.magnification)) })
             .onAppear { fit(nodes, size: geometry.size) }
         }
-        .navigationTitle("Branch").navigationBarTitleDisplayMode(.inline)
         .sheet(item: $editNode) { NodeEditor(node: $0) }
     }
 

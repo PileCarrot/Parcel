@@ -30,7 +30,7 @@ struct CoreChecks {
         let preview = Scheduler.generate(data, now: now, calendar: calendar)
         let firstBlocks = preview.blocks.filter { $0.taskID == first.id }
         let secondBlocks = preview.blocks.filter { $0.taskID == second.id }
-        precondition(firstBlocks.count == 4 && secondBlocks.count == 1)
+        precondition(firstBlocks.count == 5 && secondBlocks.count == 1)
         precondition(preview.warnings.isEmpty)
         precondition(preview.blocks.allSatisfy { $0.end <= fixed.start || $0.start >= fixed.end })
         precondition(firstBlocks.last!.end <= secondBlocks[0].start && secondBlocks[0].end <= second.due!)
@@ -60,6 +60,8 @@ struct CoreChecks {
             preconditionFailure("未知备份版本应被拒绝")
         } catch DataError.invalid { }
         try schedulerV1Checks(calendar: calendar, day: calendar.startOfDay(for: start))
+        try stepChecks(calendar: calendar, day: calendar.startOfDay(for: start))
+        try pressureChecks(calendar: calendar, day: calendar.startOfDay(for: start))
         print("Core checks passed")
     }
 
@@ -77,7 +79,7 @@ struct CoreChecks {
             return s
         }
         let today = (at(0), at(24))
-        let long = WorkTask(title: "长任务", estimate: 2000, segment: 25)
+        let long = WorkTask(title: "长任务", estimate: 2000)
 
         // Daily cap: 2 pomodoros of 25 minutes today, and the rest moves to later days.
         var data = ParcelData(tasks: [long], settings: open { $0.dailyPomodoroCap = 2 })
@@ -121,8 +123,8 @@ struct CoreChecks {
 
         // Off-peak, the less important light task goes first ...
         let morning = { (s: inout Settings) in s.windows = [TimeWindow(start: 9 * 60, end: 12 * 60)] }
-        var hard = WorkTask(title: "写报告", estimate: 50, segment: 25, priority: 3, energy: .high)
-        var easy = WorkTask(title: "整理资料", estimate: 50, segment: 25, priority: 1)
+        var hard = WorkTask(title: "写报告", estimate: 50, priority: 3, energy: .high)
+        var easy = WorkTask(title: "整理资料", estimate: 50, priority: 1)
         data = ParcelData(tasks: [hard, easy], settings: open(morning))
         precondition(Scheduler.generate(data, now: at(9), calendar: calendar).blocks.first?.taskID == easy.id)
         // ... unless the demanding one is due today, even when the peak comes first.
@@ -144,6 +146,19 @@ struct CoreChecks {
         data.tasks[1].due = at(20)
         precondition(Scheduler.generate(data, now: at(15), calendar: calendar).blocks.first?.taskID == easy.id)
 
+        // ... but only among tasks equally urgent: a light task with a deadline beats a demanding one without.
+        let essay = WorkTask(title: "读申请要求", estimate: 50, due: at(12, plusDays: 20))
+        let side = WorkTask(title: "做作品集", estimate: 50, kind: .output)
+        data = ParcelData(tasks: [side, essay], settings: open { $0.dailyPomodoroCap = 2 })
+        plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks.filter { $0.start < today.1 }
+        precondition(plan.allSatisfy { $0.taskID == essay.id })
+        // ... and work due within a week comes before work due later.
+        let soon = WorkTask(title: "下周截止", estimate: 50, due: at(12, plusDays: 5))
+        let later2 = WorkTask(title: "月底截止", estimate: 50, kind: .output, due: at(12, plusDays: 20))
+        data = ParcelData(tasks: [later2, soon], settings: open { $0.dailyPomodoroCap = 2 })
+        plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks.filter { $0.start < today.1 }
+        precondition(plan.allSatisfy { $0.taskID == soon.id })
+
         // No block shorter than 15 minutes just to use up the budget.
         data = ParcelData(tasks: [long], settings: open { $0.dailyPomodoroCap = 1; $0.work = 25 })
         data.records = [FocusRecord(taskID: nil, date: at(8), seconds: 15 * 60)]
@@ -151,8 +166,13 @@ struct CoreChecks {
         data.records = [FocusRecord(taskID: nil, date: at(8), seconds: 10 * 60)]
         precondition(minutes(Scheduler.generate(data, now: at(9), calendar: calendar).blocks, from: today.0, to: today.1) == 15)
 
+        // A tail under 15 minutes joins the block before it instead of becoming its own block.
+        data = ParcelData(tasks: [WorkTask(title: "小事", estimate: 38)], settings: open { _ in })
+        plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks
+        precondition(plan.count == 1 && minutes(plan, from: today.0, to: today.1) == 38)
+
         // Chores get no buffer and don't use the focus budget.
-        let cook = WorkTask(title: "买菜做饭", estimate: 90, segment: 90, kind: .chore, due: at(20))
+        let cook = WorkTask(title: "买菜做饭", estimate: 90, kind: .chore, due: at(20))
         data = ParcelData(tasks: [cook, long], settings: open { $0.dailyPomodoroCap = 6 })
         precondition(data.remaining(data.tasks[0]) == 90)
         plan = Scheduler.generate(data, now: at(16), calendar: calendar).blocks
@@ -168,20 +188,20 @@ struct CoreChecks {
                              from: today.0, to: today.1) == 90)
 
         // ... but they do take free time, so the fill-ratio share shrinks: half of 3 hours, minus half of a 30-minute chore.
-        data = ParcelData(tasks: [WorkTask(title: "倒垃圾", estimate: 30, segment: 30, kind: .chore, due: at(21)), long],
+        data = ParcelData(tasks: [WorkTask(title: "倒垃圾", estimate: 30, kind: .chore, due: at(21)), long],
                           settings: open { $0.fillRatio = 0.5 })
         plan = Scheduler.generate(data, now: at(18), calendar: calendar).blocks.filter { $0.taskID == long.id }
         precondition(minutes(plan, from: today.0, to: today.1) == 75)
 
         // Blocks from different passes still keep a break between them.
-        data = ParcelData(tasks: [WorkTask(title: "长任务", estimate: 2000, segment: 30)], settings: open { _ in })
+        data = ParcelData(tasks: [WorkTask(title: "长任务", estimate: 2000)], settings: open { $0.work = 30 })
         plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks
         precondition(plan.contains { $0.end == at(19.5) })
         precondition(zip(plan, plan.dropFirst()).allSatisfy { $1.start.timeIntervalSince($0.end) >= Double(data.settings.breakMinutes * 60) })
 
         // A prerequisite split between the peak and the morning is done only after its last block.
-        let prep = WorkTask(title: "前置", estimate: 100, segment: 25)
-        let follow = WorkTask(title: "后续", estimate: 25, segment: 25, dependencies: [prep.id])
+        let prep = WorkTask(title: "前置", estimate: 100)
+        let follow = WorkTask(title: "后续", estimate: 25, dependencies: [prep.id])
         data = ParcelData(tasks: [prep, follow], settings: open {
             $0.windows = [TimeWindow(start: 9 * 60, end: 12 * 60), TimeWindow(start: 15 * 60, end: 16 * 60)]
         })
@@ -190,9 +210,9 @@ struct CoreChecks {
         precondition(plan.first { $0.taskID == follow.id }!.start >= plan.filter { $0.taskID == prep.id }.last!.end)
 
         // Work without a deadline: planned a week ahead at most, and one category takes at most half a day.
-        let parcelA = WorkTask(title: "开发 A", category: "Parcel", estimate: 5000, segment: 25)
-        let parcelB = WorkTask(title: "开发 B", category: "Parcel", estimate: 5000, segment: 25)
-        let resume = WorkTask(title: "简历", category: "求职", estimate: 5000, segment: 25, priority: 1)
+        let parcelA = WorkTask(title: "开发 A", category: "Parcel", estimate: 5000)
+        let parcelB = WorkTask(title: "开发 B", category: "Parcel", estimate: 5000)
+        let resume = WorkTask(title: "简历", category: "求职", estimate: 5000, priority: 1)
         data = ParcelData(tasks: [parcelA, parcelB, resume], settings: open { $0.dailyPomodoroCap = 4 })
         plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks
         let parcelIDs: Set = [parcelA.id, parcelB.id]
@@ -209,13 +229,13 @@ struct CoreChecks {
         precondition(plan.contains { $0.start >= at(0, plusDays: Scheduler.openTaskDays) })
 
         // A deadline beyond the 21-day horizon still ranks ahead of a task without one.
-        let later = WorkTask(title: "下月截止", estimate: 25, segment: 25, priority: 1, due: at(9, plusDays: 30))
-        let open1 = WorkTask(title: "没有截止", estimate: 25, segment: 25, priority: 3)
+        let later = WorkTask(title: "下月截止", estimate: 25, priority: 1, due: at(9, plusDays: 30))
+        let open1 = WorkTask(title: "没有截止", estimate: 25, priority: 3)
         data = ParcelData(tasks: [open1, later], settings: open { _ in })
         precondition(Scheduler.generate(data, now: at(9), calendar: calendar).blocks.first?.taskID == later.id)
 
         // Missed or overflowing work without a deadline waits quietly; a deadline at risk still warns.
-        let someday = WorkTask(title: "以后再说", estimate: 10000, segment: 25)
+        let someday = WorkTask(title: "以后再说", estimate: 10000)
         data = ParcelData(tasks: [someday], settings: Settings())
         precondition(Scheduler.generate(data, now: at(9), calendar: calendar).warnings.isEmpty)
         data.tasks[0].due = at(10, plusDays: 1)
@@ -241,8 +261,8 @@ struct CoreChecks {
         precondition(buffered.remaining(buffered.tasks[0]) == 30)
 
         // Optional tasks come after required ones, even with an earlier deadline, and never warn.
-        let maybe = WorkTask(title: "备选申请", estimate: 50, segment: 25, isOptional: true, due: at(12, plusDays: 1))
-        let must = WorkTask(title: "必做", estimate: 50, segment: 25)
+        let maybe = WorkTask(title: "备选申请", estimate: 50, isOptional: true, due: at(12, plusDays: 1))
+        let must = WorkTask(title: "必做", estimate: 50)
         data = ParcelData(tasks: [maybe, must], settings: open { $0.dailyPomodoroCap = 4 })
         plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks
         precondition(plan.prefix(2).allSatisfy { $0.taskID == must.id })
@@ -251,8 +271,8 @@ struct CoreChecks {
         data.tasks[0].estimate = 500
         precondition(Scheduler.generate(data, now: at(9), calendar: calendar).warnings.isEmpty)
         // Required work not due today leaves one pomodoro a day for a waiting optional task.
-        let visa = WorkTask(title: "查签证", category: "生活", estimate: 25, segment: 25, isOptional: true)
-        let big = WorkTask(title: "大项目", category: "生活", estimate: 5000, segment: 25)
+        let visa = WorkTask(title: "查签证", category: "生活", estimate: 25, isOptional: true)
+        let big = WorkTask(title: "大项目", category: "生活", estimate: 5000)
         data = ParcelData(tasks: [visa, big], settings: open { $0.dailyPomodoroCap = 2; $0.work = 25 })
         plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks.filter { $0.start < today.1 }
         precondition(plan.contains { $0.taskID == visa.id } && plan.contains { $0.taskID == big.id })
@@ -279,5 +299,110 @@ struct CoreChecks {
             try bad.validate()
             preconditionFailure("重叠的时间窗应被拒绝")
         } catch DataError.invalid { }
+    }
+
+    static func stepChecks(calendar: Calendar, day: Date) throws {
+        func at(_ hour: Double, plusDays: Int = 0) -> Date { day.addingTimeInterval(Double(plusDays) * 86400 + hour * 3600) }
+        var settings = Settings()
+        settings.dailyPomodoroCap = 0
+        settings.fillRatio = 1
+        settings.estimateFactor = 1
+
+        // Blocks are one pomodoro of the global length, whatever an old task stored.
+        var data = ParcelData(tasks: [WorkTask(title: "旧任务", estimate: 100, segment: 60)], settings: settings)
+        var plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks
+        precondition(plan.count == 4 && plan.allSatisfy { $0.end.timeIntervalSince($0.start) == 25 * 60 })
+        // A chore is planned in one go.
+        data.tasks = [WorkTask(title: "大扫除", estimate: 90, kind: .chore, due: at(21))]
+        plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks
+        precondition(plan.count == 1 && plan[0].end.timeIntervalSince(plan[0].start) == 90 * 60)
+        precondition(data.segment(for: data.tasks[0]) == 90)
+
+        // A subtask without a deadline works to its parent's, so it beats demanding open work in the peak.
+        let parent = WorkTask(title: "申请", estimate: 25, due: at(12, plusDays: 3))
+        var read = WorkTask(title: "读要求", parentTaskID: parent.id, estimate: 25)
+        read.energy = .low
+        let write = WorkTask(title: "写陈述", parentTaskID: parent.id, estimate: 50, dependencies: [read.id])
+        let open = WorkTask(title: "作品集", estimate: 5000, kind: .output)
+        data = ParcelData(tasks: [open, write, parent, read], settings: settings)
+        precondition(data.due(of: write) == parent.due && data.due(of: open) == nil)
+        plan = Scheduler.generate(data, now: at(15), calendar: calendar).blocks
+        precondition(plan.first?.taskID == read.id)
+        precondition(plan.filter { $0.taskID != open.id }.allSatisfy { $0.end <= parent.due! })
+        // Too much work for the parent's deadline gets a warning on the subtask.
+        data.tasks[1].estimate = 10000
+        precondition(Scheduler.generate(data, now: at(15), calendar: calendar).warnings.contains { $0.hasPrefix("写陈述") })
+        data.tasks[1].estimate = 50
+
+        // Steps come in dependency order; a parent's pomodoros are its steps' together.
+        precondition(data.steps(of: parent).map(\.id) == [read.id, write.id])
+        precondition(data.plannedPomodoros(for: parent) == 3 && data.plannedPomodoros(for: read) == 1)
+        // Starting the parent starts the step that can be done now ...
+        precondition(data.currentStep(of: parent, now: at(9))?.id == read.id)
+        data.setDone(read.id, true, at: at(10))
+        precondition(data.currentStep(of: parent, now: at(11))?.id == write.id)
+        precondition(abs(data.progress(of: parent) - 1.0 / 3) < 1e-9 && data.progress(of: data.tasks.first { $0.id == read.id }!) == 1)
+        // ... or the one planned soonest, when two can be done.
+        let check = WorkTask(title: "查格式", parentTaskID: parent.id, estimate: 25)
+        data.tasks.append(check)
+        data.plan = [PlanBlock(taskID: check.id, start: at(12), end: at(12.5)),
+                     PlanBlock(taskID: write.id, start: at(14), end: at(14.5))]
+        precondition(data.currentStep(of: parent, now: at(11))?.id == check.id)
+        data.plan = []
+
+        // A parent is done when all its steps are, at the time of the last one.
+        precondition(!data.isDone(parent))
+        data.setDone(write.id, true, at: at(11))
+        data.plan = [PlanBlock(taskID: check.id, start: at(14), end: at(14.5))]
+        data.setDone(check.id, true, at: at(13))
+        precondition(data.plan.isEmpty)
+        precondition(data.isDone(data.tasks.first { $0.id == parent.id }!))
+        precondition(data.doneAt(data.tasks.first { $0.id == parent.id }!) == at(13))
+        precondition(data.currentStep(of: parent, now: at(14)) == nil)
+        // Reopening a step reopens its parent; finishing the parent finishes its steps.
+        data.setDone(parent.id, true, at: at(15))
+        data.setDone(write.id, false)
+        precondition(!data.isDone(data.tasks.first { $0.id == parent.id }!))
+        precondition(data.tasks.first { $0.id == read.id }!.completedAt == at(10))
+        data.setDone(parent.id, true, at: at(16))
+        precondition(data.subtasks(of: parent).allSatisfy { $0.status == .done })
+        precondition(data.tasks.first { $0.id == read.id }!.completedAt == at(10))
+        precondition(data.tasks.first { $0.id == write.id }!.completedAt == at(16))
+    }
+
+    static func pressureChecks(calendar: Calendar, day: Date) throws {
+        func at(_ hour: Double, plusDays: Int = 0) -> Date { day.addingTimeInterval(Double(plusDays) * 86400 + hour * 3600) }
+        var settings = Settings()
+        settings.estimateFactor = 1
+        // Default budget: 6 pomodoros a day (150 minutes); 9:00–21:00 at 0.6 is 432, so the cap rules.
+        func pressure(_ tasks: [WorkTask], events: [FixedEvent] = []) -> Scheduler.Pressure {
+            Scheduler.pressure(ParcelData(tasks: tasks, events: events, settings: settings), now: at(9), calendar: calendar)
+        }
+        precondition(pressure([]) == .calm)
+        // Due at the end of day 3: four days of 150 minutes = 600.
+        let due = at(23, plusDays: 3)
+        precondition(pressure([WorkTask(title: "报告", estimate: 300, due: due)]) == .calm)        // 50%
+        precondition(pressure([WorkTask(title: "报告", estimate: 450, due: due)]) == .tight)       // 75%
+        precondition(pressure([WorkTask(title: "报告", estimate: 550, due: due)]) == .critical)    // 92%
+        // Work spread over two deadlines adds up.
+        precondition(pressure([WorkTask(title: "A", estimate: 250, due: due),
+                               WorkTask(title: "B", estimate: 200, due: due.addingTimeInterval(-3600))]) == .tight)
+        // Open-ended, optional and chore work doesn't count.
+        precondition(pressure([WorkTask(title: "作品集", estimate: 10000),
+                               WorkTask(title: "备选", estimate: 550, isOptional: true, due: due),
+                               WorkTask(title: "搬家", estimate: 550, kind: .chore, due: due)]) == .calm)
+        // A subtask counts toward its parent's deadline.
+        let parent = WorkTask(title: "申请", estimate: 25, due: due)
+        precondition(pressure([parent, WorkTask(title: "写陈述", parentTaskID: parent.id, estimate: 550)]) == .critical)
+        // Work that doesn't fit at all is critical.
+        precondition(pressure([WorkTask(title: "报告", estimate: 2000, due: due)]) == .critical)
+        // ... even when the day's budget looks big enough: 100 minutes don't fit before 10:00.
+        precondition(pressure([WorkTask(title: "早交", estimate: 100, due: at(10))]) == .critical)
+        precondition(pressure([WorkTask(title: "做饭", estimate: 100, kind: .chore, due: at(10))]) == .calm)
+        // An exam today or tomorrow is critical; one next week isn't.
+        precondition(pressure([], events: [FixedEvent(title: "期末考试", start: at(14, plusDays: 1), end: at(16, plusDays: 1))]) == .critical)
+        precondition(pressure([], events: [FixedEvent(title: "期末考试", start: at(14, plusDays: 6), end: at(16, plusDays: 6))]) == .calm)
+        precondition(pressure([WorkTask(title: "Midterm exam", estimate: 25, due: at(10, plusDays: 1))]) == .critical)
+        precondition(pressure([], events: [FixedEvent(title: "组会", start: at(14, plusDays: 1), end: at(16, plusDays: 1))]) == .calm)
     }
 }

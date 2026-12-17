@@ -13,17 +13,44 @@ struct ParcelApp: App {
     @StateObject private var store = ParcelStore()
     @Environment(\.scenePhase) private var scenePhase
     @State private var showingFocus = false
+    @State private var tab = Tab.today
+    @State private var showingAssistant = false
+
+    private enum Tab { case today, calendar, assistant, tasks, history }
 
     var body: some Scene {
         WindowGroup {
-            TabView {
+            TabView(selection: Binding(get: { tab }, set: { new in
+                // The middle tab is only a placeholder under the round button: it opens the assistant.
+                if new == .assistant { showingAssistant = true } else { tab = new }
+            })) {
                 NavigationStack { TodayView(start: start, resumeFocus: { showingFocus = true }) }
-                    .tabItem { Label("今日", systemImage: "calendar") }
+                    .tabItem { Label("今日", systemImage: "sun.max") }.tag(Tab.today)
+                NavigationStack { CalendarView(start: start) }
+                    .tabItem { Label("日历", systemImage: "calendar") }.tag(Tab.calendar)
+                Color.clear
+                    .tabItem { Text(" ") }.tag(Tab.assistant)
+                    .accessibilityHidden(true)
                 NavigationStack { TasksView(start: start) }
-                    .tabItem { Label("任务", systemImage: "checklist") }
+                    .tabItem { Label("任务", systemImage: "checklist") }.tag(Tab.tasks)
                 NavigationStack { HistoryView() }
                     .tabItem { Label { Text("日志") } icon: { Image(uiImage: UIImage(systemName: "book") ?? UIImage()) } }
+                    .tag(Tab.history)
             }
+            .overlay(alignment: .bottom) {
+                Button { showingAssistant = true } label: {
+                    Image(systemName: "bubble.left.fill")
+                        .font(.system(size: 24, weight: .semibold))
+                        .foregroundStyle(Orbital.ink)
+                        .frame(width: 58, height: 58)
+                        .background(Orbital.mint, in: Circle())
+                        .shadow(color: .black.opacity(0.10), radius: 5, y: 2)
+                }
+                .accessibilityLabel("AI 排程助手")
+                .padding(.bottom, 6)
+                .ignoresSafeArea(.keyboard)
+            }
+            .sheet(isPresented: $showingAssistant) { AssistantView() }
             .fullScreenCover(isPresented: $showingFocus) {
                 NavigationStack { FocusView() }
             }
@@ -43,9 +70,18 @@ struct ParcelApp: App {
         }
     }
 
+    /// Starting a task with subtasks starts the step to do now.
     private func start(_ task: WorkTask) {
-        if store.data.active == nil { store.start(.work, task: task) }
-        if store.data.active?.taskID == task.id { showingFocus = true }
+        var target = task
+        if !store.data.subtasks(of: task).isEmpty {
+            guard let step = store.data.currentStep(of: task) else {
+                store.error = "现在没有可以开始的二级任务"
+                return
+            }
+            target = step
+        }
+        if store.data.active == nil { store.start(.work, task: target) }
+        if store.data.active?.taskID == target.id { showingFocus = true }
         else if store.data.active != nil { store.error = "已有任务正在计时，请从今日页返回倒计时" }
     }
 }

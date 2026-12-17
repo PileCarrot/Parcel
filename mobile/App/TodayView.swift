@@ -4,76 +4,75 @@ struct TodayView: View {
     @EnvironmentObject private var store: ParcelStore
     @State private var task: WorkTask?
     @State private var event: FixedEvent?
-    @State private var block: PlanBlock?
     @State private var proposal: SchedulePreview?
     let start: (WorkTask) -> Void
     let resumeFocus: () -> Void
 
     var body: some View {
-        List {
-            TimelineView(.periodic(from: .now, by: 30)) { context in
-                VStack(alignment: .leading, spacing: 14) {
-                    Text(dateLabel(context.date))
-                        .font(.headline)
-                        .foregroundStyle(.secondary)
-                        .padding(.leading, 3)
-                    let next = nextEntry(at: context.date)?.task
-                    if let active = store.data.active {
-                        let task = store.data.tasks.first { $0.id == active.taskID }
-                        featuredCard(at: context.date, task: task, title: task?.title ?? active.title,
-                                     minutes: active.total / 60, actionTitle: "返回倒计时",
-                                     action: resumeFocus)
-                    } else if let next {
-                        featuredCard(at: context.date, task: next, title: next.title,
-                                     minutes: min(next.segment, store.data.remaining(next)),
-                                     actionTitle: "开始行动") { start(next) }
-                    } else {
-                        Text("暂无待开始的任务")
-                            .font(.title2.bold())
-                            .padding(18)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(featuredMint, in: RoundedRectangle(cornerRadius: 18))
-                    }
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            let upcoming = PlanEntry.all(store.data).filter { $0.end > context.date }
+            let next = upcoming.first { entry in
+                guard let task = entry.task else { return false }
+                return store.data.remaining(task) > 0 && !store.isBlocked(task)
+            }
+            // The next different thing: skip further blocks of the same task.
+            let after = upcoming.first {
+                $0.start >= (next?.end ?? context.date) && ($0.task == nil || $0.task?.id != next?.task?.id)
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(dateLabel(context.date)).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                    Text(greeting(at: context.date)).font(.largeTitle.bold())
                 }
                 .padding(.top, 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-            Button("自动重排", systemImage: "sparkle") { proposal = Scheduler.generate(store.data) }
-            Section("时间轴") {
-                ForEach(entries) { entry in
-                    HStack {
-                        Button {
-                            if let fixed = entry.event { event = fixed }
-                            else { block = entry.block }
-                        } label: {
-                            HStack {
-                                if entry.event != nil {
-                                    Image(systemName: "lock").foregroundStyle(.secondary)
-                                }
-                                VStack(alignment: .leading) {
-                                    if let category = entry.task?.category {
-                                        Text(category).font(.caption2).foregroundStyle(.secondary)
-                                    }
-                                    Text(entry.title)
-                                    Text(timeLabel(entry)).font(.caption.monospaced()).foregroundStyle(.secondary)
-                                }
-                            }.frame(maxWidth: .infinity, alignment: .leading)
-                        }.buttonStyle(.borderless)
-                        if let task = entry.task { startButton(for: task) }
+                Spacer(minLength: 24)
+                if let active = store.data.active {
+                    let task = store.data.tasks.first { $0.id == active.taskID }
+                    featuredCard(at: context.date, task: task, title: task?.title ?? active.title, startsAt: nil,
+                                 minutes: active.total / 60, actionTitle: "返回倒计时", action: resumeFocus)
+                } else if let next, let task = next.task {
+                    featuredCard(at: context.date, task: task, title: task.title,
+                                 startsAt: next.start > context.date ? next.start : nil,
+                                 minutes: min(store.data.segment(for: task), store.data.remaining(task)),
+                                 actionTitle: "开始行动") { start(task) }
+                } else {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("现在没有要做的事").font(.title.bold())
+                        Text("可以休息一下，或者点下面的「自动重排」安排新的计划。")
+                            .font(.subheadline).foregroundStyle(.secondary)
                     }
-                    .overlay(alignment: .leading) {
-                        if entry.task != nil {
-                            Rectangle().fill(Orbital.orange).frame(width: 3)
-                                .padding(.vertical, 4).offset(x: -10)
-                                .allowsHitTesting(false).accessibilityHidden(true)
-                        }
-                    }
+                    .padding(24)
+                    .frame(maxWidth: .infinity, minHeight: 260, alignment: .bottomLeading)
+                    .background(featuredColor, in: RoundedRectangle(cornerRadius: 24))
                 }
-                if entries.isEmpty { Text("今天还没有时间块").foregroundStyle(.secondary) }
+                if let after {
+                    HStack(spacing: 10) {
+                        Text("接下来").font(.footnote).foregroundStyle(.secondary)
+                        Text(PlanEntry.dayTime(after.start, now: context.date)).font(.subheadline.monospacedDigit())
+                        if after.event != nil { Image(systemName: "lock").font(.caption).foregroundStyle(.secondary) }
+                        Text(after.title).font(.subheadline).lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 14)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+                    .padding(.top, 12)
+                }
+                Spacer(minLength: 24)
+                Button { proposal = Scheduler.generate(store.data) } label: {
+                    Label("自动重排", systemImage: "sparkle")
+                        .font(.body.weight(.medium))
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                        .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                // Room for the round assistant button that sticks up out of the tab bar.
+                .padding(.bottom, 30)
             }
+            .padding(.horizontal, 20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(Color(.systemGroupedBackground))
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -89,64 +88,79 @@ struct TodayView: View {
         }
         .sheet(item: $task) { TaskEditor(task: $0) }
         .sheet(item: $event) { EventEditor(event: $0) }
-        .sheet(item: $block) { PlanEditor(block: $0) }
         .sheet(isPresented: Binding(get: { proposal != nil }, set: { if !$0 { proposal = nil } })) {
             if let proposal { PreviewView(preview: proposal, original: store.data.plan) }
         }
     }
 
-    private func nextEntry(at now: Date) -> Entry? {
-        entries.first { entry in
-            guard let task = entry.task else { return false }
-            return entry.end > now && store.data.remaining(task) > 0 && !store.isBlocked(task)
+    /// Card color by how tight the schedule is: mint when deadlines are comfortable,
+    /// soft amber when they're getting tight, muted coral when work doesn't fit or an exam is near.
+    private var pressure: Scheduler.Pressure { Scheduler.pressure(store.data) }
+
+    private var featuredColor: Color {
+        switch pressure {
+        case .calm: return Color(red: 0.59, green: 0.91, blue: 0.84)
+        case .tight: return Color(red: 0.99, green: 0.87, blue: 0.58)
+        case .critical: return Color(red: 0.98, green: 0.69, blue: 0.60)
         }
     }
 
-    private var featuredMint: Color { Color(red: 0.59, green: 0.91, blue: 0.84) }
+    private var pressureLabel: String {
+        switch pressure {
+        case .calm: return "节奏正常"
+        case .tight: return "时间有点紧"
+        case .critical: return "时间很紧"
+        }
+    }
 
-    private func featuredCard(at date: Date, task: WorkTask?, title: String, minutes: Int,
+    private func featuredCard(at date: Date, task: WorkTask?, title: String, startsAt: Date?, minutes: Int,
                               actionTitle: String, action: @escaping () -> Void) -> some View {
         let project = store.data.nodes.first { $0.id == task?.projectID }?.title
-        return VStack(alignment: .leading, spacing: 5) {
-            if let category = task?.category ?? project {
-                Text(category).font(.subheadline).foregroundStyle(.secondary)
-            }
-            Text(title).font(.title.bold())
-            Text("\(greeting(at: date))今天的行动正在顺利推进。")
-                .font(.subheadline).foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            HStack(alignment: .bottom, spacing: 8) {
-                HStack(spacing: 4) {
-                    Image(systemName: "clock").accessibilityHidden(true)
-                    Text("\(minutes)分钟 · \(energyLabel(task?.energy))")
+        return VStack(alignment: .leading, spacing: 0) {
+            Text(startsAt == nil ? "现在" : PlanEntry.dayTime(startsAt!, now: date) + " 开始")
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 10).padding(.vertical, 4)
+                .background(Color.white.opacity(0.55), in: Capsule())
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .overlay(alignment: .trailing) {
+                    Text(pressureLabel).font(.footnote).foregroundStyle(.secondary)
                 }
-                .font(.footnote).foregroundStyle(.secondary)
-                .padding(.bottom, 3)
-                Spacer(minLength: 0)
-                Button(action: action) {
-                    Label(actionTitle, systemImage: "arrow.up.right")
-                        .labelStyle(TrailingIconLabelStyle())
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(Color(red: 0.09, green: 0.24, blue: 0.18), in: RoundedRectangle(cornerRadius: 7))
-                        .frame(minHeight: 44, alignment: .bottom)
-                        .contentShape(Rectangle())
-                }.buttonStyle(.borderless)
+            Spacer(minLength: 28)
+            if let category = task?.category ?? project {
+                Text(category).font(.subheadline).foregroundStyle(.secondary).padding(.bottom, 4)
             }
+            Text(title)
+                .font(.system(size: 34, weight: .bold))
+                .lineLimit(3)
+                .minimumScaleFactor(0.7)
+            HStack(spacing: 4) {
+                Image(systemName: "clock").accessibilityHidden(true)
+                Text("\(minutes) 分钟 · \(energyLabel(task?.energy))")
+            }
+            .font(.footnote).foregroundStyle(.secondary)
+            .padding(.top, 8)
+            Button(action: action) {
+                Label(actionTitle, systemImage: "arrow.up.right")
+                    .labelStyle(TrailingIconLabelStyle())
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .background(Color(red: 0.09, green: 0.24, blue: 0.18), in: RoundedRectangle(cornerRadius: 14))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 20)
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(featuredMint, in: RoundedRectangle(cornerRadius: 18))
+        .padding(22)
+        .frame(maxWidth: .infinity, minHeight: 300, maxHeight: 400, alignment: .topLeading)
+        .background(featuredColor, in: RoundedRectangle(cornerRadius: 26))
     }
 
     private func greeting(at date: Date) -> String {
         switch Calendar.current.component(.hour, from: date) {
-        case 5..<12: return "早上好，执行官。"
-        case 12..<18: return "下午好，执行官。"
-        default: return "晚上好，执行官。"
+        case 5..<12: return "早上好，执行官"
+        case 12..<18: return "下午好，执行官"
+        default: return "晚上好，执行官"
         }
     }
 
@@ -163,51 +177,10 @@ struct TodayView: View {
         }
     }
 
-    private func startButton(for task: WorkTask) -> some View {
-        Button { start(task) } label: {
-            Text("开始")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Color(red: 0.30, green: 0.60, blue: 0.52))
-                .padding(.horizontal, 10)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.borderless)
-        .accessibilityLabel("开始：\(task.displayTitle)")
-        .disabled(store.data.remaining(task) == 0 || store.isBlocked(task) ||
-                  (store.data.active != nil && store.data.active?.taskID != task.id))
-    }
-
     private func dateLabel(_ date: Date) -> String {
         let calendar = Calendar.current
         let weekday = ["日", "一", "二", "三", "四", "五", "六"][calendar.component(.weekday, from: date) - 1]
         return "\(calendar.component(.month, from: date))月\(calendar.component(.day, from: date))日 · 周\(weekday)"
-    }
-
-    private func timeLabel(_ entry: Entry) -> String {
-        "\(entry.start.formatted(date: .omitted, time: .shortened)) – \(entry.end.formatted(date: .omitted, time: .shortened))"
-    }
-
-    private struct Entry: Identifiable {
-        let id: UUID
-        let title: String
-        let start: Date
-        let end: Date
-        var event: FixedEvent?
-        var block: PlanBlock?
-        var task: WorkTask?
-    }
-
-    private var entries: [Entry] {
-        let today = Calendar.current.startOfDay(for: .now)
-        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: today) ?? today
-        let fixed = store.data.events.map { Entry(id: $0.id, title: $0.title, start: $0.start, end: $0.end, event: $0) }
-        let work = store.data.plan.compactMap { block in
-            store.data.tasks.first { $0.id == block.taskID }.map {
-                Entry(id: block.id, title: $0.title, start: block.start, end: block.end, block: block, task: $0)
-            }
-        }
-        return (fixed + work).filter { $0.start < tomorrow && $0.end > today }.sorted { $0.start < $1.start }
     }
 }
 
