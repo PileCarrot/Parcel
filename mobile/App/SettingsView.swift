@@ -28,6 +28,9 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section {
+                NavigationLink("助手设置") { AssistantSettingsView() }
+            }
+            Section {
                 NavigationLink(destination: ManualView()) {
                     LabeledContent("我的说明书", value: "\((store.data.manual ?? "").count)/\(ParcelData.manualLimit)")
                 }
@@ -63,6 +66,9 @@ struct SettingsView: View {
                 ForEach($settings.meals) { $meal in
                     HStack {
                         TextField("名称", text: $meal.name).frame(maxWidth: 90)
+                            .onChange(of: meal.name) { _, value in
+                                if value.count > MealSlot.nameLimit { meal.name = String(value.prefix(MealSlot.nameLimit)) }
+                            }
                         DatePicker("时间", selection: time($meal.start), displayedComponents: .hourAndMinute).labelsHidden()
                         Spacer()
                         Stepper("\(meal.minutes) 分钟", value: $meal.minutes, in: 10...180, step: 10)
@@ -213,5 +219,59 @@ struct WakeView: View {
         .padding(.horizontal, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
+    }
+}
+
+struct AssistantSettingsView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft = AssistantPreferences.load()
+    @State private var failed = false
+
+    var body: some View {
+        Form {
+            Section("语气") {
+                Picker("助手风格", selection: $draft.tone.style) {
+                    ForEach(AssistantTone.Style.allCases, id: \.self) { style in
+                        Text(style.label).tag(style)
+                    }
+                }
+                .onChange(of: draft.tone.style) { _, style in
+                    draft.tone.emoji = style == .companion ? .moderate : style == .cat ? .rare : .off
+                    draft.tone.nudge = style == .companion ? .gentle : .normal
+                }
+                TextField("怎么称呼你（可留空）", text: $draft.name)
+                    .onChange(of: draft.name) { _, value in
+                        if value.count > 16 { draft.name = String(value.prefix(16)) }
+                    }
+                Picker("Emoji 频率", selection: $draft.tone.emoji) {
+                    Text("不用").tag(AssistantTone.Emoji.off)
+                    Text("偶尔").tag(AssistantTone.Emoji.rare)
+                    Text("适量").tag(AssistantTone.Emoji.moderate)
+                }
+                Picker("督促力度", selection: $draft.tone.nudge) {
+                    Text("轻柔").tag(AssistantTone.Nudge.gentle)
+                    Text("适中").tag(AssistantTone.Nudge.normal)
+                    Text("直接").tag(AssistantTone.Nudge.direct)
+                }
+            }
+            Section {
+                Text("资料找齐了，可我还是写不动。").foregroundStyle(.secondary)
+                Text(draft.addressed(draft.tone.sample))
+                    .padding(12).background(Orbital.mint.opacity(0.22), in: RoundedRectangle(cornerRadius: 14))
+            } header: {
+                Text("回复预览")
+            } footer: {
+                Text("本地示例，不消耗额度。称呼仅在本机显示。保存后下次发送生效，排程规则不变。")
+            }
+            Button("保存助手设置") {
+                do {
+                    try draft.save()
+                    dismiss()
+                } catch { failed = true }
+            }
+            if failed { Text("保存失败，请重试。").foregroundStyle(.red) }
+        }
+        .navigationTitle("助手设置")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

@@ -33,6 +33,15 @@ struct CoreChecks {
     }
 
     static func main() throws {
+        let sampleLink = ParcelAuth.base + "/auth/v1/verify?token=test&type=magiclink&redirect_to=com.pilecarrot.parcel.mobile%3A%2F%2Fauth%2Fcallback"
+        precondition(ParcelAuth.mailURL(sampleLink) != nil)
+        precondition(ParcelAuth.mailURL(sampleLink + "&redirect_to=https://example.org") == nil)
+        precondition(ParcelAuth.mailURL(sampleLink.replacingOccurrences(of:ParcelAuth.base,with:"https://example.org")) == nil)
+        precondition(ParcelAuth.nextSend([100], now:101) == 130)
+        precondition(ParcelAuth.nextSend((1...10).map {Double($0*30)}, now:310) == 3630)
+        precondition(ParcelAuth.nextSend((1...10).map {Double($0*30)}, now:3630) <= 3630)
+        guard case .hourly = MailThrottle.reason(Data(#"{"msg":"email rate limit exceeded"}"#.utf8),retryAfter:nil),
+              case .retry(27) = MailThrottle.reason(Data(#"{"msg":"after 27 seconds"}"#.utf8),retryAfter:nil) else { fatalError() }
         try checkTimeline()
         let history = (0..<20).map { ConversationTurn(role: .user, text: "turn \($0)") }
         precondition(ConversationTurn.recent(history).count == 12)
@@ -650,12 +659,38 @@ struct CoreChecks {
         precondition(data.mealPlans?.isEmpty == true)
 
         // The assistant's drafts: date and meal name resolve against the user's meals.
+        let suite = "ParcelTest-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        precondition(AssistantPreferences.load(defaults).tone.style == .standard)
+        for style in AssistantTone.Style.allCases {
+            let prefs = AssistantPreferences(tone: .init(style: style, emoji: .moderate, nudge: .gentle), name: "小圆")
+            try prefs.save(defaults)
+            precondition(AssistantPreferences.load(defaults) == prefs)
+            precondition(prefs.addressed(prefs.tone.sample).hasPrefix("小圆，"))
+            let bytes = try JSONEncoder().encode(prefs.tone)
+            precondition(!String(decoding: bytes, as: UTF8.self).contains("小圆"))
+        }
         let dateText = MealChange.dateString(tomorrow, calendar: calendar)
+        var scratch = data
+        let mixed = try JSONDecoder().decode(TaskParseResponse.self, from: Data("""
+        {"tasks":[{"title":"画圆","estimateMinutes":25,"energy":"low","kind":"output","optional":false}],
+        "reply":"待确认","meals":[{"date":"\(dateText)","meal":"午饭","dish":"面"}]}
+        """.utf8))
+        let tasks = try mixed.validatedTasks()
+        let meals = try mixed.validatedMeals(scratch.settings, calendar: calendar)
+        precondition(scratch == data)
+        scratch.confirmDrafts(tasks: tasks, meals: meals, at: day)
+        precondition(scratch.tasks.count == data.tasks.count + 1 && scratch.mealPlans?.first?.dish == "面")
+
         let response = try JSONDecoder().decode(TaskParseResponse.self, from: Data("""
         {"tasks":[],"reply":"ok","meals":[{"date":"\(dateText)","meal":"午饭","dish":"番茄炒虾仁配饭","note":null},
          {"date":"\(dateText)","meal":"晚饭","dish":null,"note":null}]}
         """.utf8))
         let changes = try response.validatedMeals(data.settings, calendar: calendar)
+        precondition(scratch.mealPlans?.first?.dish == "面")
+        scratch.confirmDrafts(tasks: [], meals: changes, at: day)
+        precondition(scratch.mealPlans?.count == 1 && scratch.mealPlans?.first?.dish == "番茄炒虾仁配饭")
         precondition(changes.count == 2 && changes[0].slot.id == lunch.id && changes[0].day == tomorrow)
         precondition(changes[1].dish == nil && changes[0].draft(calendar: calendar) == response.meals?[0])
         let unknown = try JSONDecoder().decode(TaskParseResponse.self, from: Data("""
@@ -671,6 +706,34 @@ struct CoreChecks {
         data.setMealPlan(lunch.id, day: calendar.date(byAdding: .day, value: -2, to: day)!, dish: "旧的", at: day)
         let context = MealChange.context(data, now: day.addingTimeInterval(12 * 3600), calendar: calendar)
         precondition(context.slots == ["早饭", "午饭", "晚饭"] && context.plans.map(\.dish) == ["番茄炒虾仁配饭"])
+        // Assistant tasks get a category and a branch node, so they can be edited and saved like any other.
+        var added = ParcelData()
+        added.confirmDrafts(tasks: [WorkTask(title: "画海报", estimate: 50)], meals: [], at: day)
+        precondition(added.tasks.first?.category == TaskCategory.unsorted)
+        precondition(added.nodes.count == 1 && added.nodes.first?.taskID == added.tasks.first?.id)
+        try added.validate()
+        // Pomodoros follow the focus length in settings.
+        added.settings.work = 50
+        precondition(added.tasks[0].plannedPomodoros(work: 50) == 1 && added.plannedPomodoros(for: added.tasks[0]) == 1)
+        added.records = [FocusRecord(taskID: added.tasks[0].id, date: day, seconds: 25 * 60)]
+        precondition(added.pomodoroCount(for: added.tasks[0]) == "0.5" && added.progress(of: added.tasks[0]) == 0.5)
+        added.settings.work = 25
+        precondition(added.plannedPomodoros(for: added.tasks[0]) == 2 && added.pomodoroCount(for: added.tasks[0]) == "1")
+        // 撤销重排 restores the plan before the last reschedule, once.
+        let before = [PlanBlock(taskID: added.tasks[0].id, start: day, end: day.addingTimeInterval(1500))]
+        added.plan = []
+        added.previousPlan = before
+        precondition(added.undoReschedule() && added.plan == before && added.previousPlan == nil)
+        precondition(!added.undoReschedule() && added.plan == before)
+        // Meal names stay within what the AI gateways accept.
+        var longName = Settings()
+        longName.meals[0].name = String(repeating: "饭", count: MealSlot.nameLimit + 1)
+        precondition(!longName.isValid)
+        var oldFile = ParcelData()
+        oldFile.settings = longName
+        let reopened = try ParcelData.decode(try JSONEncoder().encode(oldFile))
+        precondition(reopened.settings.meals[0].name.count == MealSlot.nameLimit)
+
         // Old backups decode without plans.
         data.mealPlans = nil
         let restored = try ParcelData.decode(data.encoded())

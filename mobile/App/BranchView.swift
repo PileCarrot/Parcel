@@ -36,7 +36,8 @@ struct BranchView: View {
                         .gesture(nodeDrag(node, scale: scale))
                 }
                 if nodes.isEmpty {
-                    ContentUnavailableView("暂无节点", systemImage: "point.3.connected.trianglepath.dotted")
+                    ContentUnavailableView("还没有步骤", systemImage: "point.3.connected.trianglepath.dotted",
+                                           description: Text("分支图显示必须做任务拆出来的二级任务。在任务详情里给任务加二级任务后，它们会出现在这里。"))
                         .frame(maxWidth: .infinity, maxHeight: .infinity).allowsHitTesting(false)
                 }
                 VStack {

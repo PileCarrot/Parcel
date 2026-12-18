@@ -203,7 +203,8 @@ final class ParcelStore: ObservableObject {
                 let content = UNMutableNotificationContent()
                 content.title = "\(session.mode.rawValue)结束"
                 content.body = session.title
-                content.sound = .default
+                // A soft bowl, made by Tools/make_sounds.swift.
+                content.sound = UNNotificationSound(named: UNNotificationSoundName("focus-end.caf"))
                 let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, deadline.timeIntervalSinceNow), repeats: false)
                 try await center.add(UNNotificationRequest(identifier: session.id.uuidString, content: content, trigger: trigger))
             } catch {

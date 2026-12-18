@@ -190,7 +190,7 @@ struct TasksView: View {
 
     /// A step: just its title and a progress ring; it is started from its parent.
     private func stepRow(_ step: WorkTask, done: Bool) -> some View {
-        let planned = step.plannedPomodoros
+        let planned = step.plannedPomodoros(work: store.data.settings.work)
         let progress = store.data.progress(of: step)
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
@@ -298,9 +298,9 @@ struct TaskEditor: View {
                         addingCategory = true
                     }
                     if store.data.subtasks(of: task).isEmpty {
-                        Stepper("预计 \(task.plannedPomodoros) 个番茄", value: Binding(
-                            get: { task.plannedPomodoros },
-                            set: { task.estimate = $0 * 25 }
+                        Stepper("预计 \(task.plannedPomodoros(work: store.data.settings.work)) 个番茄", value: Binding(
+                            get: { task.plannedPomodoros(work: store.data.settings.work) },
+                            set: { task.estimate = $0 * store.data.settings.work }
                         ), in: 1...404)
                     } else {
                         LabeledContent("预计番茄", value: "\(store.data.plannedPomodoros(for: task)) 个（二级任务合计）")
@@ -394,7 +394,7 @@ struct TaskEditor: View {
 
     private func save() {
         guard task.category != nil else { return }
-        task.estimate = task.plannedPomodoros * 25
+        task.estimate = task.plannedPomodoros(work: store.data.settings.work) * store.data.settings.work
         task.completedAt = task.status == .done ? task.completedAt ?? .now : nil
         if let parentID = task.parentTaskID, store.data.active?.taskID == parentID {
             store.error = "请先结束一级任务的计时"

@@ -13,6 +13,8 @@ struct AssistantView: View {
     @State private var showPreview = false
     @EnvironmentObject private var login: CloudLogin
     @State private var email = ""
+    @State private var mailLink = ""
+    @Environment(\.openURL) private var openURL
     @State private var local = false
     @State private var messages: [Message] = [
         Message(fromUser: false, text: "告诉我想做什么、什么时候要交。我会先整理成任务，等你确认后再排进日历。"),
@@ -37,6 +39,11 @@ struct AssistantView: View {
             .navigationTitle("排程助手").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink(destination: AssistantSettingsView()) {
+                        Label("助手设置", systemImage: "gearshape")
+                    }
+                }
                 if login.signedIn || local {
                     ToolbarItem(placement: .primaryAction) {
                         Menu {
@@ -67,12 +74,35 @@ struct AssistantView: View {
                 TextField("受邀邮箱",text:$email)
                     .keyboardType(.emailAddress).textContentType(.emailAddress)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
-                Button("发送登录链接") { Task { await login.sendLink(email) } }
-                    .disabled(login.busy || !email.contains("@"))
+                TimelineView(.periodic(from:.now, by:1)) { tick in
+                    let seconds = max(0, Int(ceil(login.retryAt - tick.date.timeIntervalSince1970)))
+                    Button(seconds > 0 ? "还需等待 \(seconds) 秒" : "发送登录链接") {
+                        Task { await login.sendLink(email) }
+                    }
+                    .disabled(login.busy || !email.contains("@") || seconds > 0)
+                }
                 if login.busy { ProgressView() }
                 if !login.notice.isEmpty { Text(login.notice).font(.callout) }
-            } footer: {
-                Text("登录后，助手会将当前对话和待确认草稿交给 DeepSeek 解析。已有日程和专注记录留在本机。")
+            } header: { Text("获取邮件") }
+            Section {
+                SecureField("在这里粘贴登录链接", text:$mailLink)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .privacySensitive()
+                Button("用链接登录") {
+                    guard let url = ParcelAuth.mailURL(mailLink) else {
+                        login.flash("请复制 Parcel 邮件中登录按钮的完整链接。")
+                        return
+                    }
+                    mailLink = ""
+                    openURL(url) { ok in
+                        if !ok { login.flash("无法打开链接，请在这台设备的 Safari 中打开。") }
+                    }
+                }.disabled(login.busy || mailLink.isEmpty)
+            } header: { Text("已有登录邮件？") } footer: {
+                Text("复制最新邮件中登录按钮的链接，粘贴到上方。链接 10 分钟内有效，只能使用一次。")
+            }
+            Section {
+                Text("登录后，助手会将当前对话和待确认草稿交给 DeepSeek 解析。已有日程和专注记录留在本机。").font(.footnote).foregroundStyle(.secondary)
             }
             #if DEBUG && targetEnvironment(simulator)
             Button("使用本地调试服务") { local = true }
@@ -134,11 +164,6 @@ struct AssistantView: View {
 
     private var inputBar: some View {
         HStack(spacing: 10) {
-            Button { } label: {
-                Image(systemName: "mic.fill").font(.title3).frame(width: 40, height: 40)
-            }
-            .disabled(true)
-            .accessibilityLabel("语音输入（还没接入）")
             TextField(pending.isEmpty && pendingMeals.isEmpty ? "说说你的安排…" : "继续补充或修改…", text: $draft, axis: .vertical)
                 .lineLimit(1...4)
                 .focused($typing)
@@ -169,23 +194,31 @@ struct AssistantView: View {
                             .font(.subheadline.weight(.semibold))
                         if let note = change.note { Text(note).font(.caption).foregroundStyle(.secondary) }
                     }
+                    Spacer(minLength: 0)
+                    removeButton { pendingMeals.removeAll { $0.id == change.id } }
                 }
             }
-            ForEach(pending) { task in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(task.title).font(.subheadline.weight(.semibold))
-                    Text("预计 \(task.estimate) 分钟 · \(task.kind.rawValue) · 精力 \(task.energy.rawValue)\(task.isOptional == true ? " · 可选" : "")")
-                        .font(.caption).foregroundStyle(.secondary)
-                    if let due = task.due { Text("截止 " + due.formatted(date: .abbreviated, time: .shortened)).font(.caption) }
+            ForEach(Array(pending.enumerated()), id: \.element.id) { index, task in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(task.title).font(.subheadline.weight(.semibold))
+                        Text("预计 \(task.estimate) 分钟 · \(task.kind.rawValue) · 精力 \(task.energy.rawValue)\(task.isOptional == true ? " · 可选" : "")")
+                            .font(.caption).foregroundStyle(.secondary)
+                        if let due = task.due { Text("截止 " + due.formatted(date: .abbreviated, time: .shortened)).font(.caption) }
+                    }
+                    Spacer(minLength: 0)
+                    removeButton {
+                        // `pending` and `pendingDrafts` are the same list, validated and as sent back to the AI.
+                        pending.remove(at: index)
+                        if pendingDrafts.indices.contains(index) { pendingDrafts.remove(at: index) }
+                        if pending.isEmpty && pendingMeals.isEmpty { needsClarification = false }
+                    }
                 }
             }
             Button(pending.isEmpty ? "确认" : "确认添加，预览排程") {
                 let tasks = pending, meals = pendingMeals
                 if store.change({ data in
-                    data.tasks.append(contentsOf: tasks)
-                    for change in meals {
-                        data.setMealPlan(change.slot.id, day: change.day, dish: change.dish ?? "", note: change.note)
-                    }
+                    data.confirmDrafts(tasks: tasks, meals: meals)
                 }) {
                     resetBatch()
                     if tasks.isEmpty {
@@ -200,9 +233,9 @@ struct AssistantView: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(busy || needsClarification)
-            Button("放弃，重新输入", role: .cancel) {
+            Button("先不要了", role: .cancel) {
                 resetBatch()
-                messages.append(Message(fromUser: false, text: "已放弃草稿。你可以重新告诉我想做什么。"))
+                messages.append(Message(fromUser: false, text: "好，这些先不加了。想到什么再告诉我。"))
             }
             .buttonStyle(.bordered)
             .disabled(busy)
@@ -210,6 +243,16 @@ struct AssistantView: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    /// Takes one item out of the drafts before confirming.
+    private func removeButton(_ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(.tertiary)
+        }
+        .buttonStyle(.plain)
+        .disabled(busy)
+        .accessibilityLabel("去掉这一条")
     }
 
     private func addToManual(_ text: String) {
@@ -242,7 +285,8 @@ struct AssistantView: View {
             defer { busy = false }
             do {
                 let token = local ? nil : try await login.access()
-                let service = GatewayAIService(accessToken:token)
+                let preferences = AssistantPreferences.load()
+                let service = GatewayAIService(accessToken: token, tone: preferences.tone)
                 let calendar = Calendar.current
                 let result = try await service.parse(text, focusMinutes: store.data.settings.work, now: .now,
                                                      history: history, pending: pendingDrafts,
@@ -262,7 +306,7 @@ struct AssistantView: View {
                     ConversationTurn(role: .user, text: text),
                     ConversationTurn(role: .assistant, text: reply)
                 ])
-                messages.append(Message(fromUser: false, text: reply))
+                messages.append(Message(fromUser: false, text: preferences.addressed(reply)))
             } catch AIError.login {
                 login.signOut()
                 login.notice = AIError.login.localizedDescription

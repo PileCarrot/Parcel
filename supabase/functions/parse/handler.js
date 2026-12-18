@@ -1,4 +1,18 @@
-import { SYSTEM } from "./prompt.js";
+import { SYSTEM, STYLES, EMOJI, NUDGE } from "./prompt.js";
+
+export function systemFor(tone) {
+  const {style, emoji, nudge} = tone ?? {};
+  if (![[style, STYLES], [emoji, EMOJI], [nudge, NUDGE]].every(
+    ([key, table]) => typeof key === "string" && Object.hasOwn(table, key))) return SYSTEM;
+  return SYSTEM + "\nreply only: " + STYLES[style] + EMOJI[emoji] + NUDGE[nudge];
+}
+
+export function parcelTomorrow(now) {
+  // Use the wall clock supplied by the device, never the server timezone.
+  const day = new Date(now.slice(0, 10) + "T00:00:00Z");
+  if (Number(now.slice(11, 13)) >= 4) day.setUTCDate(day.getUTCDate() + 1);
+  return day.toISOString().slice(0, 10);
+}
 
 const string = (s, max) => typeof s === "string" && [...s].length <= max;
 const between = (n, max) => Number.isInteger(n) && n >= 1 && n <= max;
@@ -40,7 +54,7 @@ function context({text, now, focusMinutes, recentConversation = [], pendingTasks
     if (!["user","assistant"].includes(role) || !string(text,2000) || (remaining -= [...text].length) < 0) throw Error();
     return {role,text};
   });
-  return {text,localTime:now,focusMinutes,recentConversation:history,pendingTasks:drafts(pendingTasks),
+  return {text,localTime:now,parcelTomorrow:parcelTomorrow(now),focusMinutes,recentConversation:history,pendingTasks:drafts(pendingTasks),
     mealContext:mealContext(meals),pendingMeals:mealDrafts(pendingMeals,8)};
 }
 
@@ -50,7 +64,7 @@ export async function handle(req, env, send = fetch) {
   if (req.method !== "POST") return reply(405);
   const authorization = req.headers.get("authorization") || "";
   if (!/^Bearer [^\s]+$/i.test(authorization)) return reply(401);
-  let input;
+  let input, system;
   try {
     let size = 0;
     const reader = req.body.getReader();
@@ -62,7 +76,9 @@ export async function handle(req, env, send = fetch) {
       if ((size += value.length) > 65536) { await reader.cancel(); return reply(413); }
       raw += decoder.decode(value,{stream:true});
     }
-    input = context(JSON.parse(raw + decoder.decode()));
+    const payload = JSON.parse(raw + decoder.decode());
+    input = context(payload);
+    system = systemFor(payload.tone);
   } catch { return reply(400); }
   const key = env("DEEPSEEK_API_KEY");
   if (!key) return reply(503);
@@ -78,7 +94,7 @@ export async function handle(req, env, send = fetch) {
       method:"POST", headers:{Authorization:"Bearer "+key,"Content-Type":"application/json"},
       signal:AbortSignal.timeout(45000), redirect:"error",
       body:JSON.stringify({model:env("DEEPSEEK_MODEL") || "deepseek-flash",
-        messages:[{role:"system",content:SYSTEM},{role:"user",content:JSON.stringify(input)}],
+        messages:[{role:"system",content:system},{role:"user",content:JSON.stringify(input)}],
         response_format:{type:"json_object"},max_tokens:1500,stream:false,thinking:{type:"disabled"}})
     });
     if (!response.ok) return reply(502);

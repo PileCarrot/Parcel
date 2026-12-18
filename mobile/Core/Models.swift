@@ -10,6 +10,8 @@ enum TaskCategory {
     static let software = "软件和基础知识学习"
     static let work = "作业和实习"
     static let selfManagement = "时间和自我管理"
+    /// For tasks the assistant added; the user can move them later.
+    static let unsorted = "待分类"
     static let defaults = [coursework, software, work, selfManagement]
 }
 
@@ -24,7 +26,8 @@ struct WorkTask: Codable, Identifiable, Equatable {
     var status = TaskStatus.pending
     var completedAt: Date?
     var estimate = 125
-    var plannedPomodoros: Int { (estimate + 24) / 25 }
+    /// Pomodoros of `work` minutes (`Settings.work`) the estimate takes, rounded up.
+    func plannedPomodoros(work: Int) -> Int { (estimate + max(1, work) - 1) / max(1, work) }
     /// Unused: blocks are one pomodoro of `Settings.work`. Kept so older backups still decode.
     var segment = 30
     var priority = 2
@@ -183,7 +186,7 @@ struct Settings: Codable, Equatable {
             (1...1440).contains(windDown) && (0.1...1).contains(lateNightFactor) &&
             (1...4).contains(estimateFactor) && (1...5).contains(unfamiliarFactor) &&
             meals.count <= 8 && Set(meals.map(\.id)).count == meals.count &&
-            meals.allSatisfy { !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            meals.allSatisfy { !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.name.count <= MealSlot.nameLimit &&
                 (0..<1440).contains($0.start) && (5...180).contains($0.minutes) } &&
             (0..<1440).contains(wishFrom) && (1...1440).contains(wishUntil) && wishFrom < wishUntil &&
             (1...6).contains(wishSafetyFactor) && (-1...30).contains(wishExpiryDays) &&
@@ -306,7 +309,8 @@ struct ParcelData: Codable, Equatable {
     /// Pomodoros planned for a task; a parent's are its subtasks' together.
     func plannedPomodoros(for task: WorkTask) -> Int {
         let steps = subtasks(of: task)
-        return steps.isEmpty ? task.plannedPomodoros : steps.reduce(0) { $0 + $1.plannedPomodoros }
+        let work = settings.work
+        return steps.isEmpty ? task.plannedPomodoros(work: work) : steps.reduce(0) { $0 + $1.plannedPomodoros(work: work) }
     }
 
     /// Share of a task done, 0–1: pomodoros worked over pomodoros planned. A finished task or
@@ -314,10 +318,10 @@ struct ParcelData: Codable, Equatable {
     func progress(of task: WorkTask) -> Double {
         let steps = subtasks(of: task)
         if isDone(task) { return 1 }
-        let planned = Double(plannedPomodoros(for: task) * 25 * 60)
+        let planned = Double(plannedPomodoros(for: task) * settings.work * 60)
         guard !steps.isEmpty else { return min(1, Double(workedSeconds(for: task)) / planned) }
         let done = steps.reduce(0.0) { sum, step in
-            let full = Double(step.plannedPomodoros * 25 * 60)
+            let full = Double(step.plannedPomodoros(work: settings.work) * settings.work * 60)
             return sum + (step.status == .done ? full : min(full, Double(workedSeconds(for: step))))
         }
         return min(1, done / planned)
@@ -418,6 +422,27 @@ struct ParcelData: Codable, Equatable {
         mealLogs = logs
     }
 
+    /// 撤销重排: back to the plan before the last reschedule. False if there is none.
+    @discardableResult
+    mutating func undoReschedule() -> Bool {
+        guard let previous = previousPlan else { return false }
+        plan = previous
+        previousPlan = nil
+        return true
+    }
+
+    /// Adds a task the way the task editor does: with a category (「待分类」 if it has none) and its node on
+    /// the branch map.
+    mutating func addTask(_ task: WorkTask) {
+        var task = task
+        if task.category == nil { task.category = TaskCategory.unsorted }
+        tasks.append(task)
+        guard !nodes.contains(where: { $0.taskID == task.id }) else { return }
+        let index = nodes.count
+        nodes.append(BranchNode(title: task.title, parentID: task.projectID, taskID: task.id,
+                                x: 100 + Double(index % 3) * 170, y: 60 + Double(index / 3) * 100))
+    }
+
     /// Plans what to eat at a meal; an empty dish removes the plan.
     mutating func setMealPlan(_ slotID: UUID, day: Date, dish: String, note: String? = nil, at now: Date = .now) {
         var plans = mealPlans ?? []
@@ -447,7 +472,7 @@ struct ParcelData: Codable, Equatable {
     }
 
     func pomodoroCount(for task: WorkTask) -> String {
-        let tenths = workedSeconds(for: task) / 150
+        let tenths = workedSeconds(for: task) / max(1, settings.work * 6)
         let whole = tenths / 10
         let fraction = tenths % 10
         return fraction == 0 ? "\(whole)" : "\(whole).\(fraction)"
@@ -458,6 +483,10 @@ struct ParcelData: Codable, Equatable {
         for index in state.tasks.indices {
             let category = state.tasks[index].category?.trimmingCharacters(in: .whitespacesAndNewlines)
             state.tasks[index].category = category.flatMap { $0.isEmpty ? nil : $0 } ?? TaskCategory.selfManagement
+        }
+        // Meal names longer than the limit were allowed before; shorten them rather than refuse the file.
+        for index in state.settings.meals.indices where state.settings.meals[index].name.count > MealSlot.nameLimit {
+            state.settings.meals[index].name = String(state.settings.meals[index].name.prefix(MealSlot.nameLimit))
         }
         try state.validate()
         return state
@@ -560,6 +589,8 @@ enum DataError: LocalizedError {
 
 /// A daily meal, at `start` minutes after midnight for `minutes` minutes.
 struct MealSlot: Codable, Identifiable, Equatable {
+    /// The AI gateways accept meal names up to this length.
+    static let nameLimit = 20
     var id = UUID()
     var name: String
     var start: Int
