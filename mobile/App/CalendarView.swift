@@ -1,14 +1,16 @@
 import SwiftUI
 
-/// A planned work block or a fixed event, as one item on the Today card or the calendar.
+/// A planned work block, a fixed event or a meal, as one item on the Today card or the calendar.
 struct PlanEntry: Identifiable {
-    let id: UUID
+    let id: String
     let title: String
     let start: Date
     let end: Date
     var event: FixedEvent?
     var block: PlanBlock?
     var task: WorkTask?
+    var meal: Meals.Item?
+    var sleep: Sleep.Entry?
     /// For a merged entry, every block it stands for.
     var blocks: [PlanBlock] = []
 
@@ -31,20 +33,34 @@ struct PlanEntry: Identifiable {
         return result
     }
 
-    static func all(_ data: ParcelData) -> [PlanEntry] {
-        let fixed = data.events.map { PlanEntry(id: $0.id, title: $0.title, start: $0.start, end: $0.end, event: $0) }
+    static func all(_ data: ParcelData, now: Date = .now, calendar: Calendar = .current) -> [PlanEntry] {
+        let fixed = data.events.map { PlanEntry(id: $0.id.uuidString, title: $0.title, start: $0.start, end: $0.end, event: $0) }
         let work = data.plan.compactMap { block in
             data.tasks.first { $0.id == block.taskID }.map {
-                PlanEntry(id: block.id, title: $0.title, start: block.start, end: block.end, block: block, task: $0)
+                PlanEntry(id: block.id.uuidString, title: $0.title, start: block.start, end: block.end, block: block, task: $0)
             }
         }
-        return (fixed + work).sorted { $0.start < $1.start }
+        let from = calendar.date(byAdding: .day, value: -14, to: now) ?? now
+        let to = calendar.date(byAdding: .day, value: Scheduler.horizonDays, to: now) ?? now
+        let meals = Meals.items(data, from: from, to: to, now: now, calendar: calendar).map {
+            PlanEntry(id: $0.id, title: $0.slot.name, start: $0.start, end: $0.end, meal: $0)
+        }
+        let nights = Sleep.entries(data, from: from, to: to, now: now, calendar: calendar).map {
+            PlanEntry(id: $0.id, title: "睡觉", start: $0.start, end: $0.end, sleep: $0)
+        }
+        return (fixed + work + meals + nights).sorted { $0.start < $1.start }
+    }
+
+    /// "15:00".
+    static func clock(_ date: Date) -> String {
+        let calendar = Calendar.current
+        return String(format: "%02d:%02d", calendar.component(.hour, from: date), calendar.component(.minute, from: date))
     }
 
     /// "15:00", "明天 15:00" or "12月20日 15:00".
     static func dayTime(_ date: Date, now: Date = .now) -> String {
         let calendar = Calendar.current
-        let time = String(format: "%02d:%02d", calendar.component(.hour, from: date), calendar.component(.minute, from: date))
+        let time = clock(date)
         let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day ?? 0
         switch days {
         case 0: return time
@@ -61,6 +77,7 @@ struct CalendarView: View {
     @State private var task: WorkTask?
     @State private var event: FixedEvent?
     @State private var block: PlanBlock?
+    @State private var meal: Meals.Item?
     @State private var proposal: SchedulePreview?
     let start: (WorkTask) -> Void
 
@@ -106,6 +123,12 @@ struct CalendarView: View {
         .sheet(item: $block) { PlanEditor(block: $0) }
         .sheet(isPresented: Binding(get: { proposal != nil }, set: { if !$0 { proposal = nil } })) {
             if let proposal { PreviewView(preview: proposal, original: store.data.plan) }
+        }
+        .confirmationDialog(meal?.slot.name ?? "", isPresented: Binding(get: { meal != nil }, set: { if !$0 { meal = nil } }),
+                            titleVisibility: .visible, presenting: meal) { item in
+            Button(MealStatus.eaten.rawValue) { store.markMeal(item, .eaten) }
+            Button(MealStatus.skipped.rawValue) { store.markMeal(item, .skipped) }
+            if item.status != nil { Button("撤销标记") { store.markMeal(item, nil) } }
         }
     }
 
@@ -192,14 +215,22 @@ struct CalendarView: View {
 
     private func entryView(_ entry: PlanEntry, now: Date) -> some View {
         let isEvent = entry.event != nil
-        let past = entry.end <= now
-        let tint = isEvent ? Color.gray : Orbital.mint
+        let isMeal = entry.meal != nil
+        let isSleep = entry.sleep != nil
+        // A meal still waiting to be marked stays bright, however late; a night not slept yet is faint.
+        let past = (entry.end <= now && !(isMeal && entry.meal?.status == nil)) || entry.sleep?.recorded == false
+        let tint = isEvent ? Color.gray : isMeal ? Self.mealTint : isSleep ? Self.sleepTint : Orbital.mint
         return Button {
-            if let fixed = entry.event { event = fixed } else { block = entry.block }
+            if let fixed = entry.event { event = fixed } else if let item = entry.meal { meal = item } else { block = entry.block }
         } label: {
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 3) {
                     if isEvent { Image(systemName: "lock.fill").font(.system(size: 8)) }
+                    if isSleep { Image(systemName: "moon.zzz.fill").font(.system(size: 8)) }
+                    if isMeal {
+                        Image(systemName: entry.meal?.status == .eaten ? "checkmark" : entry.meal?.status == .skipped ? "minus" : "fork.knife")
+                            .font(.system(size: 8, weight: .bold))
+                    }
                     Text(entry.title).font(.caption.weight(.semibold)).lineLimit(height(of: entry) > 40 ? 2 : 1)
                 }
                 if height(of: entry) > 34 {
@@ -213,7 +244,8 @@ struct CalendarView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(tint.opacity(isEvent ? 0.25 : 0.55), in: RoundedRectangle(cornerRadius: 5))
             .overlay(alignment: .leading) {
-                Rectangle().fill(isEvent ? Color.gray : Orbital.orange).frame(width: 3)
+                Rectangle().fill(isEvent ? Color.gray : isMeal ? Self.mealAccent : isSleep ? Self.sleepAccent : Orbital.orange)
+                    .frame(width: 3)
                     .clipShape(RoundedRectangle(cornerRadius: 1.5))
             }
             .foregroundStyle(Orbital.ink)
@@ -238,6 +270,11 @@ struct CalendarView: View {
         .accessibilityLabel("\(entry.title)，\(PlanEntry.dayTime(entry.start))")
     }
 
+    static let mealTint = Color(red: 0.99, green: 0.87, blue: 0.58)
+    static let mealAccent = Color(red: 0.85, green: 0.62, blue: 0.20)
+    static let sleepTint = Color(red: 0.80, green: 0.82, blue: 0.96)
+    static let sleepAccent = Color(red: 0.42, green: 0.45, blue: 0.75)
+
     // MARK: Layout helpers
 
     private var dayEntries: [PlanEntry] {
@@ -247,8 +284,8 @@ struct CalendarView: View {
     }
 
     /// Side-by-side columns for entries that overlap in time.
-    static func lanes(_ entries: [PlanEntry]) -> [UUID: (index: Int, count: Int)] {
-        var result: [UUID: (index: Int, count: Int)] = [:]
+    static func lanes(_ entries: [PlanEntry]) -> [String: (index: Int, count: Int)] {
+        var result: [String: (index: Int, count: Int)] = [:]
         var cluster: [(PlanEntry, Int)] = []
         var laneEnds: [Date] = []
         func flush() {

@@ -18,6 +18,8 @@ struct ParcelApp: App {
 
     private enum Tab { case today, calendar, assistant, tasks, history }
 
+    private var asksWake: Bool { store.canEdit && Sleep.needsWake(store.data, now: .now, calendar: .current) }
+
     var body: some Scene {
         WindowGroup {
             TabView(selection: Binding(get: { tab }, set: { new in
@@ -49,12 +51,20 @@ struct ParcelApp: App {
                 .accessibilityLabel("AI 排程助手")
                 .padding(.bottom, 6)
                 .ignoresSafeArea(.keyboard)
+                .opacity(asksWake ? 0 : 1)
+            }
+            .allowsHitTesting(!asksWake)
+            .accessibilityHidden(asksWake)
+            // The first open of each day asks for the wake-up time before anything else.
+            .overlay {
+                if asksWake { WakeView().transition(.opacity) }
             }
             .sheet(isPresented: $showingAssistant) { AssistantView() }
             .fullScreenCover(isPresented: $showingFocus) {
                 NavigationStack { FocusView() }
             }
             .environmentObject(store)
+            .onChange(of: scenePhase, initial: true) { if scenePhase == .active { store.tidy() } }
             .task(id: scenePhase == .active ? store.data.active?.deadline : nil) {
                 guard scenePhase == .active, let session = store.data.active, let deadline = session.deadline else { return }
                 do { try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow))) }

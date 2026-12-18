@@ -9,6 +9,7 @@ final class ParcelStore: ObservableObject {
     private let file = URL.applicationSupportDirectory.appending(path: "ParcelMobile/state.json")
     private let center = UNUserNotificationCenter.current()
     private var notificationTask: Task<Void, Never>?
+    private var mealTask: Task<Void, Never>?
 
     init() {
         do {
@@ -38,6 +39,7 @@ final class ParcelStore: ObservableObject {
             data = copy
             canEdit = true
             if oldSession != copy.active { updateNotification(oldID: oldSession?.id) }
+            updateMealNotifications()
             return true
         } catch {
             self.error = error.localizedDescription
@@ -76,6 +78,85 @@ final class ParcelStore: ObservableObject {
                                      created: now, total: minutes * 60, runningSince: now)
             if let task, let index = $0.tasks.firstIndex(where: { $0.id == task.id }) {
                 $0.tasks[index].status = .active
+            }
+        }
+    }
+
+    /// Daily upkeep: deletes 想做 past their expiry and refreshes meal reminders.
+    func tidy(now: Date = .now) {
+        let expired = data.expiredWishes(now: now)
+        if canEdit, !expired.isEmpty {
+            change { data in for id in expired { data.removeTask(id, withSubtasks: true) } }
+        } else {
+            updateMealNotifications()
+        }
+    }
+
+    /// Marks a meal. One marked after its time had pushed work back: plan the rest of the day again.
+    func markMeal(_ item: Meals.Item, _ status: MealStatus?) {
+        let now = Date()
+        let wasLate = item.holdsTime(at: now) && item.isLate(at: now)
+        change { data in
+            data.setMeal(item.slot.id, day: item.day, status, at: now)
+            if wasLate && status != nil && data.active == nil {
+                let preview = Scheduler.generate(data, now: now)
+                data.previousPlan = data.plan
+                data.plan = preview.blocks
+            }
+        }
+    }
+
+    func goodnight() { change { $0.sayGoodnight(at: .now) } }
+
+    /// 先收个尾: the next piece of work first, then bedtime again.
+    func deferSleep() { change { $0.deferSleep(at: .now) } }
+
+    func recordWake(_ at: Date, day: Date) { change { $0.recordWake(at, day: day) } }
+
+    /// One reminder at each meal's time, and one more an hour later if it isn't marked, for the next day and a half.
+    private func updateMealNotifications() {
+        mealTask?.cancel()
+        let now = Date()
+        let end = now.addingTimeInterval(36 * 3600)
+        let items = Meals.items(data, from: now.addingTimeInterval(-3600), to: end, now: now, calendar: .current)
+            .filter { $0.status == nil }
+        let calendar = Calendar.current
+        let tonight = Meals.day(of: now, calendar: calendar)
+        let bedtimes = [tonight, calendar.date(byAdding: .day, value: 1, to: tonight) ?? tonight].compactMap { day -> Date? in
+            guard !(data.nights ?? []).contains(where: { $0.day == day }),
+                  let start = Sleep.slot(data.settings, day: day, calendar: calendar)?.start, start > now, start < end
+            else { return nil }
+            return start
+        }
+        let deadlinesFit = Scheduler.deadlinesFit(data, factor: data.settings.sleepSafetyFactor, now: now, calendar: calendar)
+        mealTask = Task {
+            let pending = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix("meal-") }
+            center.removePendingNotificationRequests(withIdentifiers: pending)
+            guard !Task.isCancelled, !items.isEmpty || !bedtimes.isEmpty,
+                  (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+            for item in items {
+                for (offset, body) in [(0.0, "\(item.slot.name)时间到了。吃完点一下「吃完了」。"),
+                                       (3600.0, "\(item.slot.name)还没吃吗？先吃点东西再继续。")] {
+                    let time = item.scheduled.addingTimeInterval(offset)
+                    guard time > now, !Task.isCancelled else { continue }
+                    let content = UNMutableNotificationContent()
+                    content.title = item.slot.name
+                    content.body = body
+                    content.sound = .default
+                    let trigger = UNTimeIntervalNotificationTrigger(timeInterval: time.timeIntervalSince(now), repeats: false)
+                    try? await center.add(UNNotificationRequest(identifier: "meal-\(item.id)-\(Int(offset))",
+                                                                content: content, trigger: trigger))
+                }
+            }
+            // Bedtime, unless deadlines are tight right now.
+            for start in bedtimes where deadlinesFit && !Task.isCancelled {
+                let content = UNMutableNotificationContent()
+                content.title = "睡觉时间"
+                content.body = "今天到这里。点「晚安」，没做完的明天再排。"
+                content.sound = .default
+                let trigger = UNTimeIntervalNotificationTrigger(timeInterval: start.timeIntervalSince(now), repeats: false)
+                try? await center.add(UNNotificationRequest(identifier: "meal-sleep-\(Int(start.timeIntervalSince1970))",
+                                                            content: content, trigger: trigger))
             }
         }
     }

@@ -42,6 +42,8 @@ struct CoreChecks {
                                end: now.addingTimeInterval(60 * 60))
         var data = ParcelData(tasks: [second, first], events: [fixed], active: session)
         data.settings.estimateFactor = 1
+        // Meals have checks of their own (mealChecks); keep them out of the way here.
+        data.settings.meals = []
         var progress = data
         progress.records = [FocusRecord(taskID: first.id, seconds: 60)]
         precondition(progress.pomodoroCount(for: first) == "0")
@@ -84,6 +86,8 @@ struct CoreChecks {
         try schedulerV1Checks(calendar: calendar, day: calendar.startOfDay(for: start))
         try stepChecks(calendar: calendar, day: calendar.startOfDay(for: start))
         try pressureChecks(calendar: calendar, day: calendar.startOfDay(for: start))
+        try mealChecks(calendar: calendar, day: calendar.startOfDay(for: start))
+        try sleepChecks(calendar: calendar, day: calendar.startOfDay(for: start))
         print("Core checks passed")
     }
 
@@ -94,6 +98,7 @@ struct CoreChecks {
         }
         func open(_ change: (inout Settings) -> Void) -> Settings {
             var s = Settings()
+            s.meals = []
             s.dailyPomodoroCap = 0
             s.fillRatio = 1
             s.estimateFactor = 1
@@ -258,7 +263,7 @@ struct CoreChecks {
 
         // Missed or overflowing work without a deadline waits quietly; a deadline at risk still warns.
         let someday = WorkTask(title: "以后再说", estimate: 10000)
-        data = ParcelData(tasks: [someday], settings: Settings())
+        data = ParcelData(tasks: [someday], settings: open { $0.dailyPomodoroCap = 6; $0.fillRatio = 0.6; $0.estimateFactor = 1.5 })
         precondition(Scheduler.generate(data, now: at(9), calendar: calendar).warnings.isEmpty)
         data.tasks[0].due = at(10, plusDays: 1)
         precondition(Scheduler.generate(data, now: at(9), calendar: calendar).warnings.contains { $0.contains("截止前的可用时间不足") })
@@ -282,28 +287,69 @@ struct CoreChecks {
         buffered.records.append(FocusRecord(taskID: buffered.tasks[0].id, seconds: 100 * 60))
         precondition(buffered.remaining(buffered.tasks[0]) == 30)
 
-        // Optional tasks come after required ones, even with an earlier deadline, and never warn.
+        // Optional tasks (想做) only go in the wish window (19:30–21:00), never warn, and don't use the budget.
+        func overlaps(_ block: PlanBlock, _ from: Date, _ to: Date) -> Bool { block.start < to && block.end > from }
         let maybe = WorkTask(title: "备选申请", estimate: 50, isOptional: true, due: at(12, plusDays: 1))
         let must = WorkTask(title: "必做", estimate: 50)
-        data = ParcelData(tasks: [maybe, must], settings: open { $0.dailyPomodoroCap = 4 })
+        data = ParcelData(tasks: [maybe, must], settings: open { $0.dailyPomodoroCap = 2 })
         plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks
-        precondition(plan.prefix(2).allSatisfy { $0.taskID == must.id })
-        precondition(plan.contains { $0.taskID == maybe.id })
+        precondition(plan.filter { $0.taskID == must.id }.count == 2)
+        precondition(plan.filter { $0.taskID == maybe.id }.map(\.start) == [at(19.5)])
+        precondition(plan.filter { $0.taskID == maybe.id }.allSatisfy { $0.end <= at(21) })
         data.tasks[0].due = at(9.5)
         data.tasks[0].estimate = 500
         precondition(Scheduler.generate(data, now: at(9), calendar: calendar).warnings.isEmpty)
-        // Required work not due today leaves one pomodoro a day for a waiting optional task.
-        let visa = WorkTask(title: "查签证", category: "生活", estimate: 25, isOptional: true)
-        let big = WorkTask(title: "大项目", category: "生活", estimate: 5000)
-        data = ParcelData(tasks: [visa, big], settings: open { $0.dailyPomodoroCap = 2; $0.work = 25 })
+        // A day the window gets a wish, required work stays out of it; without wishes it is ordinary time.
+        let film = WorkTask(title: "看电影", estimate: 30, isOptional: true)
+        data = ParcelData(tasks: [film, long], settings: open { _ in })
         plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks.filter { $0.start < today.1 }
-        precondition(plan.contains { $0.taskID == visa.id } && plan.contains { $0.taskID == big.id })
-        data.tasks[1].due = at(12, plusDays: 5)
+        precondition(plan.contains { $0.taskID == film.id && $0.start == at(19.5) })
+        precondition(!plan.contains { $0.taskID == long.id && overlaps($0, at(19.5), at(21)) })
+        data.tasks.removeAll { $0.id == film.id }
         plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks.filter { $0.start < today.1 }
-        precondition(plan.contains { $0.taskID == visa.id })
-        data.tasks[1].due = at(23)
-        plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks.filter { $0.start < today.1 }
-        precondition(plan.allSatisfy { $0.taskID == big.id })
+        precondition(plan.contains { overlaps($0, at(19.5), at(21)) })
+        // Safety: due tomorrow 21:00 with 720 + 720 minutes of budget before it. 3 × 400 fits, 3 × 500 doesn't;
+        // then wishes wait and required work takes the window.
+        let exam = WorkTask(title: "复习", estimate: 400, due: at(21, plusDays: 1))
+        data = ParcelData(tasks: [film, exam], settings: open { _ in })
+        precondition(Scheduler.wishesAllowed(data, now: at(9), calendar: calendar))
+        data.tasks[1].estimate = 500
+        precondition(!Scheduler.wishesAllowed(data, now: at(9), calendar: calendar))
+        plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks
+        precondition(!plan.contains { $0.taskID == film.id })
+        data.tasks[1].estimate = 700   // 9:00–20:40 today: it needs the window
+        plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks
+        precondition(plan.contains { $0.taskID == exam.id && overlaps($0, at(19.5), at(21)) })
+        data.tasks[1].estimate = 500
+        // Work already done counts; the planning buffer doesn't.
+        data.records = [FocusRecord(taskID: exam.id, seconds: 100 * 60)]
+        data.settings.estimateFactor = 2
+        precondition(Scheduler.wishesAllowed(data, now: at(9), calendar: calendar))
+        data.records = []
+        data.settings.wishSafetyFactor = 2
+        precondition(Scheduler.wishesAllowed(data, now: at(9), calendar: calendar))
+
+        // An unfinished wish is deleted 7 days after its deadline day (days change at 04:00);
+        // 0 means when that day ends, -1 never. Done wishes and required tasks stay.
+        var wishes = ParcelData(tasks: [WorkTask(title: "看展", estimate: 60, isOptional: true, due: at(12)),
+                                        WorkTask(title: "作业", estimate: 60, due: at(12)),
+                                        WorkTask(title: "已看", status: .done, estimate: 60, isOptional: true, due: at(12))])
+        let film2 = wishes.tasks[0].id
+        precondition(wishes.expiredWishes(now: at(3, plusDays: 8), calendar: calendar).isEmpty)
+        precondition(wishes.expiredWishes(now: at(5, plusDays: 8), calendar: calendar) == [film2])
+        wishes.settings.wishExpiryDays = 0
+        precondition(wishes.expiredWishes(now: at(23), calendar: calendar).isEmpty)
+        precondition(wishes.expiredWishes(now: at(4, plusDays: 1), calendar: calendar) == [film2])
+        wishes.settings.wishExpiryDays = -1
+        precondition(wishes.expiredWishes(now: at(5, plusDays: 300), calendar: calendar).isEmpty)
+        // Deleting takes subtasks along when asked, and clears plan blocks and dependencies.
+        let step = WorkTask(title: "买票", parentTaskID: film2, estimate: 10)
+        wishes.tasks.append(step)
+        wishes.tasks[1].dependencies = [step.id]
+        wishes.plan = [PlanBlock(taskID: step.id, start: at(10), end: at(11))]
+        wishes.removeTask(film2, withSubtasks: true)
+        precondition(wishes.tasks.count == 2 && wishes.plan.isEmpty && wishes.tasks[0].dependencies.isEmpty)
+        try wishes.validate()
 
         // Backups made before v1 decode with the new defaults; invalid settings are rejected.
         var old = try JSONSerialization.jsonObject(with: ParcelData().encoded()) as! [String: Any]
@@ -326,6 +372,7 @@ struct CoreChecks {
     static func stepChecks(calendar: Calendar, day: Date) throws {
         func at(_ hour: Double, plusDays: Int = 0) -> Date { day.addingTimeInterval(Double(plusDays) * 86400 + hour * 3600) }
         var settings = Settings()
+        settings.meals = []
         settings.dailyPomodoroCap = 0
         settings.fillRatio = 1
         settings.estimateFactor = 1
@@ -395,6 +442,7 @@ struct CoreChecks {
     static func pressureChecks(calendar: Calendar, day: Date) throws {
         func at(_ hour: Double, plusDays: Int = 0) -> Date { day.addingTimeInterval(Double(plusDays) * 86400 + hour * 3600) }
         var settings = Settings()
+        settings.meals = []
         settings.estimateFactor = 1
         // Default budget: 6 pomodoros a day (150 minutes); 9:00–21:00 at 0.6 is 432, so the cap rules.
         func pressure(_ tasks: [WorkTask], events: [FixedEvent] = []) -> Scheduler.Pressure {
@@ -426,5 +474,116 @@ struct CoreChecks {
         precondition(pressure([], events: [FixedEvent(title: "期末考试", start: at(14, plusDays: 6), end: at(16, plusDays: 6))]) == .calm)
         precondition(pressure([WorkTask(title: "Midterm exam", estimate: 25, due: at(10, plusDays: 1))]) == .critical)
         precondition(pressure([], events: [FixedEvent(title: "组会", start: at(14, plusDays: 1), end: at(16, plusDays: 1))]) == .calm)
+    }
+
+    static func mealChecks(calendar: Calendar, day: Date) throws {
+        func at(_ hour: Double, plusDays: Int = 0) -> Date { day.addingTimeInterval(Double(plusDays) * 86400 + hour * 3600) }
+        var settings = Settings()
+        settings.dailyPomodoroCap = 0
+        settings.fillRatio = 1
+        settings.estimateFactor = 1
+        settings.breakMinutes = 0
+        let breakfast = settings.meals[0], lunch = settings.meals[1]
+        let long = WorkTask(title: "长任务", estimate: 2000)
+        var data = ParcelData(tasks: [long], settings: settings)
+        func plan(_ now: Date) -> [PlanBlock] { Scheduler.generate(data, now: now, calendar: calendar).blocks }
+        // Lunch 12:00–13:00 and dinner 18:00–19:00 hold their time.
+        precondition(!plan(at(9)).contains { $0.start < at(13) && $0.end > at(12) })
+        precondition(!plan(at(9)).contains { $0.start < at(19) && $0.end > at(18) })
+        // Breakfast (8:30) not marked yet moves to now and pushes work behind it...
+        precondition(plan(at(9)).first?.start == at(9.5))
+        // ...until it's marked.
+        data.setMeal(breakfast.id, day: day, .eaten, at: at(9))
+        precondition(plan(at(9)).first?.start == at(9))
+        // Two hours past its time it stops holding time, but still waits to be marked.
+        data.setMeal(breakfast.id, day: day, nil, at: at(9))
+        precondition(plan(at(10.75)).first?.start == at(10.75))
+        let items = Meals.items(data, day: day, now: at(10.75), calendar: calendar)
+        precondition(items[0].status == nil && items[0].isLate(at: at(10.75)) && !items[0].holdsTime(at: at(10.75)))
+        // Lunch at four is still that day's lunch: days change at 04:00.
+        precondition(Meals.day(of: at(3, plusDays: 1), calendar: calendar) == day)
+        precondition(Meals.day(of: at(5, plusDays: 1), calendar: calendar) == at(0, plusDays: 1))
+        data.setMeal(lunch.id, day: Meals.day(of: at(16), calendar: calendar), .eaten, at: at(16))
+        precondition(Meals.items(data, day: day, now: at(16), calendar: calendar)[1].status == .eaten)
+        precondition(Meals.items(data, day: at(0, plusDays: 1), now: at(16), calendar: calendar)[1].status == nil)
+        // Meals take free time, so they shrink the fill-ratio budget.
+        data.settings.fillRatio = 0.5
+        data.mealLogs = []
+        let mealMinutes = settings.meals.reduce(0) { $0 + $1.minutes }
+        let budget = Scheduler.focusBudgets(data, now: at(0, plusDays: 1), calendar: calendar)[0].minutes
+        precondition(budget == (720 - (mealMinutes - 30)) / 2)   // 9:00–21:00 holds lunch and dinner, not breakfast
+        // One mark per meal and day; 我的说明书 has a limit.
+        data.mealLogs = [MealLog(slotID: lunch.id, day: day, status: .eaten, at: at(13)),
+                         MealLog(slotID: lunch.id, day: day, status: .skipped, at: at(14))]
+        do { try data.validate(); preconditionFailure("duplicate meal marks must be rejected") } catch DataError.invalid { }
+        data.mealLogs = nil
+        precondition(data.appendToManual("累的时候先吃饭"))
+        precondition(!data.appendToManual(String(repeating: "字", count: ParcelData.manualLimit)))
+        precondition(data.manual == "累的时候先吃饭")
+        data.manual = String(repeating: "字", count: ParcelData.manualLimit + 1)
+        do { try data.validate(); preconditionFailure("an over-long manual must be rejected") } catch DataError.invalid { }
+        // Old backups without meals decode with the default meals.
+        data.manual = nil
+        let restored = try ParcelData.decode(data.encoded())
+        precondition(restored.settings.meals == MealSlot.defaults && restored.mealLogs == nil)
+    }
+
+    static func sleepChecks(calendar: Calendar, day: Date) throws {
+        func at(_ hour: Double, plusDays: Int = 0) -> Date { day.addingTimeInterval(Double(plusDays) * 86400 + hour * 3600) }
+        var settings = Settings()
+        settings.meals = []
+        settings.estimateFactor = 1
+        var data = ParcelData(settings: settings)
+        // 22:00–06:00 belongs to the day it starts; at 03:00 it's still that night.
+        precondition(Sleep.slot(settings, day: day, calendar: calendar) == DateInterval(start: at(22), end: at(6, plusDays: 1)))
+        precondition(!Sleep.isDue(data, now: at(21.9), calendar: calendar))
+        precondition(Sleep.isDue(data, now: at(22), calendar: calendar))
+        precondition(Sleep.isDue(data, now: at(3, plusDays: 1), calendar: calendar))
+        precondition(!Sleep.isDue(data, now: at(5, plusDays: 1), calendar: calendar))
+        // Deadlines too tight for 1.5×: bedtime stays away. Default budget: 6 pomodoros (150 min) a day.
+        let report = WorkTask(title: "报告", estimate: 100, due: at(17, plusDays: 1))
+        data.tasks = [report]
+        precondition(Sleep.isDue(data, now: at(22), calendar: calendar))        // 150 ≤ 150
+        data.tasks[0].estimate = 125
+        precondition(!Sleep.isDue(data, now: at(22), calendar: calendar))       // 187.5 > 150
+        data.settings.sleepSafetyFactor = 1
+        precondition(Sleep.isDue(data, now: at(22), calendar: calendar))
+        data.settings.sleepSafetyFactor = 1.5
+        data.tasks[0].estimate = 50
+        // 先收个尾: tomorrow's first block comes forward to now, and bedtime comes back when it ends.
+        let block = PlanBlock(taskID: report.id, start: at(10, plusDays: 1), end: at(10.5, plusDays: 1))
+        data.plan = [block]
+        data.deferSleep(at: at(22), calendar: calendar)
+        precondition(data.plan[0].start == at(22) && data.plan[0].end == at(22.5))
+        precondition(!Sleep.isDue(data, now: at(22.4), calendar: calendar))
+        precondition(Sleep.isDue(data, now: at(22.5), calendar: calendar))
+        // Again: a block already under way is kept and waited for; with nothing planned, one pomodoro.
+        data.deferSleep(at: at(22.25), calendar: calendar)
+        precondition(data.plan[0].start == at(22) && data.sleepDeferral?.until == at(22.5))
+        data.plan = []
+        data.deferSleep(at: at(23), calendar: calendar)
+        precondition(data.sleepDeferral?.until == at(23).addingTimeInterval(25 * 60))
+        // 晚安 records bedtime; the night shows as 8 hours until the wake-up time is known.
+        data.sayGoodnight(at: at(23.5), calendar: calendar)
+        precondition(!Sleep.isDue(data, now: at(23.6), calendar: calendar) && data.sleepDeferral == nil)
+        var nights = Sleep.entries(data, from: at(0), to: at(24, plusDays: 1), now: at(23.6), calendar: calendar)
+        precondition(nights.first == Sleep.Entry(day: day, start: at(23.5), end: at(7.5, plusDays: 1), recorded: true))
+        // The first open after 04:00 asks for the wake-up time, once a day.
+        // (At 03:00 it is still the day before, which had no wake-up time recorded in this test.)
+        precondition(Sleep.needsWake(data, now: at(3, plusDays: 1), calendar: calendar))
+        let nextDay = Meals.day(of: at(9, plusDays: 1), calendar: calendar)
+        precondition(Sleep.needsWake(data, now: at(9, plusDays: 1), calendar: calendar))
+        data.recordWake(at(7, plusDays: 1), day: nextDay)
+        precondition(!Sleep.needsWake(data, now: at(9, plusDays: 1), calendar: calendar))
+        nights = Sleep.entries(data, from: at(0), to: at(24, plusDays: 1), now: at(9, plusDays: 1), calendar: calendar)
+        precondition(nights.first == Sleep.Entry(day: day, start: at(23.5), end: at(7, plusDays: 1), recorded: true))
+        // The coming night is planned, not recorded.
+        precondition(nights.last == Sleep.Entry(day: nextDay, start: at(22, plusDays: 1), end: at(6, plusDays: 2), recorded: false))
+        // One record per day; old backups decode with the default sleep times.
+        data.nights?.append(NightLog(day: day, bedtime: at(23.9)))
+        do { try data.validate(); preconditionFailure("two goodnights in a day must be rejected") } catch DataError.invalid { }
+        data.nights = nil
+        let restored = try ParcelData.decode(data.encoded())
+        precondition(restored.settings.sleepFrom == 22 * 60 && restored.wakes == data.wakes)
     }
 }

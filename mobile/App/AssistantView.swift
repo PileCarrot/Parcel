@@ -79,6 +79,11 @@ struct AssistantView: View {
                 .padding(.horizontal, 14).padding(.vertical, 10)
                 .background(message.fromUser ? Orbital.mint : Color(.secondarySystemGroupedBackground),
                             in: RoundedRectangle(cornerRadius: 18))
+                .contextMenu {
+                    if message.fromUser {
+                        Button("写进我的说明书", systemImage: "book.closed") { addToManual(message.text) }
+                    }
+                }
             if !message.fromUser { Spacer(minLength: 48) }
         }
         .id(message.id)
@@ -142,6 +147,14 @@ struct AssistantView: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    private func addToManual(_ text: String) {
+        var fits = true
+        let saved = store.change { fits = $0.appendToManual(text) }
+        messages.append(Message(fromUser: false, text: !fits
+            ? "说明书已经写满 \(ParcelData.manualLimit) 字了。可以到 设置 › 我的说明书 精简一下再加。"
+            : saved ? "已写进你的说明书。" : "没能保存，请检查本地数据。"))
     }
 
     private func resetBatch() {

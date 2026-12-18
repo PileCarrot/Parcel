@@ -27,6 +27,13 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            Section {
+                NavigationLink(destination: ManualView()) {
+                    LabeledContent("我的说明书", value: "\((store.data.manual ?? "").count)/\(ParcelData.manualLimit)")
+                }
+            } footer: {
+                Text("写下什么话能鼓励你、状态差的时候什么对你有用。Parcel 会在合适的时候拿出来。")
+            }
             Section("番茄钟") {
                 Stepper("专注 \(settings.work) 分钟", value: $settings.work, in: 1...180)
                 Stepper("短休 \(settings.rest) 分钟", value: $settings.rest, in: 1...180)
@@ -39,8 +46,47 @@ struct SettingsView: View {
                 Picker("优先匹配精力", selection: $settings.preferredEnergy) {
                     ForEach(Energy.allCases, id: \.self) { Text($0.rawValue) }
                 }
+            }
+            Section {
+                DatePicker("想做时段开始", selection: time($settings.wishFrom), displayedComponents: .hourAndMinute)
+                DatePicker("想做时段结束", selection: time($settings.wishUntil), displayedComponents: .hourAndMinute)
+                Picker("逾期后自动删除", selection: $settings.wishExpiryDays) {
+                    Text("当天").tag(0)
+                    Text("隔天").tag(1)
+                    Text("7 天后").tag(7)
+                    Text("不删除").tag(-1)
+                }
+            } header: { Text("想做") } footer: {
+                Text("所有截止日期前都还留有预估时间 \(settings.wishSafetyFactor.formatted()) 倍的余量时，想做才排进这个时段；不够时先排必须做的。")
+            }
+            Section {
+                ForEach($settings.meals) { $meal in
+                    HStack {
+                        TextField("名称", text: $meal.name).frame(maxWidth: 90)
+                        DatePicker("时间", selection: time($meal.start), displayedComponents: .hourAndMinute).labelsHidden()
+                        Spacer()
+                        Stepper("\(meal.minutes) 分钟", value: $meal.minutes, in: 10...180, step: 10)
+                            .font(.subheadline).fixedSize()
+                    }
+                }
+                .onDelete { settings.meals.remove(atOffsets: $0) }
+                if settings.meals.count < 8 {
+                    Button("添加一餐", systemImage: "plus") {
+                        settings.meals.append(MealSlot(name: "夜宵", start: 22 * 60, minutes: 30))
+                    }
+                }
+            } header: { Text("饭点") } footer: {
+                Text("饭点像固定日程一样占住时间。到点没点「吃完了」会往后顺延，最多 \(Meals.grace / 60) 小时；每天凌晨 \(Meals.dayStart / 60) 点换日。向左滑可以删掉一餐。")
+            }
+            Section {
+                DatePicker("睡觉", selection: time($settings.sleepFrom), displayedComponents: .hourAndMinute)
+                DatePicker("起床", selection: time($settings.sleepUntil), displayedComponents: .hourAndMinute)
+            } header: { Text("睡觉") } footer: {
+                Text("到睡觉时间，今日页会显示睡觉卡片，点「晚安」记下入睡时间。所有截止日期前还留有预估时间 \(settings.sleepSafetyFactor.formatted()) 倍的余量时才会提醒睡觉。")
+            }
+            Section {
                 Button("保存设置") { store.change { $0.settings = settings } }
-                    .disabled(settings == store.data.settings || settings.availableFrom >= settings.availableUntil)
+                    .disabled(settings == store.data.settings || !settings.isValid)
             }
             Section("备份") {
                 Button("导出备份") {
@@ -86,5 +132,86 @@ struct SettingsView: View {
             let components = Calendar.current.dateComponents([.hour, .minute], from: $0)
             minutes.wrappedValue = (components.hour ?? 0) * 60 + (components.minute ?? 0)
         })
+    }
+}
+
+/// 我的说明书: what helps the user, in their own words.
+struct ManualView: View {
+    @EnvironmentObject private var store: ParcelStore
+    @State private var text = ""
+
+    var body: some View {
+        Form {
+            Section {
+                TextEditor(text: $text).frame(minHeight: 260)
+            } footer: {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("\(text.count)/\(ParcelData.manualLimit) 字").monospacedDigit()
+                        .foregroundStyle(text.count > ParcelData.manualLimit ? Orbital.orange : .secondary)
+                    Text("比如：做完难的任务后想听到哪句话；状态差的时候先做什么会好一点。在排程助手里长按你说的话，也可以写进这里。")
+                }
+            }
+        }
+        .navigationTitle("我的说明书").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("保存") {
+                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    store.change { $0.manual = trimmed.isEmpty ? nil : trimmed }
+                }
+                .disabled(text.count > ParcelData.manualLimit || text == (store.data.manual ?? ""))
+            }
+        }
+        .onAppear { text = store.data.manual ?? "" }
+    }
+}
+
+/// The first open of each day (from 04:00) asks when the user got up. A page, not a dismissable alert.
+struct WakeView: View {
+    @EnvironmentObject private var store: ParcelStore
+    @State private var hour = 7
+    @State private var minute = 30
+    private let minutes = [0, 15, 30, 45]
+
+    var body: some View {
+        let calendar = Calendar.current
+        let day = Meals.day(of: .now, calendar: calendar)
+        let lastNight = calendar.date(byAdding: .day, value: -1, to: day).flatMap { night in
+            store.data.nights?.first { $0.day == night }
+        }
+        VStack(spacing: 0) {
+            Spacer()
+            Image(systemName: "sun.horizon.fill").font(.system(size: 44)).foregroundStyle(Orbital.orange)
+            Text("今天的起床时间是").font(.title.bold()).padding(.top, 16)
+            if let lastNight {
+                Text("昨晚 \(PlanEntry.clock(lastNight.bedtime)) 说了晚安").font(.subheadline).foregroundStyle(.secondary)
+                    .padding(.top, 6)
+            }
+            HStack(spacing: 0) {
+                Picker("时", selection: $hour) {
+                    ForEach(0..<24, id: \.self) { Text(String(format: "%02d 点", $0)).tag($0) }
+                }
+                Picker("分", selection: $minute) {
+                    ForEach(minutes, id: \.self) { Text(String(format: "%02d 分", $0)).tag($0) }
+                }
+            }
+            .pickerStyle(.wheel)
+            .frame(height: 200)
+            .padding(.top, 24)
+            Spacer()
+            Button {
+                guard let wake = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day) else { return }
+                store.recordWake(wake, day: day)
+            } label: {
+                Text("确定").font(.headline).foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: 54)
+                    .background(Color(red: 0.09, green: 0.24, blue: 0.18), in: RoundedRectangle(cornerRadius: 16))
+            }
+            .buttonStyle(.plain)
+            .padding(.bottom, 24)
+        }
+        .padding(.horizontal, 24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(.systemGroupedBackground).ignoresSafeArea())
     }
 }
