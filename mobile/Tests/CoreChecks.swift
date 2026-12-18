@@ -594,6 +594,14 @@ struct CoreChecks {
         data.plan = []
         data.deferSleep(at: at(23), calendar: calendar)
         precondition(data.sleepDeferral?.until == at(23).addingTimeInterval(25 * 60))
+        // 晚安 rounds bedtime up to 5 minutes, and can be taken back.
+        data.sayGoodnight(at: at(1 + 32.0 / 60, plusDays: 1).addingTimeInterval(20), calendar: calendar)
+        precondition(data.nights?.first?.bedtime == at(1 + 35.0 / 60, plusDays: 1))
+        precondition(Sleep.tonight(data, now: at(2, plusDays: 1), calendar: calendar)?.day == day)
+        precondition(Sleep.tonight(data, now: at(5, plusDays: 1), calendar: calendar) == nil)
+        data.undoGoodnight(at: at(2, plusDays: 1), calendar: calendar)
+        precondition(data.nights?.isEmpty == true && Sleep.tonight(data, now: at(2, plusDays: 1), calendar: calendar) == nil)
+        precondition(Sleep.roundedUp(at(1.5), calendar: calendar) == at(1.5))
         // 晚安 records bedtime; the night shows as 8 hours until the wake-up time is known.
         data.sayGoodnight(at: at(23.5), calendar: calendar)
         precondition(!Sleep.isDue(data, now: at(23.6), calendar: calendar) && data.sleepDeferral == nil)

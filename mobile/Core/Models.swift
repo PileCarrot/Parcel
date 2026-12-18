@@ -673,6 +673,20 @@ enum Sleep {
         return Scheduler.deadlinesFit(data, factor: data.settings.sleepSafetyFactor, now: now, calendar: calendar)
     }
 
+    /// Tonight's 晚安, if it was tapped: the Today card says goodnight until the day changes at 04:00.
+    static func tonight(_ data: ParcelData, now: Date, calendar: Calendar) -> NightLog? {
+        let day = Meals.day(of: now, calendar: calendar)
+        return data.nights?.first { $0.day == day }
+    }
+
+    /// The next 5-minute mark, or `date` itself if it is on one.
+    static func roundedUp(_ date: Date, calendar: Calendar) -> Date {
+        let parts = calendar.dateComponents([.minute, .second, .nanosecond], from: date)
+        let past = Double((parts.minute ?? 0) % 5 * 60 + (parts.second ?? 0)) + Double(parts.nanosecond ?? 0) / 1e9
+        guard past > 0 else { return date }
+        return date.addingTimeInterval(300 - past)
+    }
+
     /// Whether today's wake-up time still has to be asked.
     static func needsWake(_ data: ParcelData, now: Date, calendar: Calendar) -> Bool {
         let day = Meals.day(of: now, calendar: calendar)
@@ -711,14 +725,20 @@ enum Sleep {
 }
 
 extension ParcelData {
-    /// 晚安: records bedtime for the day.
+    /// 晚安: records bedtime for the day, rounded up to the next 5 minutes (01:32 → 01:35).
     mutating func sayGoodnight(at now: Date, calendar: Calendar = .current) {
         let day = Meals.day(of: now, calendar: calendar)
         var logs = nights ?? []
         logs.removeAll { $0.day == day || now.timeIntervalSince($0.day) > 400 * 86400 }
-        logs.append(NightLog(day: day, bedtime: now))
+        logs.append(NightLog(day: day, bedtime: Sleep.roundedUp(now, calendar: calendar)))
         nights = logs
         sleepDeferral = nil
+    }
+
+    /// 点错了: takes back tonight's 晚安.
+    mutating func undoGoodnight(at now: Date, calendar: Calendar = .current) {
+        let day = Meals.day(of: now, calendar: calendar)
+        nights?.removeAll { $0.day == day }
     }
 
     /// 先收个尾: the next piece of work comes first (pulled forward to now if it is later), and bedtime

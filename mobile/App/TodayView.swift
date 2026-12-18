@@ -19,16 +19,20 @@ struct TodayView: View {
             }
             // Today's meals come before work: the earliest one whose time has come stays on the card,
             // however late, until it is marked eaten or skipped. Days change at 04:00.
-            let meal = store.data.active == nil
+            // After 晚安, the card says goodnight until the day changes at 04:00, ahead of meals and tasks.
+            let night = store.data.active == nil ? Sleep.tonight(store.data, now: now, calendar: .current) : nil
+            let meal = store.data.active == nil && night == nil
                 ? Meals.items(store.data, day: Meals.day(of: now, calendar: .current), now: now, calendar: .current)
                     .first { $0.status == nil && $0.scheduled <= now } : nil
             // Then bedtime, unless deadlines are too tight.
-            let bedtime = store.data.active == nil && meal == nil && Sleep.isDue(store.data, now: now, calendar: .current)
-            let shownEnd = meal?.end ?? (bedtime ? now : next?.end ?? now)
+            let bedtime = store.data.active == nil && meal == nil && night == nil &&
+                Sleep.isDue(store.data, now: now, calendar: .current)
+            let resting = bedtime || night != nil
+            let shownEnd = meal?.end ?? (resting ? now : next?.end ?? now)
             // The next different thing: skip further blocks of the same task.
             let after = upcoming.first {
                 $0.start >= shownEnd && (meal == nil || $0.meal?.id != meal?.id) &&
-                    ($0.task == nil || meal != nil || bedtime || $0.task?.id != next?.task?.id)
+                    ($0.task == nil || meal != nil || resting || $0.task?.id != next?.task?.id)
             }
             VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -41,6 +45,8 @@ struct TodayView: View {
                     let task = store.data.tasks.first { $0.id == active.taskID }
                     featuredCard(at: context.date, task: task, title: task?.title ?? active.title, startsAt: nil,
                                  minutes: active.total / 60, actionTitle: "返回倒计时", action: resumeFocus)
+                } else if let night {
+                    goodnightCard(night)
                 } else if let meal {
                     mealCard(meal, at: context.date)
                 } else if bedtime {
@@ -207,6 +213,30 @@ struct TodayView: View {
     }
 
     /// Bedtime isn't timed either. 晚安 is the button to press; 先收个尾 lets the next piece of work go first.
+    /// After 晚安: nothing to do but sleep.
+    private func goodnightCard(_ night: NightLog) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Label("\(PlanEntry.clock(night.bedtime)) 记下了", systemImage: "moon.zzz.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(Color.white.opacity(0.15), in: Capsule())
+                Spacer()
+                Button("点错了") { store.undoGoodnight() }
+                    .font(.footnote).foregroundStyle(.white.opacity(0.6))
+                    .buttonStyle(.plain)
+            }
+            Spacer(minLength: 28)
+            Text("晚安").font(.system(size: 44, weight: .bold))
+            Text("明天早上见，祝你好梦。")
+                .font(.subheadline).foregroundStyle(.white.opacity(0.75)).padding(.top, 8)
+        }
+        .foregroundStyle(.white)
+        .padding(22)
+        .frame(maxWidth: .infinity, minHeight: 300, maxHeight: 400, alignment: .topLeading)
+        .background(Color(red: 0.20, green: 0.22, blue: 0.42), in: RoundedRectangle(cornerRadius: 26))
+    }
+
     private func sleepCard(at date: Date) -> some View {
         let day = Meals.day(of: date, calendar: .current)
         let wrappedUp = store.data.sleepDeferral.map { $0.day == day && $0.until <= date } ?? false
