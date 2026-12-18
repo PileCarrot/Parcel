@@ -227,10 +227,9 @@ struct TodayView: View {
                     .buttonStyle(.plain)
             }
             Spacer(minLength: 28)
-            Text("晚安").font(.system(size: 40, weight: .bold))
-            Text("明天早上见").font(.title3.weight(.medium)).padding(.top, 4)
-            Text("祝你好梦。没做完的事明天再排，不用现在想。")
-                .font(.footnote).foregroundStyle(.white.opacity(0.7)).padding(.top, 12)
+            Text("晚安").font(.system(size: 44, weight: .bold))
+            Text("明天早上见，祝你好梦。")
+                .font(.subheadline).foregroundStyle(.white.opacity(0.75)).padding(.top, 8)
         }
         .foregroundStyle(.white)
         .padding(22)
