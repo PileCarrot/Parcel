@@ -1,0 +1,8 @@
+project_id = "parcel-staging"
+
+[auth]
+enable_signup = false
+
+[functions.parse]
+# Authorization is enforced by the authenticated quota RPC before any model request.
+verify_jwt = false

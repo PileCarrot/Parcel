@@ -10,7 +10,9 @@ struct AssistantView: View {
     @State private var history: [ConversationTurn] = []
     @State private var needsClarification = false
     @State private var showPreview = false
-    private let service = GatewayAIService()
+    @EnvironmentObject private var login: CloudLogin
+    @State private var email = ""
+    @State private var local = false
     @State private var messages: [Message] = [
         Message(fromUser: false, text: "告诉我想做什么、什么时候要交。我会先整理成任务，等你确认后再排进日历。"),
     ]
@@ -27,6 +29,57 @@ struct AssistantView: View {
 
     var body: some View {
         NavigationStack {
+            Group {
+                if login.signedIn || local { conversation }
+                else { loginForm }
+            }
+            .navigationTitle("排程助手").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+                if login.signedIn || local {
+                    ToolbarItem(placement: .primaryAction) {
+                        Menu {
+                            Button("新对话") { resetConversation() }
+                            Button(local ? "返回登录" : "退出本机登录") {
+                                resetConversation()
+                                if !local { login.signOut() }
+                                local = false
+                            }
+                        } label: { Image(systemName:"ellipsis.circle") }
+                        .disabled(busy)
+                    }
+                }
+            }
+            .interactiveDismissDisabled(busy)
+        }
+    }
+
+    private func resetConversation() {
+        resetBatch()
+        draft = ""
+        messages = [Message(fromUser:false,text:"告诉我新的任务安排。")]
+    }
+
+    private var loginForm: some View {
+        Form {
+            Section {
+                TextField("受邀邮箱",text:$email)
+                    .keyboardType(.emailAddress).textContentType(.emailAddress)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                Button("发送登录链接") { Task { await login.sendLink(email) } }
+                    .disabled(login.busy || !email.contains("@"))
+                if login.busy { ProgressView() }
+                if !login.notice.isEmpty { Text(login.notice).font(.callout) }
+            } footer: {
+                Text("登录后，助手会将当前对话和待确认草稿交给 DeepSeek 解析。已有日程和专注记录留在本机。")
+            }
+            #if DEBUG && targetEnvironment(simulator)
+            Button("使用本地调试服务") { local = true }
+            #endif
+        }
+    }
+
+    private var conversation: some View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
@@ -58,18 +111,6 @@ struct AssistantView: View {
             .sheet(isPresented: $showPreview) {
                 PreviewView(preview: Scheduler.generate(store.data), original: store.data.plan)
             }
-            .navigationTitle("排程助手").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
-                ToolbarItem(placement: .primaryAction) {
-                    Button("新对话") {
-                        resetBatch()
-                        messages = [Message(fromUser: false, text: "告诉我新的任务安排。")]
-                    }
-                    .disabled(busy || messages.count == 1)
-                }
-            }
-        }
     }
 
     private func bubble(_ message: Message) -> some View {
@@ -177,6 +218,8 @@ struct AssistantView: View {
         Task {
             defer { busy = false }
             do {
+                let token = local ? nil : try await login.access()
+                let service = GatewayAIService(accessToken:token)
                 let result = try await service.parse(text, focusMinutes: store.data.settings.work, now: .now,
                                                      history: history, pending: pendingDrafts)
                 let updatedTasks = try result.validatedTasks()
@@ -192,6 +235,10 @@ struct AssistantView: View {
                     ConversationTurn(role: .assistant, text: reply)
                 ])
                 messages.append(Message(fromUser: false, text: reply))
+            } catch AIError.login {
+                login.signOut()
+                login.notice = AIError.login.localizedDescription
+                draft = text
             } catch {
                 messages.append(Message(fromUser: false, text: (error as? AIError ?? .unavailable).localizedDescription))
                 draft = text
