@@ -1,0 +1,11 @@
+# Python local artifacts and credentials
+__pycache__/
+*.py[cod]
+.env
+.env.*
+!.env.example
+
+# Xcode per-user workspace state
+xcuserdata/
+*.xcuserstate
+project.xcworkspace/

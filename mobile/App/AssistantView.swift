@@ -1,11 +1,18 @@
 import SwiftUI
 
-/// Chat window for the AI scheduling assistant. The AI is not connected yet: messages stay in
-/// this window and get a placeholder reply.
+/// Task intake only. AI proposes tasks; the user confirms before deterministic scheduling.
 struct AssistantView: View {
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var store: ParcelStore
+    @State private var busy = false
+    @State private var pending: [WorkTask] = []
+    @State private var pendingDrafts: [TaskParseResponse.Draft] = []
+    @State private var history: [ConversationTurn] = []
+    @State private var needsClarification = false
+    @State private var showPreview = false
+    private let service = GatewayAIService()
     @State private var messages: [Message] = [
-        Message(fromUser: false, text: "想做什么、什么时候要交、现在状态怎么样，直接告诉我。我来把它变成任务，再帮你排进日历。"),
+        Message(fromUser: false, text: "告诉我想做什么、什么时候要交。我会先整理成任务，等你确认后再排进日历。"),
     ]
     @State private var draft = ""
     @FocusState private var typing: Bool
@@ -16,7 +23,7 @@ struct AssistantView: View {
         let text: String
     }
 
-    private let suggestions = ["下周五前交申请，大概要 8 个番茄", "今天有点累，帮我减点量", "明天下午有课，3 点到 5 点"]
+    private let suggestions = ["下周五前交申请，大概要 8 个番茄", "明晚前整理 50 分钟的阅读笔记", "有空决定要不要报名比赛"]
 
     var body: some View {
         NavigationStack {
@@ -24,10 +31,12 @@ struct AssistantView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(messages) { bubble($0) }
+                        if busy { ProgressView("正在解析…") }
+                        if !pending.isEmpty { confirmationCard }
                         if messages.count == 1 {
                             VStack(alignment: .leading, spacing: 8) {
                                 ForEach(suggestions, id: \.self) { text in
-                                    Button(text) { send(text) }
+                                    Button(text) { send(text) }.disabled(busy)
                                         .font(.subheadline)
                                         .padding(.horizontal, 14).padding(.vertical, 9)
                                         .background(Color(.secondarySystemGroupedBackground), in: Capsule())
@@ -35,6 +44,7 @@ struct AssistantView: View {
                                 }
                             }
                             .padding(.top, 4)
+                            Text("当前对话的最近消息会交给 AI 解析；不会发送你的现有日程或记录。").font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     .padding()
@@ -45,9 +55,19 @@ struct AssistantView: View {
             }
             .background(Color(.systemGroupedBackground))
             .safeAreaInset(edge: .bottom) { inputBar }
+            .sheet(isPresented: $showPreview) {
+                PreviewView(preview: Scheduler.generate(store.data), original: store.data.plan)
+            }
             .navigationTitle("排程助手").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("新对话") {
+                        resetBatch()
+                        messages = [Message(fromUser: false, text: "告诉我新的任务安排。")]
+                    }
+                    .disabled(busy || messages.count == 1)
+                }
             }
         }
     }
@@ -59,6 +79,11 @@ struct AssistantView: View {
                 .padding(.horizontal, 14).padding(.vertical, 10)
                 .background(message.fromUser ? Orbital.mint : Color(.secondarySystemGroupedBackground),
                             in: RoundedRectangle(cornerRadius: 18))
+                .contextMenu {
+                    if message.fromUser {
+                        Button("写进我的说明书", systemImage: "book.closed") { addToManual(message.text) }
+                    }
+                }
             if !message.fromUser { Spacer(minLength: 48) }
         }
         .id(message.id)
@@ -71,7 +96,7 @@ struct AssistantView: View {
             }
             .disabled(true)
             .accessibilityLabel("语音输入（还没接入）")
-            TextField("说说你的安排…", text: $draft, axis: .vertical)
+            TextField(pending.isEmpty ? "说说你的安排…" : "继续补充或修改任务…", text: $draft, axis: .vertical)
                 .lineLimit(1...4)
                 .focused($typing)
                 .padding(.horizontal, 14).padding(.vertical, 10)
@@ -81,18 +106,96 @@ struct AssistantView: View {
                 Image(systemName: "arrow.up.circle.fill").font(.system(size: 34))
             }
             .tint(Orbital.ink)
-            .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .accessibilityLabel("发送")
         }
         .padding(.horizontal).padding(.vertical, 8)
         .background(.bar)
     }
 
+    private var confirmationCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("待确认任务").font(.headline)
+            Text(needsClarification ? "请先回答上面的问题。" : "你可以继续补充时长、截止日期或名称。")
+                .font(.caption).foregroundStyle(.secondary)
+            ForEach(pending) { task in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(task.title).font(.subheadline.weight(.semibold))
+                    Text("预计 \(task.estimate) 分钟 · \(task.kind.rawValue) · 精力 \(task.energy.rawValue)\(task.isOptional == true ? " · 可选" : "")")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if let due = task.due { Text("截止 " + due.formatted(date: .abbreviated, time: .shortened)).font(.caption) }
+                }
+            }
+            Button("确认添加，预览排程") {
+                if store.change({ $0.tasks.append(contentsOf: pending) }) {
+                    resetBatch()
+                    messages.append(Message(fromUser: false, text: "任务已保存。请在排程预览中确认是否应用新计划；取消预览不会删除新任务。"))
+                    showPreview = true
+                } else {
+                    messages.append(Message(fromUser: false, text: "保存失败，请检查本地数据。"))
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(busy || needsClarification)
+            Button("放弃，重新输入", role: .cancel) {
+                resetBatch()
+                messages.append(Message(fromUser: false, text: "已放弃草稿。你可以重新告诉我想做什么。"))
+            }
+            .buttonStyle(.bordered)
+            .disabled(busy)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    private func addToManual(_ text: String) {
+        var fits = true
+        let saved = store.change { fits = $0.appendToManual(text) }
+        messages.append(Message(fromUser: false, text: !fits
+            ? "说明书已经写满 \(ParcelData.manualLimit) 字了。可以到 设置 › 我的说明书 精简一下再加。"
+            : saved ? "已写进你的说明书。" : "没能保存，请检查本地数据。"))
+    }
+
+    private func resetBatch() {
+        pending = []
+        pendingDrafts = []
+        history = []
+        needsClarification = false
+    }
+
     private func send(_ text: String) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty, !busy else { return }
+        guard text.unicodeScalars.count <= 2000 else {
+            messages.append(Message(fromUser: false, text: AIError.tooLong.localizedDescription))
+            return
+        }
         messages.append(Message(fromUser: true, text: text))
-        messages.append(Message(fromUser: false, text: "AI 还没接入，这句话暂时不会变成任务。接入后，我会在这里把它整理成任务，你确认后再自动重排。"))
         draft = ""
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                let result = try await service.parse(text, focusMinutes: store.data.settings.work, now: .now,
+                                                     history: history, pending: pendingDrafts)
+                let updatedTasks = try result.validatedTasks()
+                // A clarification must not silently replace a previously visible draft.
+                needsClarification = result.needsClarification ?? false
+                if !needsClarification {
+                    pending = updatedTasks
+                    pendingDrafts = result.tasks
+                }
+                let reply = result.reply.isEmpty ? "请确认解析结果。" : result.reply
+                history = ConversationTurn.recent(history + [
+                    ConversationTurn(role: .user, text: text),
+                    ConversationTurn(role: .assistant, text: reply)
+                ])
+                messages.append(Message(fromUser: false, text: reply))
+            } catch {
+                messages.append(Message(fromUser: false, text: (error as? AIError ?? .unavailable).localizedDescription))
+                draft = text
+            }
+        }
     }
 }

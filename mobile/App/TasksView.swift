@@ -4,11 +4,12 @@ struct TasksView: View {
     @EnvironmentObject private var store: ParcelStore
     @State private var draft: WorkTask?
     @State private var expanded: Set<UUID> = []
-    @State private var mode = Mode.list
+    @State private var mode = Mode.must
     @State private var showingDone = false
     let start: (WorkTask) -> Void
 
-    private enum Mode: String, CaseIterable { case list = "列表", branch = "Branch" }
+    /// 必须做 and 想做 (optional tasks) are two lists of the same cards.
+    private enum Mode: String, CaseIterable { case must = "必须做", wish = "想做", branch = "Branch" }
 
     private var sortedTasks: [WorkTask] {
         let calendar = Calendar.current
@@ -22,11 +23,11 @@ struct TasksView: View {
 
     var body: some View {
         Group {
-            if mode == .branch { BranchView() } else { list }
+            if mode == .branch { BranchView() } else { list(wishes: mode == .wish) }
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if mode == .list {
+            if mode != .branch {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("已完成", systemImage: "clock.arrow.circlepath") { showingDone = true }
                 }
@@ -36,20 +37,20 @@ struct TasksView: View {
                     ForEach(Mode.allCases, id: \.self) { Text($0.rawValue) }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 200)
+                .frame(width: 240)
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button("新建任务", systemImage: "plus") { draft = WorkTask() }
+                Button("新建任务", systemImage: "plus") { draft = WorkTask(isOptional: mode == .wish ? true : nil) }
             }
         }
         .sheet(item: $draft) { TaskEditor(task: $0) }
         .sheet(isPresented: $showingDone) { DoneTasksView() }
     }
 
-    private var list: some View {
+    private func list(wishes: Bool) -> some View {
         // Finished tasks sink to the bottom in gray and leave the list a day later (see 已完成).
         let now = Date()
-        let roots = sortedTasks.filter { $0.parentTaskID == nil }
+        let roots = sortedTasks.filter { $0.parentTaskID == nil && ($0.isOptional == true) == wishes }
         let open = roots.filter { !store.data.isDone($0) }
         let finished = roots.compactMap { task in store.data.doneAt(task).map { (task, $0) } }
             .filter { now.timeIntervalSince($0.1) < 86400 }
@@ -99,11 +100,32 @@ struct TasksView: View {
                     }
                 }
             }
-            if store.data.tasks.isEmpty {
-                ContentUnavailableView("暂无任务", systemImage: "checklist")
+            if open.isEmpty && finished.isEmpty {
+                if wishes {
+                    ContentUnavailableView("还没有想做的事", systemImage: "sparkles",
+                                           description: Text("想看的电影、想画的画、想去的地方，都可以放这里。每天 \(Self.clock(store.data.settings.wishFrom))–\(Self.clock(store.data.settings.wishUntil)) 排进日程。"))
+                } else {
+                    ContentUnavailableView("暂无任务", systemImage: "checklist")
+                }
+            }
+            if wishes && !open.isEmpty {
+                Text(wishFooter).font(.caption).foregroundStyle(.secondary).listRowBackground(Color.clear)
             }
         }
     }
+
+    private var wishFooter: String {
+        let settings = store.data.settings
+        let expiry = switch settings.wishExpiryDays {
+        case -1: "逾期后不会自动删除。"
+        case 0: "逾期当天结束时自动删除。"
+        case 1: "逾期第二天结束时自动删除。"
+        default: "逾期 \(settings.wishExpiryDays) 天后自动删除。"
+        }
+        return "每天 \(Self.clock(settings.wishFrom))–\(Self.clock(settings.wishUntil)) 排进日程；必须做的截止时间紧张时先让给必须做。" + expiry
+    }
+
+    static func clock(_ minutes: Int) -> String { String(format: "%02d:%02d", minutes / 60 % 24, minutes % 60) }
 
     private func doneButton(_ task: WorkTask, done: Bool) -> some View {
         Button(done ? "未完成" : "完成", systemImage: done ? "arrow.uturn.backward" : "checkmark") {
@@ -303,7 +325,7 @@ struct TaskEditor: View {
                             OptionalDateField(title: "单独的截止日期", date: $task.due)
                         }
                         Toggle("第一次做这类事", isOn: Binding(get: { task.unfamiliar ?? false }, set: { task.unfamiliar = $0 ? true : nil }))
-                        Toggle("有空再做", isOn: Binding(get: { task.isOptional ?? false }, set: { task.isOptional = $0 ? true : nil }))
+                        Toggle("想做（可做可不做）", isOn: Binding(get: { task.isOptional ?? false }, set: { task.isOptional = $0 ? true : nil }))
                         Picker("精力需求", selection: $task.energy) { ForEach(Energy.allCases, id: \.self) { Text($0.rawValue) } }
                         Picker("类型", selection: $task.kind) { ForEach(TaskKind.allCases, id: \.self) { Text($0.rawValue) } }
                         Stepper("优先级 \(task.priority)", value: $task.priority, in: 1...3)
@@ -319,7 +341,7 @@ struct TaskEditor: View {
                     }
                 } footer: {
                     if more {
-                        Text("第一次做这类事：按预估的 \(store.data.settings.unfamiliarFactor.formatted()) 倍留时间。有空再做：只用必做的事剩下的时间，排不下也不提醒。生活类（买菜、做饭）不算专注时间，一次排完。")
+                        Text("第一次做这类事：按预估的 \(store.data.settings.unfamiliarFactor.formatted()) 倍留时间。想做：只排在每天的想做时段，必须做的截止时间紧张时先让出来，排不下也不提醒。生活类（买菜、做饭）不算专注时间，一次排完。")
                     }
                 }
                 if more {
@@ -386,20 +408,6 @@ struct TaskEditor: View {
     }
 
     private func remove() {
-        if store.change({ data in
-            data.tasks.removeAll { $0.id == task.id }
-            for index in data.tasks.indices where data.tasks[index].parentTaskID == task.id {
-                data.tasks[index].parentTaskID = nil
-            }
-            for index in data.tasks.indices { data.tasks[index].dependencies.remove(task.id) }
-            data.plan.removeAll { $0.taskID == task.id }
-            data.previousPlan = nil
-            if let node = data.nodes.first(where: { $0.taskID == task.id }) {
-                for index in data.nodes.indices where data.nodes[index].parentID == node.id {
-                    data.nodes[index].parentID = node.parentID
-                }
-                data.nodes.removeAll { $0.id == node.id }
-            }
-        }) { dismiss() }
+        if store.change({ $0.removeTask(task.id) }) { dismiss() }
     }
 }

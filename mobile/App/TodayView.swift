@@ -10,14 +10,25 @@ struct TodayView: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
-            let upcoming = PlanEntry.all(store.data).filter { $0.end > context.date }
+            let now = context.date
+            // Marked meals are done with; one waiting to be marked stays.
+            let upcoming = PlanEntry.all(store.data, now: now).filter { $0.end > now && $0.meal?.status == nil && $0.sleep == nil }
             let next = upcoming.first { entry in
                 guard let task = entry.task else { return false }
                 return store.data.remaining(task) > 0 && !store.isBlocked(task)
             }
+            // Today's meals come before work: the earliest one whose time has come stays on the card,
+            // however late, until it is marked eaten or skipped. Days change at 04:00.
+            let meal = store.data.active == nil
+                ? Meals.items(store.data, day: Meals.day(of: now, calendar: .current), now: now, calendar: .current)
+                    .first { $0.status == nil && $0.scheduled <= now } : nil
+            // Then bedtime, unless deadlines are too tight.
+            let bedtime = store.data.active == nil && meal == nil && Sleep.isDue(store.data, now: now, calendar: .current)
+            let shownEnd = meal?.end ?? (bedtime ? now : next?.end ?? now)
             // The next different thing: skip further blocks of the same task.
             let after = upcoming.first {
-                $0.start >= (next?.end ?? context.date) && ($0.task == nil || $0.task?.id != next?.task?.id)
+                $0.start >= shownEnd && (meal == nil || $0.meal?.id != meal?.id) &&
+                    ($0.task == nil || meal != nil || bedtime || $0.task?.id != next?.task?.id)
             }
             VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -30,6 +41,10 @@ struct TodayView: View {
                     let task = store.data.tasks.first { $0.id == active.taskID }
                     featuredCard(at: context.date, task: task, title: task?.title ?? active.title, startsAt: nil,
                                  minutes: active.total / 60, actionTitle: "返回倒计时", action: resumeFocus)
+                } else if let meal {
+                    mealCard(meal, at: context.date)
+                } else if bedtime {
+                    sleepCard(at: context.date)
                 } else if let next, let task = next.task {
                     featuredCard(at: context.date, task: task, title: task.title,
                                  startsAt: next.start > context.date ? next.start : nil,
@@ -50,6 +65,7 @@ struct TodayView: View {
                         Text("接下来").font(.footnote).foregroundStyle(.secondary)
                         Text(PlanEntry.dayTime(after.start, now: context.date)).font(.subheadline.monospacedDigit())
                         if after.event != nil { Image(systemName: "lock").font(.caption).foregroundStyle(.secondary) }
+                        if after.meal != nil { Image(systemName: "fork.knife").font(.caption).foregroundStyle(.secondary) }
                         Text(after.title).font(.subheadline).lineLimit(1)
                         Spacer(minLength: 0)
                     }
@@ -154,6 +170,76 @@ struct TodayView: View {
         .padding(22)
         .frame(maxWidth: .infinity, minHeight: 300, maxHeight: 400, alignment: .topLeading)
         .background(featuredColor, in: RoundedRectangle(cornerRadius: 26))
+    }
+
+    /// A meal isn't timed: it is marked eaten or skipped.
+    private func mealCard(_ item: Meals.Item, at date: Date) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(item.isLate(at: date) ? "已经过了 " + PlanEntry.clock(item.scheduled) : "现在")
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 10).padding(.vertical, 4)
+                .background(Color.white.opacity(0.55), in: Capsule())
+            Spacer(minLength: 28)
+            Text("吃饭时间").font(.subheadline).foregroundStyle(.secondary).padding(.bottom, 4)
+            Text(item.slot.name).font(.system(size: 34, weight: .bold))
+            Text("吃完点一下，后面的安排从那时候接着排。")
+                .font(.footnote).foregroundStyle(.secondary).padding(.top, 8)
+            HStack(spacing: 10) {
+                Button { store.markMeal(item, .eaten) } label: {
+                    Text(MealStatus.eaten.rawValue).font(.headline).foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, minHeight: 52)
+                        .background(Color(red: 0.09, green: 0.24, blue: 0.18), in: RoundedRectangle(cornerRadius: 14))
+                        .contentShape(Rectangle())
+                }
+                Button { store.markMeal(item, .skipped) } label: {
+                    Text(MealStatus.skipped.rawValue).font(.headline)
+                        .frame(width: 96, height: 52)
+                        .background(Color.white.opacity(0.55), in: RoundedRectangle(cornerRadius: 14))
+                        .contentShape(Rectangle())
+                }
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 20)
+        }
+        .padding(22)
+        .frame(maxWidth: .infinity, minHeight: 300, maxHeight: 400, alignment: .topLeading)
+        .background(CalendarView.mealTint, in: RoundedRectangle(cornerRadius: 26))
+    }
+
+    /// Bedtime isn't timed either. 晚安 is the button to press; 先收个尾 lets the next piece of work go first.
+    private func sleepCard(at date: Date) -> some View {
+        let day = Meals.day(of: date, calendar: .current)
+        let wrappedUp = store.data.sleepDeferral.map { $0.day == day && $0.until <= date } ?? false
+        return VStack(alignment: .leading, spacing: 0) {
+            Text("睡觉时间")
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 10).padding(.vertical, 4)
+                .background(Color.white.opacity(0.55), in: Capsule())
+            Spacer(minLength: 28)
+            Text(wrappedUp ? "收好尾了" : "今天到这里").font(.subheadline).foregroundStyle(.secondary).padding(.bottom, 4)
+            Text("睡觉").font(.system(size: 34, weight: .bold))
+            Text("没做完的事会挪到明天，明天再排。")
+                .font(.footnote).foregroundStyle(.secondary).padding(.top, 8)
+            HStack(spacing: 10) {
+                Button { store.goodnight() } label: {
+                    Label("晚安", systemImage: "moon.zzz.fill").font(.headline).foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, minHeight: 52)
+                        .background(Color(red: 0.20, green: 0.22, blue: 0.42), in: RoundedRectangle(cornerRadius: 14))
+                        .contentShape(Rectangle())
+                }
+                Button { store.deferSleep() } label: {
+                    Text("先收个尾").font(.subheadline)
+                        .frame(width: 96, height: 52)
+                        .background(Color.white.opacity(0.45), in: RoundedRectangle(cornerRadius: 14))
+                        .contentShape(Rectangle())
+                }
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 20)
+        }
+        .padding(22)
+        .frame(maxWidth: .infinity, minHeight: 300, maxHeight: 400, alignment: .topLeading)
+        .background(CalendarView.sleepTint, in: RoundedRectangle(cornerRadius: 26))
     }
 
     private func greeting(at date: Date) -> String {

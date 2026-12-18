@@ -134,6 +134,24 @@ struct Settings: Codable, Equatable {
     /// Factor for unfamiliar work (`WorkTask.unfamiliar`).
     var unfamiliarFactor = 2.5
 
+    /// Meals shown in the plan every day.
+    var meals = MealSlot.defaults
+    /// Daily time for optional tasks (想做), in minutes since midnight.
+    var wishFrom = 19 * 60 + 30
+    var wishUntil = 21 * 60
+    /// Optional tasks get their time only while every deadline still has this many times its
+    /// remaining estimate available before it.
+    var wishSafetyFactor = 3.0
+    /// An unfinished optional task is deleted this many days after its deadline day ends
+    /// (0: when that day ends). -1: never.
+    var wishExpiryDays = 7
+    /// Nightly sleep, in minutes since midnight; it may run past midnight.
+    var sleepFrom = 22 * 60
+    var sleepUntil = 6 * 60
+    /// Bedtime is shown only while every deadline still has this many times its remaining estimate
+    /// available before it.
+    var sleepSafetyFactor = 1.5
+
     func minutes(for mode: FocusMode) -> Int {
         switch mode {
         case .work: return work
@@ -163,7 +181,14 @@ struct Settings: Codable, Equatable {
             (0...40).contains(dailyPomodoroCap) && (0.1...1).contains(fillRatio) &&
             (0..<1440).contains(peakFrom) && (1...1440).contains(peakUntil) && peakFrom < peakUntil &&
             (1...1440).contains(windDown) && (0.1...1).contains(lateNightFactor) &&
-            (1...4).contains(estimateFactor) && (1...5).contains(unfamiliarFactor)
+            (1...4).contains(estimateFactor) && (1...5).contains(unfamiliarFactor) &&
+            meals.count <= 8 && Set(meals.map(\.id)).count == meals.count &&
+            meals.allSatisfy { !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                (0..<1440).contains($0.start) && (5...180).contains($0.minutes) } &&
+            (0..<1440).contains(wishFrom) && (1...1440).contains(wishUntil) && wishFrom < wishUntil &&
+            (1...6).contains(wishSafetyFactor) && (-1...30).contains(wishExpiryDays) &&
+            (0..<1440).contains(sleepFrom) && (0..<1440).contains(sleepUntil) && sleepFrom != sleepUntil &&
+            (1...4).contains(sleepSafetyFactor)
     }
 }
 
@@ -188,6 +213,14 @@ extension Settings {
         lateNightFactor = try c.decodeIfPresent(Double.self, forKey: .lateNightFactor) ?? d.lateNightFactor
         estimateFactor = try c.decodeIfPresent(Double.self, forKey: .estimateFactor) ?? d.estimateFactor
         unfamiliarFactor = try c.decodeIfPresent(Double.self, forKey: .unfamiliarFactor) ?? d.unfamiliarFactor
+        meals = try c.decodeIfPresent([MealSlot].self, forKey: .meals) ?? d.meals
+        wishFrom = try c.decodeIfPresent(Int.self, forKey: .wishFrom) ?? d.wishFrom
+        wishUntil = try c.decodeIfPresent(Int.self, forKey: .wishUntil) ?? d.wishUntil
+        wishSafetyFactor = try c.decodeIfPresent(Double.self, forKey: .wishSafetyFactor) ?? d.wishSafetyFactor
+        wishExpiryDays = try c.decodeIfPresent(Int.self, forKey: .wishExpiryDays) ?? d.wishExpiryDays
+        sleepFrom = try c.decodeIfPresent(Int.self, forKey: .sleepFrom) ?? d.sleepFrom
+        sleepUntil = try c.decodeIfPresent(Int.self, forKey: .sleepUntil) ?? d.sleepUntil
+        sleepSafetyFactor = try c.decodeIfPresent(Double.self, forKey: .sleepSafetyFactor) ?? d.sleepSafetyFactor
     }
 }
 
@@ -201,6 +234,18 @@ struct ParcelData: Codable, Equatable {
     var previousPlan: [PlanBlock]?
     var active: FocusSession?
     var settings = Settings()
+    /// Meals marked eaten or skipped. Nil in backups made before meals existed.
+    var mealLogs: [MealLog]?
+    /// 晚安 taps, one per day (see `Meals.day(of:calendar:)`).
+    var nights: [NightLog]?
+    /// Wake-up times, one per day.
+    var wakes: [WakeLog]?
+    /// 先收个尾: bedtime waits until this work is done.
+    var sleepDeferral: SleepDeferral?
+    /// 我的说明书: the user's own notes on what helps them, at most `manualLimit` characters.
+    var manual: String?
+
+    static let manualLimit = 800
 
     func subtasks(of task: WorkTask) -> [WorkTask] {
         tasks.filter { $0.parentTaskID == task.id }
@@ -328,6 +373,60 @@ struct ParcelData: Codable, Equatable {
         return min(3, max(1, median))
     }
 
+    /// Deletes a task. Its subtasks become first-level tasks, or go with it when `withSubtasks`.
+    mutating func removeTask(_ id: UUID, withSubtasks: Bool = false) {
+        let steps = tasks.filter { $0.parentTaskID == id }.map(\.id)
+        let ids = Set([id] + (withSubtasks ? steps : []))
+        tasks.removeAll { ids.contains($0.id) }
+        for index in tasks.indices {
+            if tasks[index].parentTaskID == id { tasks[index].parentTaskID = nil }
+            tasks[index].dependencies.subtract(ids)
+        }
+        plan.removeAll { ids.contains($0.taskID) }
+        previousPlan = nil
+        for node in nodes.filter({ $0.taskID.map(ids.contains) == true }) {
+            for index in nodes.indices where nodes[index].parentID == node.id {
+                nodes[index].parentID = node.parentID
+            }
+            nodes.removeAll { $0.id == node.id }
+        }
+    }
+
+    /// Unfinished optional tasks whose deadline day ended more than `settings.wishExpiryDays` days ago.
+    /// Days change at 04:00 (`Meals.dayStart`). A task being timed stays.
+    func expiredWishes(now: Date, calendar: Calendar = .current) -> [UUID] {
+        guard settings.wishExpiryDays >= 0 else { return [] }
+        return tasks.filter { task in
+            guard task.isOptional == true, task.parentTaskID == nil, !isDone(task), active?.taskID != task.id,
+                  !subtasks(of: task).contains(where: { $0.id == active?.taskID }), let due = task.due,
+                  let cutoff = calendar.date(byAdding: .day, value: settings.wishExpiryDays + 1,
+                                             to: Meals.day(of: due, calendar: calendar))
+            else { return false }
+            return now >= cutoff.addingTimeInterval(Double(Meals.dayStart * 60))
+        }.map(\.id)
+    }
+
+    /// Marks a meal eaten or skipped for its day; nil clears the mark.
+    mutating func setMeal(_ slotID: UUID, day: Date, _ status: MealStatus?, at now: Date = .now) {
+        var logs = mealLogs ?? []
+        logs.removeAll { $0.slotID == slotID && $0.day == day }
+        if let status { logs.append(MealLog(slotID: slotID, day: day, status: status, at: now)) }
+        // Only the last few weeks matter.
+        logs.removeAll { now.timeIntervalSince($0.day) > 60 * 86400 }
+        mealLogs = logs
+    }
+
+    /// Adds a line to 我的说明书. False when it would go over the limit.
+    mutating func appendToManual(_ text: String) -> Bool {
+        let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !line.isEmpty else { return true }
+        let current = manual ?? ""
+        let joined = current.isEmpty ? line : current + "\n" + line
+        guard joined.count <= Self.manualLimit else { return false }
+        manual = joined
+        return true
+    }
+
     func workedSeconds(for task: WorkTask) -> Int {
         let ids = Set([task.id] + subtasks(of: task).map(\.id))
         return records.filter { $0.taskID.map(ids.contains) == true }.reduce(0) { $0 + $1.seconds }
@@ -390,6 +489,17 @@ struct ParcelData: Codable, Equatable {
               records.allSatisfy({ (0...86400).contains($0.seconds) }),
               (plan + (previousPlan ?? [])).allSatisfy({ $0.start < $0.end && taskIDs.contains($0.taskID) })
         else { throw DataError.invalid("请检查时长、日期与关联项目") }
+        guard (manual ?? "").count <= Self.manualLimit else {
+            throw DataError.invalid("我的说明书最多 \(Self.manualLimit) 字，请先精简")
+        }
+        let logs = mealLogs ?? []
+        guard Set(logs.map(\.id)).count == logs.count,
+              Set(logs.map { "\($0.slotID)|\($0.day.timeIntervalSince1970)" }).count == logs.count
+        else { throw DataError.invalid("饭点记录重复") }
+        let nightDays = (nights ?? []).map(\.day), wakeDays = (wakes ?? []).map(\.day)
+        guard Set(nightDays).count == nightDays.count, Set(wakeDays).count == wakeDays.count else {
+            throw DataError.invalid("睡眠记录重复")
+        }
 
         if let active {
             guard (1...10800).contains(active.total), (0...Double(active.total)).contains(active.elapsedBeforeRun),
@@ -427,5 +537,215 @@ enum DataError: LocalizedError {
     case invalid(String)
     var errorDescription: String? {
         switch self { case .invalid(let message): return message }
+    }
+}
+
+/// A daily meal, at `start` minutes after midnight for `minutes` minutes.
+struct MealSlot: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var name: String
+    var start: Int
+    var minutes: Int
+
+    // Fixed ids, so default settings compare equal.
+    static let defaults = [
+        MealSlot(id: UUID(uuidString: "00000000-0000-4000-8000-0000000000B1")!, name: "早饭", start: 8 * 60 + 30, minutes: 30),
+        MealSlot(id: UUID(uuidString: "00000000-0000-4000-8000-0000000000B2")!, name: "午饭", start: 12 * 60, minutes: 60),
+        MealSlot(id: UUID(uuidString: "00000000-0000-4000-8000-0000000000B3")!, name: "晚饭", start: 18 * 60, minutes: 60),
+    ]
+}
+
+enum MealStatus: String, Codable { case eaten = "吃完了", skipped = "跳过" }
+
+struct MealLog: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var slotID: UUID
+    /// The day the meal belongs to (see `Meals.day(of:calendar:)`).
+    var day: Date
+    var status: MealStatus
+    var at: Date
+}
+
+/// Meals in the plan. A meal is not timed: it is marked eaten or skipped. One not marked yet moves to
+/// the present and holds that time (pushing work behind it) for up to `grace` minutes past its start;
+/// after that it stops holding time but stays on the plan until marked or the day changes.
+enum Meals {
+    static let grace = 120
+    /// Days change at 04:00, so a late lunch is still that day's lunch.
+    static let dayStart = 4 * 60
+
+    struct Item: Identifiable, Equatable {
+        var slot: MealSlot
+        var day: Date
+        /// Where it sits now: its own time, or moved to the present while it waits.
+        var start: Date
+        var end: Date
+        /// Its own time.
+        var scheduled: Date
+        var status: MealStatus?
+        var id: String { "\(slot.id)|\(day.timeIntervalSince1970)" }
+
+        /// Waiting past its own time.
+        func isLate(at now: Date) -> Bool { status == nil && now > scheduled }
+        /// Still holds time in the plan.
+        func holdsTime(at now: Date) -> Bool {
+            status == nil && end > now && now < scheduled.addingTimeInterval(Double(Meals.grace * 60))
+        }
+    }
+
+    /// The start of the day a moment belongs to, counting days from 04:00 as midnight.
+    static func day(of date: Date, calendar: Calendar) -> Date {
+        calendar.startOfDay(for: date.addingTimeInterval(-Double(dayStart * 60)))
+    }
+
+    /// Every meal of the day that starts at `day` (a calendar midnight). A meal set before 04:00 is that night's.
+    static func items(_ data: ParcelData, day: Date, now: Date, calendar: Calendar) -> [Item] {
+        data.settings.meals.compactMap { slot in
+            let offset = slot.start < dayStart ? 1440 + slot.start : slot.start
+            guard let scheduled = calendar.date(byAdding: .minute, value: offset, to: day) else { return nil }
+            let status = data.mealLogs?.first { $0.slotID == slot.id && $0.day == day }?.status
+            let length = Double(slot.minutes * 60)
+            var start = scheduled
+            if status == nil && now > scheduled && now < scheduled.addingTimeInterval(Double(grace * 60)) { start = now }
+            return Item(slot: slot, day: day, start: start, end: start.addingTimeInterval(length),
+                        scheduled: scheduled, status: status)
+        }.sorted { $0.scheduled < $1.scheduled }
+    }
+
+    /// Meals of the days touching `from`..<`to`.
+    static func items(_ data: ParcelData, from: Date, to: Date, now: Date, calendar: Calendar) -> [Item] {
+        var result: [Item] = []
+        var day = Meals.day(of: from, calendar: calendar)
+        while day < to {
+            result += items(data, day: day, now: now, calendar: calendar).filter { $0.end > from && $0.start < to }
+            guard let next = calendar.date(byAdding: .day, value: 1, to: day) else { break }
+            day = next
+        }
+        return result
+    }
+
+    /// Time that meals hold in the plan between `from` and `to`.
+    static func busy(_ data: ParcelData, from: Date, to: Date, now: Date, calendar: Calendar) -> [DateInterval] {
+        items(data, from: from, to: to, now: now, calendar: calendar)
+            .filter { $0.holdsTime(at: now) }
+            .map { DateInterval(start: $0.start, end: $0.end) }
+    }
+}
+
+struct NightLog: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var day: Date
+    var bedtime: Date
+}
+
+struct WakeLog: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var day: Date
+    var at: Date
+}
+
+struct SleepDeferral: Codable, Equatable {
+    var day: Date
+    var until: Date
+}
+
+/// Bedtime. Like a meal it isn't timed: from `sleepFrom` it takes the Today card until 晚安 is tapped,
+/// unless deadlines are too tight (`Settings.sleepSafetyFactor`). 先收个尾 lets the next piece of work go
+/// first, then bedtime comes back. The first open of each day asks for the wake-up time.
+enum Sleep {
+    /// A night without a recorded wake-up counts as this long.
+    static let defaultHours = 8
+
+    /// The night that belongs to `day` (a calendar midnight); one set before 04:00 starts after midnight.
+    static func slot(_ settings: Settings, day: Date, calendar: Calendar) -> DateInterval? {
+        let offset = settings.sleepFrom < Meals.dayStart ? 1440 + settings.sleepFrom : settings.sleepFrom
+        let length = (settings.sleepUntil - settings.sleepFrom + 1440) % 1440
+        guard let start = calendar.date(byAdding: .minute, value: offset, to: day) else { return nil }
+        return DateInterval(start: start, duration: Double(length * 60))
+    }
+
+    /// Whether the Today card should show bedtime now.
+    static func isDue(_ data: ParcelData, now: Date, calendar: Calendar) -> Bool {
+        let day = Meals.day(of: now, calendar: calendar)
+        guard let slot = slot(data.settings, day: day, calendar: calendar), slot.start <= now,
+              !(data.nights ?? []).contains(where: { $0.day == day }) else { return false }
+        if let deferral = data.sleepDeferral, deferral.day == day, now < deferral.until { return false }
+        return Scheduler.deadlinesFit(data, factor: data.settings.sleepSafetyFactor, now: now, calendar: calendar)
+    }
+
+    /// Whether today's wake-up time still has to be asked.
+    static func needsWake(_ data: ParcelData, now: Date, calendar: Calendar) -> Bool {
+        let day = Meals.day(of: now, calendar: calendar)
+        return !(data.wakes ?? []).contains { $0.day == day }
+    }
+
+    /// How a night shows on the calendar.
+    struct Entry: Identifiable, Equatable {
+        var day: Date
+        var start: Date
+        var end: Date
+        /// 晚安 was tapped: these are real times (the end is the wake-up time, or `defaultHours` later).
+        var recorded: Bool
+        var id: String { "sleep|\(day.timeIntervalSince1970)" }
+    }
+
+    /// Recorded nights, and planned ones from today on.
+    static func entries(_ data: ParcelData, from: Date, to: Date, now: Date, calendar: Calendar) -> [Entry] {
+        let today = Meals.day(of: now, calendar: calendar)
+        var result: [Entry] = []
+        var day = calendar.date(byAdding: .day, value: -1, to: Meals.day(of: from, calendar: calendar)) ?? from
+        while day < to {
+            guard let next = calendar.date(byAdding: .day, value: 1, to: day) else { break }
+            if let night = data.nights?.first(where: { $0.day == day }) {
+                let longest = night.bedtime.addingTimeInterval(16 * 3600)
+                let wake = data.wakes?.first { $0.day == next && $0.at > night.bedtime && $0.at < longest }?.at
+                result.append(Entry(day: day, start: night.bedtime,
+                                    end: wake ?? night.bedtime.addingTimeInterval(Double(defaultHours * 3600)), recorded: true))
+            } else if day >= today, let slot = slot(data.settings, day: day, calendar: calendar) {
+                result.append(Entry(day: day, start: slot.start, end: slot.end, recorded: false))
+            }
+            day = next
+        }
+        return result.filter { $0.end > from && $0.start < to }
+    }
+}
+
+extension ParcelData {
+    /// 晚安: records bedtime for the day.
+    mutating func sayGoodnight(at now: Date, calendar: Calendar = .current) {
+        let day = Meals.day(of: now, calendar: calendar)
+        var logs = nights ?? []
+        logs.removeAll { $0.day == day || now.timeIntervalSince($0.day) > 400 * 86400 }
+        logs.append(NightLog(day: day, bedtime: now))
+        nights = logs
+        sleepDeferral = nil
+    }
+
+    /// 先收个尾: the next piece of work comes first (pulled forward to now if it is later), and bedtime
+    /// comes back when it ends. With nothing planned, bedtime comes back after one pomodoro.
+    mutating func deferSleep(at now: Date, calendar: Calendar = .current) {
+        let day = Meals.day(of: now, calendar: calendar)
+        var until = now.addingTimeInterval(Double(settings.work * 60))
+        let open = plan.indices.filter { index in
+            plan[index].end > now && tasks.first { $0.id == plan[index].taskID }.map { remaining($0) > 0 } == true
+        }.sorted { plan[$0].start < plan[$1].start }
+        if let index = open.first {
+            if plan[index].start > now {
+                let length = plan[index].end.timeIntervalSince(plan[index].start)
+                plan[index].start = now
+                plan[index].end = now.addingTimeInterval(length)
+                previousPlan = nil
+            }
+            until = plan[index].end
+        }
+        sleepDeferral = SleepDeferral(day: day, until: until)
+    }
+
+    /// The wake-up time asked on the first open of a day.
+    mutating func recordWake(_ at: Date, day: Date) {
+        var logs = wakes ?? []
+        logs.removeAll { $0.day == day || at.timeIntervalSince($0.day) > 400 * 86400 }
+        logs.append(WakeLog(day: day, at: at))
+        wakes = logs
     }
 }

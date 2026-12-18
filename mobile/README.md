@@ -22,3 +22,7 @@ xcrun swiftc Core/*.swift Tests/CoreChecks.swift -o /tmp/parcel-mobile-core-chec
 Apple 的免费 Personal Team 配置描述文件从签发起有效 7 天。续签前从应用「设置 → 导出备份」保存一份到 iCloud Drive 或 Mac。使用同一 Personal Team 和同一 Bundle Identifier，选中同一部 iPhone，直接点击运行覆盖安装。保留手机上的原应用。安装后检查测试任务、专注记录和 Branch 坐标，以验证原数据仍可读取。
 
 本地状态保存在应用容器的 Application Support 下，使用带版本的 JSON 和原子写入。导入会先验证文件，在用户确认后恢复，并保留导入前的本地副本。
+
+## AI 助手（开发分支）
+
+本地模拟器接入方式见 [AI 网关说明](../backend/README.md)。
