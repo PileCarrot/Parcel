@@ -123,7 +123,28 @@ final class CloudLogin: ObservableObject {
     private var current: ParcelAuth.Session?
     private var expires = Date.distantPast
 
+    private static let mailKey = "parcel.login.sends"
+    @Published var retryAt = max(UserDefaults.standard.double(forKey:"parcel.login.retry"),
+        ParcelAuth.nextSend(UserDefaults.standard.array(forKey:CloudLogin.mailKey) as? [Double] ?? [], now: Date().timeIntervalSince1970))
+    private var expiryTask: Task<Void,Never>?
+
+    func flash(_ text: String) {
+        expiryTask?.cancel()
+        notice = text
+        expiryTask = Task { [weak self] in
+            do { try await Task.sleep(for:.seconds(12)) } catch { return }
+            if self?.notice == text { self?.notice = "" }
+        }
+    }
+
+    private func deferSend(_ until: Double) {
+        retryAt = until
+        UserDefaults.standard.set(until,forKey:"parcel.login.retry")
+    }
+
     func sendLink(_ email: String) async {
+        guard Date().timeIntervalSince1970 >= retryAt else { return }
+        notice = ""
         guard !busy else { return }
         busy = true
         defer { busy = false }
@@ -135,8 +156,18 @@ final class CloudLogin: ObservableObject {
             let body: [String:Any] = ["email":email.trimmingCharacters(in:.whitespacesAndNewlines),
                 "create_user":false,"code_challenge":hash,"code_challenge_method":"s256"]
             _ = try await ParcelAuth.request("otp?redirect_to=" + ParcelAuth.callback, body:body)
+            let now = Date().timeIntervalSince1970
+            let previous = UserDefaults.standard.array(forKey:Self.mailKey) as? [Double] ?? []
+            let sends = previous.filter { $0 > now - 3600 } + [now]
+            UserDefaults.standard.set(sends,forKey:Self.mailKey)
+            deferSend(ParcelAuth.nextSend(sends,now:now))
             try ParcelAuth.save("verifier",verifier)
-            notice = "请在这台 iPhone 上打开最新登录邮件，10 分钟内点按 Sign in。"
+            flash("邮件已发送。请在 10 分钟内使用最新链接。")
+        } catch MailThrottle.retry(let seconds) {
+            deferSend(Date().timeIntervalSince1970 + Double(seconds))
+        } catch MailThrottle.hourly {
+            flash("项目每小时的发信额度已用完。可使用最近 10 分钟内未打开的链接，或稍后再试。")
+            deferSend(Date().timeIntervalSince1970 + 30)
         } catch { notice = error.localizedDescription }
     }
 

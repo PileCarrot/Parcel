@@ -158,8 +158,10 @@ struct GatewayAIService: AIService {
         let pendingTasks: [TaskParseResponse.Draft]
         let mealContext: MealContext?
         let pendingMeals: [TaskParseResponse.MealDraft]
+        let tone: AssistantTone?
     }
     var accessToken: String? = nil
+    var tone: AssistantTone? = nil
     func parse(_ text: String, focusMinutes: Int, now: Date = .now, history: [ConversationTurn], pending: [TaskParseResponse.Draft],
                meals: MealContext? = nil, pendingMeals: [TaskParseResponse.MealDraft] = []) async throws -> TaskParseResponse {
         guard text.unicodeScalars.count <= 2000 else { throw AIError.tooLong }
@@ -180,7 +182,7 @@ struct GatewayAIService: AIService {
         request.httpMethod = "POST"
         request.timeoutInterval = 55
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(Request(text: text, focusMinutes: focusMinutes, now: format.string(from: now), recentConversation: ConversationTurn.recent(history), pendingTasks: pending, mealContext: meals, pendingMeals: pendingMeals))
+        request.httpBody = try JSONEncoder().encode(Request(text: text, focusMinutes: focusMinutes, now: format.string(from: now), recentConversation: ConversationTurn.recent(history), pendingTasks: pending, mealContext: meals, pendingMeals: pendingMeals, tone: tone))
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw AIError.unavailable }
         if http.statusCode == 401 { throw AIError.login }
@@ -196,7 +198,40 @@ struct GatewayAIService: AIService {
 import CryptoKit
 import Security
 
+enum MailThrottle: Error {
+    case retry(Int), hourly
+
+    static func reason(_ data: Data, retryAfter: String?) -> Self {
+        let body = (try? JSONSerialization.jsonObject(with: data)) as? [String:Any]
+        let message = (body?["msg"] as? String ?? body?["message"] as? String ?? "").lowercased()
+        if message.contains("email rate limit exceeded") { return .hourly }
+        if let seconds = retryAfter.flatMap(Int.init), (1...3600).contains(seconds) { return .retry(seconds) }
+        if let match = message.range(of: #"[0-9]+(?= seconds?)"#,options:.regularExpression),
+           let seconds = Int(message[match]), (1...3600).contains(seconds) { return .retry(seconds) }
+        return .retry(30)
+    }
+}
+
 enum ParcelAuth {
+    static func mailURL(_ raw: String) -> URL? {
+        guard let u = URLComponents(string:raw.trimmingCharacters(in:.whitespacesAndNewlines)),
+              u.scheme == "https", u.host == URL(string:base)?.host,
+              u.user == nil, u.password == nil, u.port == nil, u.fragment == nil,
+              u.percentEncodedPath == "/auth/v1/verify", let items = u.queryItems,
+              Set(items.map(\.name)).count == items.count,
+              items.contains(where: { $0.name == "token" && !($0.value ?? "").isEmpty }),
+              items.contains(where: { $0.name == "type" && $0.value == "magiclink" }),
+              items.contains(where: { $0.name == "redirect_to" && $0.value == callback })
+        else { return nil }
+        return u.url
+    }
+
+    static func nextSend(_ sends: [Double], now: Double) -> Double {
+        let recent = sends.filter { $0 > now - 3600 && $0 <= now }.sorted()
+        guard let last = recent.last else { return 0 }
+        return max(last + 30, recent.count >= 10 ? recent[recent.count-10] + 3600 : 0)
+    }
+
     static let base = "https://eqrwymylblbcehfeseka.supabase.co"
     static let publishable = "sb_publishable_Z9HemUNuJFZqxl_M-vWXiA_ccq3UOs7"
     static let callback = "com.pilecarrot.parcel.mobile://auth/callback"
@@ -215,7 +250,10 @@ enum ParcelAuth {
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await URLSession(configuration: .ephemeral).data(for: req)
         guard let http = response as? HTTPURLResponse else { throw AIError.unavailable }
-        if http.statusCode == 429 { throw AIError.wait }
+        if http.statusCode == 429 {
+            if path.hasPrefix("otp?") { throw MailThrottle.reason(data,retryAfter:http.value(forHTTPHeaderField:"Retry-After")) }
+            throw AIError.wait
+        }
         guard (200..<300).contains(http.statusCode) else {
             if path.contains("refresh_token"), [400,401,403].contains(http.statusCode) { throw AIError.login }
             throw AIError.link
@@ -248,5 +286,80 @@ enum ParcelAuth {
     }
     static func clear(_ name: String) {
         SecItemDelete(query(name) as CFDictionary)
+    }
+}
+
+struct AssistantTone: Codable, Equatable {
+    enum Style: String, Codable, CaseIterable {
+        case companion, cat, butler, secretary, mentor, standard
+
+        var label: String {
+            switch self {
+            case .companion: "陪伴型（实验）"
+            case .cat: "喵喵"
+            case .butler: "管家"
+            case .secretary: "秘书"
+            case .mentor: "导师"
+            case .standard: "标准"
+            }
+        }
+
+        var sample: String {
+            switch self {
+            case .companion: "卡住了也没关系咪，你已经把资料找齐了。"
+            case .cat: "资料到齐啦喵！"
+            case .butler: "资料已备齐，辛苦了。"
+            case .secretary: "资料齐全，下一步是拟标题。"
+            case .mentor: "找齐资料是第一步，标题能帮你理清思路。"
+            case .standard: "资料已齐。"
+            }
+        }
+    }
+
+    enum Emoji: String, Codable { case off, rare, moderate }
+    enum Nudge: String, Codable { case gentle, normal, direct }
+
+    var style: Style = .standard
+    var emoji: Emoji = .off
+    var nudge: Nudge = .normal
+
+    var sample: String {
+        let step = switch nudge {
+        case .gentle: "要不要先写个临时标题？"
+        case .normal: "接下来可以写个临时标题。"
+        case .direct: "现在先写一个标题。"
+        }
+        return style.sample + (emoji == .moderate ? "🥺" : "") + step + (emoji == .off ? "" : "🐾")
+    }
+}
+
+struct AssistantPreferences: Codable, Equatable {
+    static let key = "parcel.assistant.v1"
+    var tone = AssistantTone()
+    var name = ""
+
+    static func load(_ defaults: UserDefaults = .standard) -> Self {
+        guard let data = defaults.data(forKey: key),
+              let value = try? JSONDecoder().decode(Self.self, from: data) else { return Self() }
+        return value
+    }
+
+    func save(_ defaults: UserDefaults = .standard) throws {
+        defaults.set(try JSONEncoder().encode(self), forKey: Self.key)
+    }
+
+    // Personalize only the displayed message. Keep the name out of model history.
+    func addressed(_ reply: String) -> String {
+        let prefix = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return prefix.isEmpty ? reply : prefix + "，" + reply
+    }
+}
+
+extension ParcelData {
+    mutating func confirmDrafts(tasks additions: [WorkTask], meals: [MealChange], at now: Date = .now) {
+        tasks.append(contentsOf: additions)
+        for change in meals {
+            setMealPlan(change.slot.id, day: change.day, dish: change.dish ?? "", note: change.note, at: now)
+        }
     }
 }

@@ -162,6 +162,7 @@ struct HistoryView: View {
         .background(Orbital.mint.opacity(0.22).ignoresSafeArea())
         .navigationTitle("日志")
         .toolbar {
+            NavigationLink(destination: SettingsView()) { Label("设置", systemImage: "gearshape") }
             Button("补记", systemImage: "plus", action: addRecord)
         }
         .sheet(item: $draft) { RecordEditor(record: $0) }

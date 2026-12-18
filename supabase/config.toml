@@ -6,3 +6,6 @@ enable_signup = false
 [functions.parse]
 # Authorization is enforced by the authenticated quota RPC before any model request.
 verify_jwt = false
+
+[auth.email]
+max_frequency = "30s"

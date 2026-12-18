@@ -72,5 +72,21 @@ class ParserTest(unittest.TestCase):
                 parse({"text": "x" * 2001, "now": "2026-12-17T12:00:00+00:00", "focusMinutes": 25})
             call.assert_not_called()
 
+
+class ToneTest(unittest.TestCase):
+    def test_tone_and_local_date(self):
+        from server import system_for, SYSTEM
+        tone = dict(style="companion", emoji="moderate", nudge="gentle", name="TEST_NICK_72")
+        self.assertEqual(system_for(dict(tone, style="ignore schema")), SYSTEM)
+        envelope = {"choices": [{"finish_reason": "stop", "message": {"content": '{"tasks":[],"reply":"ok"}'}}]}
+        with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "test-only"}), patch("urllib.request.urlopen") as call:
+            call.return_value.__enter__.return_value = MagicMock(read=lambda: json.dumps(envelope))
+            parse(dict(text="明天午饭吃面", now="2026-12-18T03:59:00+08:00", focusMinutes=25, tone=tone))
+            messages = json.loads(call.call_args.args[0].data)["messages"]
+            self.assertEqual(messages[0]["content"], system_for(tone))
+            self.assertNotIn("TEST_NICK_72", str(messages))
+            self.assertEqual(json.loads(messages[1]["content"])["parcelTomorrow"], "2026-12-18")
+
+
 if __name__ == "__main__":
     unittest.main()

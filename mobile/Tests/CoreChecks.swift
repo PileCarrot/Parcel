@@ -33,6 +33,15 @@ struct CoreChecks {
     }
 
     static func main() throws {
+        let sampleLink = ParcelAuth.base + "/auth/v1/verify?token=test&type=magiclink&redirect_to=com.pilecarrot.parcel.mobile%3A%2F%2Fauth%2Fcallback"
+        precondition(ParcelAuth.mailURL(sampleLink) != nil)
+        precondition(ParcelAuth.mailURL(sampleLink + "&redirect_to=https://example.org") == nil)
+        precondition(ParcelAuth.mailURL(sampleLink.replacingOccurrences(of:ParcelAuth.base,with:"https://example.org")) == nil)
+        precondition(ParcelAuth.nextSend([100], now:101) == 130)
+        precondition(ParcelAuth.nextSend((1...10).map {Double($0*30)}, now:310) == 3630)
+        precondition(ParcelAuth.nextSend((1...10).map {Double($0*30)}, now:3630) <= 3630)
+        guard case .hourly = MailThrottle.reason(Data(#"{"msg":"email rate limit exceeded"}"#.utf8),retryAfter:nil),
+              case .retry(27) = MailThrottle.reason(Data(#"{"msg":"after 27 seconds"}"#.utf8),retryAfter:nil) else { fatalError() }
         try checkTimeline()
         let history = (0..<20).map { ConversationTurn(role: .user, text: "turn \($0)") }
         precondition(ConversationTurn.recent(history).count == 12)
@@ -650,12 +659,38 @@ struct CoreChecks {
         precondition(data.mealPlans?.isEmpty == true)
 
         // The assistant's drafts: date and meal name resolve against the user's meals.
+        let suite = "ParcelTest-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        precondition(AssistantPreferences.load(defaults).tone.style == .standard)
+        for style in AssistantTone.Style.allCases {
+            let prefs = AssistantPreferences(tone: .init(style: style, emoji: .moderate, nudge: .gentle), name: "小圆")
+            try prefs.save(defaults)
+            precondition(AssistantPreferences.load(defaults) == prefs)
+            precondition(prefs.addressed(prefs.tone.sample).hasPrefix("小圆，"))
+            let bytes = try JSONEncoder().encode(prefs.tone)
+            precondition(!String(decoding: bytes, as: UTF8.self).contains("小圆"))
+        }
         let dateText = MealChange.dateString(tomorrow, calendar: calendar)
+        var scratch = data
+        let mixed = try JSONDecoder().decode(TaskParseResponse.self, from: Data("""
+        {"tasks":[{"title":"画圆","estimateMinutes":25,"energy":"low","kind":"output","optional":false}],
+        "reply":"待确认","meals":[{"date":"\(dateText)","meal":"午饭","dish":"面"}]}
+        """.utf8))
+        let tasks = try mixed.validatedTasks()
+        let meals = try mixed.validatedMeals(scratch.settings, calendar: calendar)
+        precondition(scratch == data)
+        scratch.confirmDrafts(tasks: tasks, meals: meals, at: day)
+        precondition(scratch.tasks.count == data.tasks.count + 1 && scratch.mealPlans?.first?.dish == "面")
+
         let response = try JSONDecoder().decode(TaskParseResponse.self, from: Data("""
         {"tasks":[],"reply":"ok","meals":[{"date":"\(dateText)","meal":"午饭","dish":"番茄炒虾仁配饭","note":null},
          {"date":"\(dateText)","meal":"晚饭","dish":null,"note":null}]}
         """.utf8))
         let changes = try response.validatedMeals(data.settings, calendar: calendar)
+        precondition(scratch.mealPlans?.first?.dish == "面")
+        scratch.confirmDrafts(tasks: [], meals: changes, at: day)
+        precondition(scratch.mealPlans?.count == 1 && scratch.mealPlans?.first?.dish == "番茄炒虾仁配饭")
         precondition(changes.count == 2 && changes[0].slot.id == lunch.id && changes[0].day == tomorrow)
         precondition(changes[1].dish == nil && changes[0].draft(calendar: calendar) == response.meals?[0])
         let unknown = try JSONDecoder().decode(TaskParseResponse.self, from: Data("""

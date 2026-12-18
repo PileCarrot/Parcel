@@ -91,3 +91,44 @@ test('meal plan drafts: passed through, validated both ways',async()=>{
   assert.equal((await handle(request(input),env,answer({tasks:[],meals:[{date:'明天',meal:'午饭'}],reply:'ok'}))).status,502);
   assert.equal((await handle(request({...input,pendingMeals:[{...plan,dish:'x'.repeat(61)}]}),env,answer({}))).status,400);
 });
+
+import {systemFor, parcelTomorrow} from '../supabase/functions/parse/handler.js';
+import {execFileSync} from 'node:child_process';
+
+test('tone parity, allowlist and 04:00 local date rollover',()=>{
+  const tones = [null, {style:'constructor',emoji:'off',nudge:'direct'},
+    {style:['cat'],emoji:'off',nudge:'normal'}, {style:'cat',emoji:'override',nudge:'normal'}];
+  for (const tone of tones) assert.equal(systemFor(tone),SYSTEM);
+  for (const style of ['companion','cat','butler','secretary','mentor','standard'])
+    for (const emoji of ['off','rare','moderate'])
+      for (const nudge of ['gentle','normal','direct']) {
+        const tone = {style,emoji,nudge};
+        assert.notEqual(systemFor(tone),SYSTEM);
+        tones.push(tone);
+      }
+  const times = ['2026-12-31T03:59:59+08:00','2026-12-31T04:00:00+08:00','2028-02-28T04:00:00-07:00'];
+  assert.deepEqual(times.map(parcelTomorrow),['2026-12-31','2027-01-01','2028-02-29']);
+  const py = execFileSync('python3',['-c',`
+import json, sys, server
+tones, times = json.load(sys.stdin)
+print(json.dumps([[server.system_for(t) for t in tones], [server.parcel_tomorrow(t) for t in times]]))
+`],{cwd:'../backend',input:JSON.stringify([tones,times])});
+  assert.deepEqual(JSON.parse(py),[tones.map(systemFor),times.map(parcelTomorrow)]);
+});
+
+test('tone changes only system guidance, quota remains mandatory',async()=>{
+  const tone={style:'companion',emoji:'moderate',nudge:'gentle',name:'TEST_NICK_72'};
+  const calls=[];
+  const res=await handle(request({...input,tone}),env,async(url,opts)=>{
+    calls.push(url);
+    if(url.endsWith('parcel_reserve_v1')) return Response.json(true);
+    const messages=JSON.parse(opts.body).messages;
+    assert.equal(messages[0].content,systemFor(tone));
+    assert.equal(JSON.parse(messages[1].content).parcelTomorrow,'2026-12-18');
+    assert.ok(!opts.body.includes('TEST_NICK_72'));
+    return Response.json({choices:[{finish_reason:'stop',message:{content:'{"tasks":[],"reply":"ok"}'}}]});
+  });
+  assert.equal(res.status,200);
+  assert.equal(calls.length,2);
+  assert.ok(calls[0].endsWith('parcel_reserve_v1'));
+});
