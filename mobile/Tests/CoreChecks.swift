@@ -3,6 +3,28 @@ import Foundation
 @main
 struct CoreChecks {
     static func main() throws {
+        let history = (0..<20).map { ConversationTurn(role: .user, text: "turn \($0)") }
+        precondition(ConversationTurn.recent(history).count == 12)
+        precondition(ConversationTurn.recent(history).first?.text == "turn 8")
+        let large = Array(repeating: ConversationTurn(role: .user, text: String(repeating: "中", count: 2000)), count: 4)
+        precondition(ConversationTurn.recent(large).count == 3)
+        let sample = Data("""
+        {"tasks":[{"title":"Write report","estimateMinutes":50,"due":"2027-01-16T17:00:00+00:00","energy":"high","kind":"output","optional":false}],"reply":"Confirm"}
+        """.utf8)
+        let parsed = try JSONDecoder().decode(TaskParseResponse.self, from: sample)
+        let proposed = try parsed.validatedTasks()
+        precondition(proposed.count == 1 && proposed[0].estimate == 50 && proposed[0].energy == .high)
+        var aiData = ParcelData()
+        aiData.tasks += proposed
+        try aiData.validate()
+        let aiNow = ISO8601DateFormatter().date(from: "2027-01-15T09:00:00Z")!
+        let aiPreview = Scheduler.generate(aiData, now: aiNow)
+        precondition(!aiPreview.blocks.isEmpty && aiPreview.blocks.allSatisfy { $0.taskID == proposed[0].id })
+        let malformed = TaskParseResponse(tasks: [.init(title: "Invalid", estimateMinutes: -4, due: nil, energy: "low", kind: "input", optional: false)], reply: "")
+        do {
+            _ = try malformed.validatedTasks()
+            preconditionFailure("AI invalid estimates must be rejected")
+        } catch AIError.invalidDraft { }
         let start = Date(timeIntervalSince1970: 1_800_000_000)
         var session = FocusSession(title: "测试", mode: .work, created: start,
                                    total: 1800, runningSince: start)
