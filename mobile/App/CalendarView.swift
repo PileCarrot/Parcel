@@ -1,0 +1,304 @@
+import SwiftUI
+
+/// A planned work block or a fixed event, as one item on the Today card or the calendar.
+struct PlanEntry: Identifiable {
+    let id: UUID
+    let title: String
+    let start: Date
+    let end: Date
+    var event: FixedEvent?
+    var block: PlanBlock?
+    var task: WorkTask?
+    /// For a merged entry, every block it stands for.
+    var blocks: [PlanBlock] = []
+
+    /// Back-to-back blocks of one task (only breaks between them) become one entry.
+    static func merged(_ entries: [PlanEntry], gap: TimeInterval) -> [PlanEntry] {
+        var result: [PlanEntry] = []
+        for entry in entries {
+            if let last = result.last, let task = entry.task, last.task?.id == task.id,
+               entry.start.timeIntervalSince(last.end) <= gap, let block = entry.block {
+                var joined = PlanEntry(id: last.id, title: last.title, start: last.start, end: entry.end,
+                                       block: last.block, task: task, blocks: last.blocks)
+                joined.blocks.append(block)
+                result[result.count - 1] = joined
+            } else {
+                var copy = entry
+                copy.blocks = entry.block.map { [$0] } ?? []
+                result.append(copy)
+            }
+        }
+        return result
+    }
+
+    static func all(_ data: ParcelData) -> [PlanEntry] {
+        let fixed = data.events.map { PlanEntry(id: $0.id, title: $0.title, start: $0.start, end: $0.end, event: $0) }
+        let work = data.plan.compactMap { block in
+            data.tasks.first { $0.id == block.taskID }.map {
+                PlanEntry(id: block.id, title: $0.title, start: block.start, end: block.end, block: block, task: $0)
+            }
+        }
+        return (fixed + work).sorted { $0.start < $1.start }
+    }
+
+    /// "15:00", "明天 15:00" or "12月20日 15:00".
+    static func dayTime(_ date: Date, now: Date = .now) -> String {
+        let calendar = Calendar.current
+        let time = String(format: "%02d:%02d", calendar.component(.hour, from: date), calendar.component(.minute, from: date))
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day ?? 0
+        switch days {
+        case 0: return time
+        case 1: return "明天 " + time
+        default: return "\(calendar.component(.month, from: date))月\(calendar.component(.day, from: date))日 " + time
+        }
+    }
+}
+
+/// Day view laid out by the hour, with a week strip to move between days.
+struct CalendarView: View {
+    @EnvironmentObject private var store: ParcelStore
+    @State private var day = Calendar.current.startOfDay(for: .now)
+    @State private var task: WorkTask?
+    @State private var event: FixedEvent?
+    @State private var block: PlanBlock?
+    @State private var proposal: SchedulePreview?
+    let start: (WorkTask) -> Void
+
+    private let hourHeight: CGFloat = 56
+    private let gutter: CGFloat = 48
+    private var calendar: Calendar { .current }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            weekStrip
+            Divider()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    TimelineView(.periodic(from: .now, by: 60)) { context in
+                        grid(now: context.date)
+                    }
+                    .padding(.bottom, 24)
+                }
+                // Wait one layout pass, or there is nothing to scroll to yet.
+                .task(id: day) {
+                    try? await Task.sleep(for: .milliseconds(80))
+                    withAnimation { proxy.scrollTo(scrollHour, anchor: .top) }
+                }
+            }
+        }
+        .navigationTitle(monthLabel)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button("今天") { withAnimation { day = calendar.startOfDay(for: .now) } }
+                    .disabled(calendar.isDateInToday(day))
+            }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button("自动重排", systemImage: "sparkle") { proposal = Scheduler.generate(store.data) }
+                Menu("添加", systemImage: "plus") {
+                    Button("任务") { task = WorkTask() }
+                    Button("固定事件") { event = FixedEvent(start: hourOnDay(9), end: hourOnDay(10)) }
+                }
+            }
+        }
+        .sheet(item: $task) { TaskEditor(task: $0) }
+        .sheet(item: $event) { EventEditor(event: $0) }
+        .sheet(item: $block) { PlanEditor(block: $0) }
+        .sheet(isPresented: Binding(get: { proposal != nil }, set: { if !$0 { proposal = nil } })) {
+            if let proposal { PreviewView(preview: proposal, original: store.data.plan) }
+        }
+    }
+
+    // MARK: Week strip
+
+    private var weekStrip: some View {
+        let weekStart = calendar.dateInterval(of: .weekOfYear, for: day)?.start ?? day
+        let days = (0..<7).compactMap { calendar.date(byAdding: .day, value: $0, to: weekStart) }
+        let busy = Set(PlanEntry.all(store.data).map { calendar.startOfDay(for: $0.start) })
+        return HStack(spacing: 0) {
+            ForEach(days, id: \.self) { date in
+                let selected = calendar.isDate(date, inSameDayAs: day)
+                let today = calendar.isDateInToday(date)
+                Button { withAnimation { day = date } } label: {
+                    VStack(spacing: 4) {
+                        Text(weekdayLabel(date)).font(.caption2).foregroundStyle(.secondary)
+                        Text("\(calendar.component(.day, from: date))")
+                            .font(.callout.weight(selected || today ? .bold : .regular))
+                            .foregroundStyle(selected ? .white : today ? Orbital.orange : Orbital.ink)
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(selected ? (today ? Orbital.orange : Orbital.ink) : .clear))
+                        Circle().fill(busy.contains(date) ? Orbital.mint : .clear).frame(width: 5, height: 5)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(dayLabel(date))
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .gesture(DragGesture(minimumDistance: 30).onEnded { value in
+            guard abs(value.translation.width) > abs(value.translation.height) else { return }
+            let weeks = value.translation.width < 0 ? 1 : -1
+            if let moved = calendar.date(byAdding: .weekOfYear, value: weeks, to: day) { withAnimation { day = moved } }
+        })
+    }
+
+    // MARK: Hour grid
+
+    private func grid(now: Date) -> some View {
+        let entries = dayEntries
+        let lanes = Self.lanes(entries)
+        return GeometryReader { geometry in
+            let width = geometry.size.width - gutter - 8
+            ZStack(alignment: .topLeading) {
+                ForEach(0..<24, id: \.self) { hour in
+                    HStack(alignment: .top, spacing: 6) {
+                        Text(hour == 0 ? "" : String(format: "%02d:00", hour))
+                            .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                            .frame(width: gutter - 6, alignment: .trailing)
+                            .offset(y: -7)
+                        Rectangle().fill(Color.secondary.opacity(0.2)).frame(height: 0.5)
+                    }
+                    .offset(y: CGFloat(hour) * hourHeight)
+                }
+                ForEach(entries) { entry in
+                    let lane = lanes[entry.id] ?? (0, 1)
+                    let laneWidth = width / CGFloat(lane.count)
+                    entryView(entry, now: now)
+                        .frame(width: laneWidth - 2, height: max(18, height(of: entry)))
+                        .offset(x: gutter + CGFloat(lane.index) * laneWidth, y: y(of: entry.start))
+                }
+                if calendar.isDate(now, inSameDayAs: day) {
+                    HStack(spacing: 0) {
+                        Circle().fill(.red).frame(width: 8, height: 8)
+                        Rectangle().fill(.red).frame(height: 1.5)
+                    }
+                    .offset(x: gutter - 4, y: y(of: now) - 4)
+                    .allowsHitTesting(false)
+                }
+            }
+        }
+        .frame(height: hourHeight * 24)
+        // Real-layout anchors, so ScrollViewReader can scroll to an hour.
+        .background(alignment: .top) {
+            VStack(spacing: 0) {
+                ForEach(0..<24, id: \.self) { Color.clear.frame(height: hourHeight).id($0) }
+            }
+        }
+        .padding(.top, 10)
+    }
+
+    private func entryView(_ entry: PlanEntry, now: Date) -> some View {
+        let isEvent = entry.event != nil
+        let past = entry.end <= now
+        let tint = isEvent ? Color.gray : Orbital.mint
+        return Button {
+            if let fixed = entry.event { event = fixed } else { block = entry.block }
+        } label: {
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 3) {
+                    if isEvent { Image(systemName: "lock.fill").font(.system(size: 8)) }
+                    Text(entry.title).font(.caption.weight(.semibold)).lineLimit(height(of: entry) > 40 ? 2 : 1)
+                }
+                if height(of: entry) > 34 {
+                    Text("\(PlanEntry.dayTime(entry.start, now: entry.start))–\(PlanEntry.dayTime(entry.end, now: entry.start))" +
+                         (entry.blocks.count > 1 ? " · \(entry.blocks.count) 段" : ""))
+                        .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(tint.opacity(isEvent ? 0.25 : 0.55), in: RoundedRectangle(cornerRadius: 5))
+            .overlay(alignment: .leading) {
+                Rectangle().fill(isEvent ? Color.gray : Orbital.orange).frame(width: 3)
+                    .clipShape(RoundedRectangle(cornerRadius: 1.5))
+            }
+            .foregroundStyle(Orbital.ink)
+            .opacity(past ? 0.45 : 1)
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            if let task = entry.task {
+                Button("开始", systemImage: "play.fill") { start(task) }
+                    .disabled(store.data.remaining(task) == 0 || store.isBlocked(task))
+                if entry.blocks.count > 1 {
+                    ForEach(Array(entry.blocks.enumerated()), id: \.element.id) { index, part in
+                        Button("调整第 \(index + 1) 段（\(PlanEntry.dayTime(part.start, now: part.start))）", systemImage: "clock") {
+                            block = part
+                        }
+                    }
+                } else {
+                    Button("调整时间", systemImage: "clock") { block = entry.block }
+                }
+            }
+        }
+        .accessibilityLabel("\(entry.title)，\(PlanEntry.dayTime(entry.start))")
+    }
+
+    // MARK: Layout helpers
+
+    private var dayEntries: [PlanEntry] {
+        let end = calendar.date(byAdding: .day, value: 1, to: day) ?? day
+        let entries = PlanEntry.all(store.data).filter { $0.start < end && $0.end > day }
+        return PlanEntry.merged(entries, gap: Double(store.data.settings.breakMinutes * 60 + 60))
+    }
+
+    /// Side-by-side columns for entries that overlap in time.
+    static func lanes(_ entries: [PlanEntry]) -> [UUID: (index: Int, count: Int)] {
+        var result: [UUID: (index: Int, count: Int)] = [:]
+        var cluster: [(PlanEntry, Int)] = []
+        var laneEnds: [Date] = []
+        func flush() {
+            let count = max(1, laneEnds.count)
+            for (entry, lane) in cluster { result[entry.id] = (lane, count) }
+            cluster = []
+            laneEnds = []
+        }
+        for entry in entries.sorted(by: { $0.start < $1.start }) {
+            if let latest = laneEnds.max(), entry.start >= latest { flush() }
+            if let free = laneEnds.firstIndex(where: { $0 <= entry.start }) {
+                laneEnds[free] = entry.end
+                cluster.append((entry, free))
+            } else {
+                laneEnds.append(entry.end)
+                cluster.append((entry, laneEnds.count - 1))
+            }
+        }
+        flush()
+        return result
+    }
+
+    private func y(of date: Date) -> CGFloat {
+        CGFloat(max(0, min(1440, date.timeIntervalSince(day) / 60))) / 60 * hourHeight
+    }
+
+    private func height(of entry: PlanEntry) -> CGFloat {
+        let end = calendar.date(byAdding: .day, value: 1, to: day) ?? day
+        return y(of: min(entry.end, end)) - y(of: max(entry.start, day))
+    }
+
+    private var scrollHour: Int {
+        if calendar.isDateInToday(day) { return max(0, calendar.component(.hour, from: .now) - 1) }
+        let first = dayEntries.first.map { calendar.component(.hour, from: max($0.start, day)) } ?? 9
+        return max(0, first - 1)
+    }
+
+    private func hourOnDay(_ hour: Int) -> Date {
+        calendar.date(bySettingHour: hour, minute: 0, second: 0, of: day) ?? day
+    }
+
+    private var monthLabel: String {
+        "\(calendar.component(.year, from: day))年\(calendar.component(.month, from: day))月"
+    }
+
+    private func weekdayLabel(_ date: Date) -> String {
+        ["日", "一", "二", "三", "四", "五", "六"][calendar.component(.weekday, from: date) - 1]
+    }
+
+    private func dayLabel(_ date: Date) -> String {
+        "\(calendar.component(.month, from: date))月\(calendar.component(.day, from: date))日 周\(weekdayLabel(date))"
+    }
+}

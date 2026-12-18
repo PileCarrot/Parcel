@@ -1,6 +1,6 @@
 # Parcel Mobile v0.1
 
-SwiftUI 原生 iPhone 工程，最低系统为 iOS 18.0。打开 `ParcelMobile.xcodeproj`，选择 ParcelMobile 方案和一台 iPhone 模拟器，点击运行。macOS 15.2 可使用 Xcode 16.3 和 iOS 18.4 模拟器。
+SwiftUI 原生 iPhone 工程，最低系统为 iOS 18.0。打开 `ParcelMobile.xcodeproj`，选择 ParcelMobile 方案和一台 iPhone 模拟器，点击运行。需要 Xcode 16.3 或更新版本（已在 Xcode 27.3、iOS 18.4 模拟器上编译通过）。
 
 ## 验证流程
 

@@ -6,11 +6,35 @@ struct SchedulePreview {
 }
 
 enum Scheduler {
-    // Port of Desktop's earliest-deadline-first policy with prerequisite urgency propagation.
+    static let horizonDays = 21
+
+    /// Tasks without a deadline are only planned this many days ahead.
+    static let openTaskDays = 7
+    /// No block is shorter than this, unless the task has less left.
+    static let minimumBlock = 15
+
+    // Earliest-deadline-first with prerequisite urgency propagation (ported from Desktop), plus v1 rules:
+    // - daily windows, clipped to the wind-down time
+    // - a daily focus budget: the smaller of the pomodoro cap and fillRatio of the day's free time,
+    //   minus focus already done or planned that day; today's cap shrinks after a late night
+    // - each day is filled in three passes: work due by the end of the day (in time order), then the
+    //   peak hours, then the rest of the day, so the budget goes to the peak first
+    // - in the peak, demanding tasks (high energy or output) go first; elsewhere light ones do. This only
+    //   reorders tasks of the same urgency tier (due within a week / any deadline / none)
+    // - chores (kind .chore) don't use the focus budget and get no estimate buffer
+    // - optional tasks only get what required ones leave over, but while one is waiting, required
+    //   work not due that day leaves one pomodoro of the day's budget for it
+    // - tasks without a deadline are planned only `openTaskDays` ahead, and while another category
+    //   of them is waiting, one category takes at most half of a day's budget, so work alternates
+    // - only required tasks with a deadline get a warning when they don't fit; the rest wait quietly
+    // - task lengths include the estimate buffer (ParcelData.plannedMinutes)
+    // - blocks are one pomodoro (settings.work); a chore is planned in one go
+    // - a subtask without a deadline works to its parent's
     static func generate(_ data: ParcelData, now: Date = .now, calendar: Calendar = .current) -> SchedulePreview {
+        let settings = data.settings
         var result = SchedulePreview(blocks: data.plan.filter { $0.start < now })
         let firstDay = calendar.startOfDay(for: now)
-        guard let horizon = calendar.date(byAdding: .day, value: 21, to: firstDay) else { return result }
+        guard let horizon = calendar.date(byAdding: .day, value: horizonDays, to: firstDay) else { return result }
         let fixed = data.events.filter { $0.end > now && $0.start < horizon }.sorted { $0.start < $1.start }
         for (index, event) in fixed.enumerated() {
             for other in fixed.dropFirst(index + 1).prefix(while: { $0.start < event.end }) {
@@ -21,7 +45,10 @@ enum Scheduler {
         let groupIDs = Set(data.tasks.compactMap(\.parentTaskID))
         let tasks = data.tasks.filter { !groupIDs.contains($0.id) && data.remaining($0) > 0 }
         var remaining = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, data.remaining($0)) })
-        var urgency = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, min($0.due ?? horizon, horizon)) })
+        // Real deadlines, even past the horizon, rank ahead of tasks without one.
+        // A subtask without its own deadline works to its parent's.
+        let due = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, data.due(of: $0)) })
+        var urgency = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, due[$0.id].flatMap { $0 } ?? .distantFuture) })
         for _ in tasks {
             var changed = false
             for task in tasks {
@@ -35,74 +62,207 @@ enum Scheduler {
             if !changed { break }
         }
         let ordered = tasks.sorted { a, b in
-            if urgency[a.id] != urgency[b.id] { return urgency[a.id, default: horizon] < urgency[b.id, default: horizon] }
+            if urgency[a.id] != urgency[b.id] { return urgency[a.id, default: .distantFuture] < urgency[b.id, default: .distantFuture] }
             if a.priority != b.priority { return a.priority > b.priority }
             if a.energy != b.energy {
-                if a.energy == data.settings.preferredEnergy { return true }
-                if b.energy == data.settings.preferredEnergy { return false }
+                if a.energy == settings.preferredEnergy { return true }
+                if b.energy == settings.preferredEnergy { return false }
             }
             return a.id.uuidString < b.id.uuidString
         }
+        let isOpen = { (task: WorkTask) in urgency[task.id, default: .distantFuture] == .distantFuture }
         var completion = Dictionary(uniqueKeysWithValues: data.tasks.filter { data.remaining($0) == 0 }.map { ($0.id, now) })
-        let occupied = fixed.map { DateInterval(start: $0.start, end: $0.end) } +
-            result.blocks.filter { $0.end > now }.map { DateInterval(start: $0.start, end: $0.end) }
+        var lastEnd: [UUID: Date] = [:]
+        let fixedIntervals = fixed.map { DateInterval(start: $0.start, end: $0.end) }
+        let occupied = fixedIntervals + result.blocks.filter { $0.end > now }.map { DateInterval(start: $0.start, end: $0.end) }
         for block in result.blocks where block.end > now {
             guard let minutes = remaining[block.taskID] else { continue }
             remaining[block.taskID] = max(0, minutes - Int(block.end.timeIntervalSince(now) / 60))
             if remaining[block.taskID] == 0 { completion[block.taskID] = block.end }
         }
-        var nextStart = now
-        for dayOffset in 0..<21 {
+        let breakTime = Double(settings.breakMinutes * 60)
+        var placed: [DateInterval] = []
+
+        for dayOffset in 0..<horizonDays {
             guard let day = calendar.date(byAdding: .day, value: dayOffset, to: firstDay),
-                  let dayStart = boundary(data.settings.availableFrom, on: day, calendar: calendar),
-                  let dayEnd = boundary(data.settings.availableUntil, on: day, calendar: calendar),
-                  dayStart < dayEnd else { continue }
-            let availability = occupied.reduce([DateInterval(start: dayStart, end: dayEnd)]) { slots, block in
-                slots.flatMap { subtract(block, from: $0) }
+                  let dayEnd = calendar.date(byAdding: .day, value: 1, to: day) else { continue }
+            let windows = settings.effectiveWindows.compactMap { window -> DateInterval? in
+                guard let start = boundary(window.start, on: day, calendar: calendar),
+                      let end = boundary(window.end, on: day, calendar: calendar), start < end else { return nil }
+                return DateInterval(start: start, end: end)
             }
-            for slot in availability {
-                var cursor = max(slot.start, nextStart)
-                while cursor < slot.end {
-                    let eligible = ordered.filter { task in
-                        remaining[task.id, default: 0] > 0 &&
-                        task.dependencies.allSatisfy { completion[$0].map { $0 <= cursor } ?? false } &&
-                        (task.due ?? horizon) > cursor
-                    }
-                    if let task = eligible.first(where: {
-                        ($0.earliest ?? now) <= cursor && min(slot.end, $0.due ?? horizon).timeIntervalSince(cursor) >= 60
-                    }) {
-                        let limit = min(slot.end, task.due ?? horizon)
-                        let minutes = min(task.segment, remaining[task.id, default: 0], Int(limit.timeIntervalSince(cursor) / 60))
-                        let end = cursor.addingTimeInterval(Double(minutes * 60))
-                        result.blocks.append(PlanBlock(taskID: task.id, start: cursor, end: end))
-                        remaining[task.id, default: 0] -= minutes
-                        if remaining[task.id] == 0 { completion[task.id] = end }
-                        nextStart = end.addingTimeInterval(Double(data.settings.breakMinutes * 60))
-                        cursor = nextStart
-                    } else if let next = eligible.compactMap(\.earliest).filter({ $0 > cursor && $0 < slot.end }).min() {
-                        cursor = next
-                    } else {
-                        break
+            var (fillLeft, capLeft) = dailyBudget(data, windows: windows, fixed: fixedIntervals, planned: result.blocks,
+                                                  day: day, dayEnd: dayEnd, now: now, calendar: calendar)
+            var budget: Int { min(fillLeft, capLeft) }
+            let categoryLimit = max(settings.work, budget / 2)
+            var categoryUsed: [String: Int] = [:]
+            let key = { (task: WorkTask) in task.category ?? task.id.uuidString }
+            let peakStart = boundary(settings.peakFrom, on: day, calendar: calendar) ?? day
+            let peakEnd = boundary(settings.peakUntil, on: day, calendar: calendar) ?? day
+            let passes: [(ranges: [DateInterval], dueToday: Bool)] = [
+                ([DateInterval(start: day, end: dayEnd)], true),
+                ([DateInterval(start: peakStart, end: max(peakStart, peakEnd))], false),
+                ([DateInterval(start: day, end: max(day, peakStart)), DateInterval(start: min(peakEnd, dayEnd), end: dayEnd)], false),
+            ]
+            for pass in passes {
+                let blocked = occupied + placed.map { DateInterval(start: $0.start - breakTime, end: $0.end + breakTime) }
+                let slots = windows.flatMap { window in pass.ranges.compactMap { intersect(window, $0) } }
+                    .flatMap { slot in blocked.reduce([slot]) { slots, block in slots.flatMap { subtract(block, from: $0) } } }
+                    .compactMap { slot in slot.end > now ? DateInterval(start: max(slot.start, now), end: slot.end) : nil }
+                    .sorted { $0.start < $1.start }
+                for slot in slots {
+                    var cursor = slot.start
+                    while cursor < slot.end {
+                        let eligible = ordered.filter { task in
+                            remaining[task.id, default: 0] > 0 &&
+                            task.dependencies.allSatisfy { completion[$0].map { $0 <= cursor } ?? false } &&
+                            (due[task.id].flatMap { $0 } ?? horizon) > cursor &&
+                            (!pass.dueToday || urgency[task.id, default: .distantFuture] <= dayEnd) &&
+                            (!isOpen(task) || dayOffset < openTaskDays)
+                        }
+                        let optionalWaiting = eligible.contains { $0.isOptional == true }
+                        let openKeys = Set(eligible.filter(isOpen).map(key))
+                        // The longest block each task may get here.
+                        // One pomodoro per block; a chore is done in one go.
+                        func segment(_ task: WorkTask) -> Int {
+                            task.kind == .chore ? remaining[task.id, default: 0] : settings.work
+                        }
+                        func allowance(_ task: WorkTask) -> Int {
+                            let left = remaining[task.id, default: 0]
+                            let limit = min(slot.end, due[task.id].flatMap { $0 } ?? horizon)
+                            // Room: everything but the segment length.
+                            var room = min(left, Int(limit.timeIntervalSince(cursor) / 60))
+                            if task.kind != .chore {
+                                room = min(room, budget)
+                                if isOpen(task), openKeys.count > 1 {
+                                    room = min(room, categoryLimit - categoryUsed[key(task), default: 0])
+                                }
+                                // The first pass never sees optional tasks, so work due today is never cut.
+                                if task.isOptional != true && optionalWaiting {
+                                    room = min(room, budget - settings.work)
+                                }
+                            }
+                            let minutes = min(segment(task), room)
+                            // Don't leave a tail shorter than a minimum block: take it now if it fits.
+                            if left - minutes > 0 && left - minutes < minimumBlock && room >= left { return left }
+                            return minutes
+                        }
+                        let candidates = eligible.filter { task in
+                            (task.earliest ?? now) <= cursor &&
+                            allowance(task) >= min(minimumBlock, segment(task), remaining[task.id, default: 0])
+                        }
+                        // Urgency tiers: due within a week, any deadline, none.
+                        let tier = { (task: WorkTask) -> Int in
+                            let due = urgency[task.id, default: .distantFuture]
+                            if due == .distantFuture { return 2 }
+                            return due <= dayEnd.addingTimeInterval(6 * 86400) ? 0 : 1
+                        }
+                        if let task = pick(candidates, due: { due[$0.id].flatMap { $0 } }, tier: tier, at: cursor, dayEnd: dayEnd,
+                                           settings: settings, calendar: calendar) {
+                            let minutes = allowance(task)
+                            let end = cursor.addingTimeInterval(Double(minutes * 60))
+                            result.blocks.append(PlanBlock(taskID: task.id, start: cursor, end: end))
+                            placed.append(DateInterval(start: cursor, end: end))
+                            remaining[task.id, default: 0] -= minutes
+                            if task.kind == .chore {
+                                // A chore takes free time, so it shrinks the fill-ratio share, not the cap.
+                                fillLeft -= Int(Double(minutes) * settings.fillRatio)
+                            } else {
+                                fillLeft -= minutes
+                                capLeft -= minutes
+                                if isOpen(task) { categoryUsed[key(task), default: 0] += minutes }
+                            }
+                            lastEnd[task.id] = max(lastEnd[task.id] ?? end, end)
+                            if remaining[task.id] == 0 { completion[task.id] = lastEnd[task.id] }
+                            cursor = end.addingTimeInterval(breakTime)
+                        } else if let next = eligible.compactMap(\.earliest).filter({ $0 > cursor && $0 < slot.end }).min() {
+                            cursor = next
+                        } else {
+                            break
+                        }
                     }
                 }
             }
         }
+
         for task in ordered where remaining[task.id, default: 0] > 0 {
-            let blocked = task.dependencies.contains { completion[$0] == nil }
+            guard let deadline = due[task.id].flatMap({ $0 }), task.isOptional != true else { continue }
             let reason: String
-            if blocked { reason = "前置任务未排完" }
-            else if let due = task.due, due <= now { reason = "已过截止日期" }
-            else if let due = task.due, due < horizon { reason = "截止前的可用时间不足" }
-            else { reason = "可用时间不足" }
+            if task.dependencies.contains(where: { completion[$0] == nil }) { reason = "前置任务未排完" }
+            else if deadline <= now { reason = "已过截止日期" }
+            else if deadline < horizon { reason = "截止前的可用时间不足" }
+            else { continue }
             result.warnings.append("\(task.title)：\(reason)，剩余 \(remaining[task.id, default: 0]) 分钟")
         }
         result.blocks.sort { $0.start < $1.start }
         return result
     }
 
+    /// Minutes of focus that may still be planned on `day`, as two limits: fillRatio of the free time
+    /// (today: only the time left after `now`) and the pomodoro cap (Int.max when off). Focus already
+    /// done or planned that day comes off both. Chores don't count as focus.
+    static func dailyBudget(_ data: ParcelData, windows: [DateInterval], fixed: [DateInterval], planned: [PlanBlock],
+                            day: Date, dayEnd: Date, now: Date, calendar: Calendar) -> (fill: Int, cap: Int) {
+        let settings = data.settings
+        let isToday = now >= day && now < dayEnd
+        let chores = Set(data.tasks.filter { $0.kind == .chore }.map(\.id))
+        let ahead = windows.compactMap { $0.end > now ? DateInterval(start: max($0.start, now), end: $0.end) : nil }
+        let free = ahead.flatMap { window in
+            fixed.reduce([window]) { slots, block in slots.flatMap { subtract(block, from: $0) } }
+        }
+        let fill = Int(free.reduce(0) { $0 + $1.duration } / 60 * settings.fillRatio)
+        var cap = Int.max
+        if settings.dailyPomodoroCap > 0 {
+            var minutes = Double(settings.dailyPomodoroCap * settings.work)
+            if isToday && hadLateNight(data.records, day: day) { minutes *= settings.lateNightFactor }
+            cap = Int(minutes)
+        }
+        let recorded = data.records.filter { $0.date >= day && $0.date < dayEnd && !chores.contains($0.taskID ?? UUID()) }
+            .reduce(0) { $0 + $1.seconds } / 60
+        let alreadyPlanned = planned.filter { $0.start >= day && $0.start < dayEnd && !chores.contains($0.taskID) }
+            .reduce(0) { $0 + Int($1.end.timeIntervalSince($1.start) / 60) }
+        let used = max(recorded, alreadyPlanned)
+        // Today's fill share already counts only the time ahead, so only planned blocks still ahead come off it.
+        let plannedAhead = planned.filter { $0.end > now && $0.start >= day && $0.start < dayEnd && !chores.contains($0.taskID) }
+            .reduce(0) { $0 + Int($1.end.timeIntervalSince(max($1.start, now)) / 60) }
+        return (isToday ? fill - plannedAhead : fill - used, cap == .max ? .max : cap - used)
+    }
+
+    /// Any focus overlapping 01:00–05:00 of `day` counts as a late night.
+    static func hadLateNight(_ records: [FocusRecord], day: Date) -> Bool {
+        let from = day.addingTimeInterval(3600), until = day.addingTimeInterval(5 * 3600)
+        return records.contains { record in
+            let end = record.endedAt ?? record.date.addingTimeInterval(Double(record.seconds))
+            return record.date < until && end > from
+        }
+    }
+
+    private static func pick(_ all: [WorkTask], due: (WorkTask) -> Date?, tier: (WorkTask) -> Int, at cursor: Date, dayEnd: Date,
+                             settings: Settings, calendar: Calendar) -> WorkTask? {
+        // Optional tasks only get what required ones leave over.
+        let required = all.filter { $0.isOptional != true }
+        var candidates = required.isEmpty ? all : required
+        // Whatever is due by the end of the day goes first, in deadline order.
+        if let urgent = candidates.first(where: { due($0).map { $0 <= dayEnd } ?? false }) { return urgent }
+        // Peak preferences only reorder tasks of the most urgent tier: a demanding task without a
+        // deadline never takes the peak from one with a deadline.
+        if let top = candidates.map(tier).min() { candidates = candidates.filter { tier($0) == top } }
+        let parts = calendar.dateComponents([.hour, .minute], from: cursor)
+        let demanding = { (task: WorkTask) in task.energy == .high || task.kind == .output }
+        if settings.isPeak(minute: (parts.hour ?? 0) * 60 + (parts.minute ?? 0)) {
+            return candidates.first(where: demanding) ?? candidates.first
+        }
+        return candidates.first { !demanding($0) } ?? candidates.first
+    }
+
     private static func boundary(_ minutes: Int, on day: Date, calendar: Calendar) -> Date? {
         if minutes == 1440 { return calendar.date(byAdding: .day, value: 1, to: day) }
         return calendar.date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: day)
+    }
+
+    private static func intersect(_ a: DateInterval, _ b: DateInterval) -> DateInterval? {
+        let start = max(a.start, b.start), end = min(a.end, b.end)
+        return start < end ? DateInterval(start: start, end: end) : nil
     }
 
     private static func subtract(_ block: DateInterval, from slot: DateInterval) -> [DateInterval] {
@@ -111,5 +271,75 @@ enum Scheduler {
         if slot.start < block.start { result.append(DateInterval(start: slot.start, end: block.start)) }
         if block.end < slot.end { result.append(DateInterval(start: block.end, end: slot.end)) }
         return result
+    }
+
+    /// How tight the coming weeks are, for coloring the Today card.
+    enum Pressure: Equatable { case calm, tight, critical }
+
+    /// Deadline work needed over the time available before each deadline, at most.
+    static let tightLoad = 0.7
+    static let criticalLoad = 0.9
+    /// Titles that mark an exam or similar high-stakes deadline.
+    static let examWords = ["考试", "期末", "期中", "测验", "答辩", "exam", "quiz", "midterm", "final"]
+
+    /// - critical: some deadline work (not a chore) doesn't fit (a scheduler warning), the work due by some deadline
+    ///   needs at least `criticalLoad` of the focus budget left before it, or an exam is today or tomorrow
+    /// - tight: that share is at least `tightLoad`
+    /// - calm: otherwise
+    /// Only required, non-chore tasks with a deadline (their own or their parent's) in the horizon count.
+    static func pressure(_ data: ParcelData, now: Date = .now, calendar: Calendar = .current) -> Pressure {
+        let today = calendar.startOfDay(for: now)
+        guard let dayAfterTomorrow = calendar.date(byAdding: .day, value: 2, to: today),
+              let horizon = calendar.date(byAdding: .day, value: horizonDays, to: today) else { return .calm }
+        let isExam = { (title: String) in examWords.contains { title.localizedCaseInsensitiveContains($0) } }
+        let examSoon = data.events.contains { $0.end > now && $0.start < dayAfterTomorrow && isExam($0.title) } ||
+            data.tasks.contains { task in
+                !data.isDone(task) && isExam(task.title) &&
+                    data.due(of: task).map { $0 > now && $0 < dayAfterTomorrow } == true
+            }
+        if examSoon { return .critical }
+        // Deadline work that doesn't fit. A late chore isn't a reason to worry about the day.
+        let chores = data.tasks.filter { $0.kind == .chore }.map { $0.title + "：" }
+        if generate(data, now: now, calendar: calendar).warnings.contains(where: { warning in
+            !warning.hasPrefix("固定事件重叠") && !chores.contains { warning.hasPrefix($0) }
+        }) {
+            return .critical
+        }
+
+        let groupIDs = Set(data.tasks.compactMap(\.parentTaskID))
+        let work = data.tasks.compactMap { task -> (due: Date, minutes: Int)? in
+            guard !groupIDs.contains(task.id), task.isOptional != true, task.kind != .chore,
+                  let due = data.due(of: task), due > now, due < horizon else { return nil }
+            let minutes = data.remaining(task)
+            return minutes > 0 ? (due, minutes) : nil
+        }.sorted { $0.due < $1.due }
+        guard !work.isEmpty else { return .calm }
+
+        // Focus budget of each day up to the horizon, with nothing planned yet.
+        let fixed = data.events.map { DateInterval(start: $0.start, end: $0.end) }
+        var budgets: [(start: Date, minutes: Int)] = []
+        for offset in 0..<horizonDays {
+            guard let day = calendar.date(byAdding: .day, value: offset, to: today),
+                  let dayEnd = calendar.date(byAdding: .day, value: 1, to: day) else { continue }
+            let windows = data.settings.effectiveWindows.compactMap { window -> DateInterval? in
+                guard let start = boundary(window.start, on: day, calendar: calendar),
+                      let end = boundary(window.end, on: day, calendar: calendar), start < end else { return nil }
+                return DateInterval(start: start, end: end)
+            }
+            let (fill, cap) = dailyBudget(data, windows: windows, fixed: fixed, planned: [], day: day, dayEnd: dayEnd,
+                                          now: now, calendar: calendar)
+            budgets.append((day, max(0, min(fill, cap))))
+        }
+        var load = 0.0
+        var needed = 0
+        for item in work {
+            needed += item.minutes
+            // Days that start before the deadline; the deadline's own day counts in full.
+            let available = budgets.filter { $0.start < item.due }.reduce(0) { $0 + $1.minutes }
+            load = max(load, available == 0 ? .infinity : Double(needed) / Double(available))
+        }
+        if load >= criticalLoad { return .critical }
+        if load >= tightLoad { return .tight }
+        return .calm
     }
 }

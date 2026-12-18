@@ -4,7 +4,11 @@ struct TasksView: View {
     @EnvironmentObject private var store: ParcelStore
     @State private var draft: WorkTask?
     @State private var expanded: Set<UUID> = []
+    @State private var mode = Mode.list
+    @State private var showingDone = false
     let start: (WorkTask) -> Void
+
+    private enum Mode: String, CaseIterable { case list = "列表", branch = "Branch" }
 
     private var sortedTasks: [WorkTask] {
         let calendar = Calendar.current
@@ -17,45 +21,110 @@ struct TasksView: View {
     }
 
     var body: some View {
-        List {
-            NavigationLink("Branch", destination: BranchView())
-                .listRowBackground(Orbital.mint)
-            ForEach(sortedTasks.filter { $0.parentTaskID == nil }) { task in
-                let children = sortedTasks.filter { $0.parentTaskID == task.id }
+        Group {
+            if mode == .branch { BranchView() } else { list }
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if mode == .list {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("已完成", systemImage: "clock.arrow.circlepath") { showingDone = true }
+                }
+            }
+            ToolbarItem(placement: .principal) {
+                Picker("视图", selection: $mode) {
+                    ForEach(Mode.allCases, id: \.self) { Text($0.rawValue) }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 200)
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("新建任务", systemImage: "plus") { draft = WorkTask() }
+            }
+        }
+        .sheet(item: $draft) { TaskEditor(task: $0) }
+        .sheet(isPresented: $showingDone) { DoneTasksView() }
+    }
+
+    private var list: some View {
+        // Finished tasks sink to the bottom in gray and leave the list a day later (see 已完成).
+        let now = Date()
+        let roots = sortedTasks.filter { $0.parentTaskID == nil }
+        let open = roots.filter { !store.data.isDone($0) }
+        let finished = roots.compactMap { task in store.data.doneAt(task).map { (task, $0) } }
+            .filter { now.timeIntervalSince($0.1) < 86400 }
+            .sorted { $0.1 > $1.1 }.map(\.0)
+        return List {
+            ForEach(open + finished) { task in
+                let steps = store.data.steps(of: task)
+                let isOpen = expanded.contains(task.id)
+                let done = store.data.isDone(task)
                 VStack(alignment: .leading, spacing: 12) {
-                    taskRow(task, isGroup: !children.isEmpty)
-                    if !children.isEmpty {
-                        DisclosureGroup(
-                            "二级任务 · \(children.count)",
-                            isExpanded: Binding(get: { expanded.contains(task.id) }, set: {
-                                if $0 { expanded.insert(task.id) } else { expanded.remove(task.id) }
-                            })
-                        ) {
-                            ForEach(children) { child in
-                                Divider().padding(.vertical, 5)
-                                taskRow(child, isGroup: false)
+                    taskRow(task, done: done)
+                    if !steps.isEmpty {
+                        Button {
+                            // Toggle without animation: rows appear and disappear in place.
+                            var transaction = Transaction()
+                            transaction.disablesAnimations = true
+                            withTransaction(transaction) {
+                                if isOpen { expanded.remove(task.id) } else { expanded.insert(task.id) }
                             }
-                        }.font(.subheadline)
+                        } label: {
+                            HStack {
+                                Text("二级任务 · \(steps.filter { $0.status == .done }.count)/\(steps.count)")
+                                Spacer()
+                                Image(systemName: isOpen ? "chevron.down" : "chevron.right")
+                                    .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                            }
+                            .font(.subheadline)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityValue(isOpen ? "已展开" : "已收起")
                     }
-                }.padding(.vertical, 4)
+                }
+                .padding(.vertical, 4)
+                .modifier(Finished(done: done))
+                .swipeActions(edge: .leading) { doneButton(task, done: done) }
+                // Subtasks are list rows of their own, so the parent row never changes height.
+                if isOpen {
+                    ForEach(steps) { step in
+                        stepRow(step, done: step.status == .done)
+                            .padding(.leading, 16)
+                            .overlay(alignment: .leading) {
+                                Rectangle().fill(Orbital.mint).frame(width: 3).padding(.vertical, 2)
+                            }
+                            .modifier(Finished(done: step.status == .done))
+                            .swipeActions(edge: .leading) { doneButton(step, done: step.status == .done) }
+                    }
+                }
             }
             if store.data.tasks.isEmpty {
                 ContentUnavailableView("暂无任务", systemImage: "checklist")
             }
         }
-        .navigationTitle("任务")
-        .toolbar { Button("新建任务", systemImage: "plus") { draft = WorkTask() } }
-        .sheet(item: $draft) { TaskEditor(task: $0) }
     }
 
-    private func taskRow(_ task: WorkTask, isGroup: Bool) -> some View {
-        HStack {
+    private func doneButton(_ task: WorkTask, done: Bool) -> some View {
+        Button(done ? "未完成" : "完成", systemImage: done ? "arrow.uturn.backward" : "checkmark") {
+            store.change { $0.setDone(task.id, !done) }
+        }
+        .tint(done ? .gray : Orbital.mint)
+    }
+
+    /// A first-level task: progress bar over all its steps, and the one start button.
+    private func taskRow(_ task: WorkTask, done: Bool) -> some View {
+        let planned = store.data.plannedPomodoros(for: task)
+        let hasSteps = !store.data.subtasks(of: task).isEmpty
+        let canStart = hasSteps ? store.data.currentStep(of: task) != nil
+            : store.data.remaining(task) > 0 && !store.isBlocked(task)
+        return HStack {
             VStack(alignment: .leading, spacing: 6) {
-                let progress = min(1, Double(store.data.workedSeconds(for: task)) / Double(task.estimate * 60))
+                let progress = store.data.progress(of: task)
                 Text(task.displayTitle).font(.headline)
                 if let due = task.due {
                     Text("截止 \(due.formatted(.dateTime.year().month().day().locale(Locale(identifier: "zh_CN"))))")
-                        .font(.caption).foregroundStyle(due < .now ? Color(red: 0.67, green: 0.27, blue: 0.12) : Color(white: 0.55))
+                        .font(.caption).foregroundStyle(due < .now && !done ? Color(red: 0.67, green: 0.27, blue: 0.12) : Color(white: 0.55))
                 }
                 GeometryReader { geometry in
                     Capsule().fill(Orbital.ink.opacity(0.13))
@@ -67,18 +136,101 @@ struct TasksView: View {
                     .accessibilityElement()
                     .accessibilityValue(progress.formatted(.percent.precision(.fractionLength(0))))
                     .accessibilityLabel("番茄进度")
-                Text("\(store.data.pomodoroCount(for: task)) / \(task.plannedPomodoros) 个番茄")
+                Text("\(store.data.pomodoroCount(for: task)) / \(planned) 个番茄")
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
-            .onLongPressGesture { draft = task }
+            .onTapGesture { draft = task }
             .accessibilityAction(named: Text("编辑任务")) { draft = task }
-            if !isGroup {
+            if done {
+                Image(systemName: "checkmark.circle.fill").font(.title2).foregroundStyle(.secondary)
+                    .accessibilityLabel("已完成")
+            } else {
                 Button("开始") { start(task) }
                     .buttonStyle(.borderedProminent).tint(Orbital.orange).foregroundStyle(.white)
-                    .disabled(store.data.remaining(task) == 0 || store.isBlocked(task))
+                    .disabled(!canStart)
             }
+        }
+    }
+
+    /// A step: just its title and a progress ring; it is started from its parent.
+    private func stepRow(_ step: WorkTask, done: Bool) -> some View {
+        let planned = step.plannedPomodoros
+        let progress = store.data.progress(of: step)
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(step.title).font(.body)
+                if !done && store.isBlocked(step) {
+                    Text("等前置步骤").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(spacing: 3) {
+                ZStack {
+                    Circle().stroke(Orbital.ink.opacity(0.12), lineWidth: 4)
+                    Circle().trim(from: 0, to: progress)
+                        .stroke(Orbital.mint, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    if done { Image(systemName: "checkmark").font(.caption2.weight(.bold)) }
+                }
+                .frame(width: 26, height: 26)
+                Text("\(store.data.pomodoroCount(for: step))/\(planned)")
+                    .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("番茄进度")
+            .accessibilityValue("\(store.data.pomodoroCount(for: step)) / \(planned)")
+        }
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+        .onTapGesture { draft = step }
+        .accessibilityAction(named: Text("编辑任务")) { draft = step }
+    }
+}
+
+/// Finished rows are grayed out.
+private struct Finished: ViewModifier {
+    let done: Bool
+    func body(content: Content) -> some View {
+        content.grayscale(done ? 1 : 0).opacity(done ? 0.5 : 1)
+    }
+}
+
+/// Every finished first-level task, newest first, including those gone from the list.
+struct DoneTasksView: View {
+    @EnvironmentObject private var store: ParcelStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let finished = store.data.tasks.filter { $0.parentTaskID == nil }
+            .compactMap { task in store.data.doneAt(task).map { (task, $0) } }
+            .sorted { $0.1 > $1.1 }
+        NavigationStack {
+            List {
+                ForEach(finished, id: \.0.id) { task, date in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(task.displayTitle).font(.headline)
+                        Text("完成于 \(date.formatted(.dateTime.month().day().hour().minute().locale(Locale(identifier: "zh_CN"))))")
+                            .font(.caption).foregroundStyle(.secondary)
+                        let steps = store.data.subtasks(of: task)
+                        if !steps.isEmpty {
+                            Text(steps.map(\.title).joined(separator: " · "))
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                    }
+                    .swipeActions {
+                        Button("恢复", systemImage: "arrow.uturn.backward") {
+                            store.change { $0.setDone(task.id, false) }
+                        }
+                    }
+                }
+                if finished.isEmpty {
+                    ContentUnavailableView("还没有完成的任务", systemImage: "checkmark.circle")
+                }
+            }
+            .navigationTitle("已完成").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
         }
     }
 }
@@ -90,6 +242,7 @@ struct TaskEditor: View {
     @State private var delete = false
     @State private var addingCategory = false
     @State private var newCategory = ""
+    @State private var more = false
 
     private var categories: [String] {
         let custom = Set(store.data.tasks.compactMap(\.category) + [task.category].compactMap { $0 })
@@ -100,48 +253,83 @@ struct TaskEditor: View {
     var body: some View {
         NavigationStack {
             Form {
-                TextField("标题", text: $task.title)
-                Picker("大类（必选）", selection: $task.category) {
-                    Text("请选择").tag(String?.none)
-                    ForEach(categories, id: \.self) { Text($0).tag(Optional($0)) }
-                }
-                Button("新增大类", systemImage: "plus") {
-                    newCategory = ""
-                    addingCategory = true
-                }
-                if store.data.subtasks(of: task).isEmpty {
-                    Picker("所属一级任务", selection: $task.parentTaskID) {
-                        Text("无（一级任务）").tag(UUID?.none)
-                        ForEach(store.data.tasks.filter { $0.id != task.id && $0.parentTaskID == nil }) {
-                            Text($0.displayTitle).tag(Optional($0.id))
-                        }
+                Section {
+                    TextField("标题", text: $task.title)
+                    Picker("大类", selection: $task.category) {
+                        Text("请选择").tag(String?.none)
+                        ForEach(categories, id: \.self) { Text($0).tag(Optional($0)) }
+                    }
+                    Button("新增大类", systemImage: "plus") {
+                        newCategory = ""
+                        addingCategory = true
+                    }
+                    if store.data.subtasks(of: task).isEmpty {
+                        Stepper("预计 \(task.plannedPomodoros) 个番茄", value: Binding(
+                            get: { task.plannedPomodoros },
+                            set: { task.estimate = $0 * 25 }
+                        ), in: 1...404)
+                    } else {
+                        LabeledContent("预计番茄", value: "\(store.data.plannedPomodoros(for: task)) 个（二级任务合计）")
+                    }
+                    // Subtasks work to their parent's deadline unless given one under 更多设置.
+                    if task.parentTaskID == nil {
+                        OptionalDateField(title: "截止日期", date: $task.due)
                     }
                 }
-                Picker("项目", selection: $task.projectID) {
-                    Text("无").tag(UUID?.none)
-                    ForEach(store.data.nodes.filter { $0.taskID == nil }) { Text($0.title).tag(Optional($0.id)) }
+                Section {
+                    Button {
+                        var transaction = Transaction()
+                        transaction.disablesAnimations = true
+                        withTransaction(transaction) { more.toggle() }
+                    } label: {
+                        HStack {
+                            Text("更多设置").foregroundStyle(Orbital.ink)
+                            Spacer()
+                            Image(systemName: more ? "chevron.down" : "chevron.right")
+                                .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    if more {
+                        if store.data.subtasks(of: task).isEmpty {
+                            Picker("所属一级任务", selection: $task.parentTaskID) {
+                                Text("无（一级任务）").tag(UUID?.none)
+                                ForEach(store.data.tasks.filter { $0.id != task.id && $0.parentTaskID == nil }) {
+                                    Text($0.displayTitle).tag(Optional($0.id))
+                                }
+                            }
+                        }
+                        if task.parentTaskID != nil {
+                            OptionalDateField(title: "单独的截止日期", date: $task.due)
+                        }
+                        Toggle("第一次做这类事", isOn: Binding(get: { task.unfamiliar ?? false }, set: { task.unfamiliar = $0 ? true : nil }))
+                        Toggle("有空再做", isOn: Binding(get: { task.isOptional ?? false }, set: { task.isOptional = $0 ? true : nil }))
+                        Picker("精力需求", selection: $task.energy) { ForEach(Energy.allCases, id: \.self) { Text($0.rawValue) } }
+                        Picker("类型", selection: $task.kind) { ForEach(TaskKind.allCases, id: \.self) { Text($0.rawValue) } }
+                        Stepper("优先级 \(task.priority)", value: $task.priority, in: 1...3)
+                        OptionalDateField(title: "最早开始", date: $task.earliest)
+                        Picker("状态", selection: $task.status) {
+                            ForEach(TaskStatus.allCases, id: \.self) { Text($0.rawValue) }
+                        }
+                        Picker("项目", selection: $task.projectID) {
+                            Text("无").tag(UUID?.none)
+                            ForEach(store.data.nodes.filter { $0.taskID == nil }) { Text($0.title).tag(Optional($0.id)) }
+                        }
+                        TextField("备注", text: $task.notes, axis: .vertical)
+                    }
+                } footer: {
+                    if more {
+                        Text("第一次做这类事：按预估的 \(store.data.settings.unfamiliarFactor.formatted()) 倍留时间。有空再做：只用必做的事剩下的时间，排不下也不提醒。生活类（买菜、做饭）不算专注时间，一次排完。")
+                    }
                 }
-                Picker("状态", selection: $task.status) {
-                    ForEach(TaskStatus.allCases, id: \.self) { Text($0.rawValue) }
-                }
-                Toggle("可选任务", isOn: Binding(get: { task.isOptional ?? false }, set: { task.isOptional = $0 }))
-                Stepper("优先级 \(task.priority)", value: $task.priority, in: 1...3)
-                Stepper("预计 \(task.plannedPomodoros) 个番茄", value: Binding(
-                    get: { task.plannedPomodoros },
-                    set: { task.estimate = $0 * 25 }
-                ), in: 1...404)
-                Stepper("每段 \(task.segment) 分钟", value: $task.segment, in: 1...180)
-                Picker("精力需求", selection: $task.energy) { ForEach(Energy.allCases, id: \.self) { Text($0.rawValue) } }
-                Picker("类型", selection: $task.kind) { ForEach(TaskKind.allCases, id: \.self) { Text($0.rawValue) } }
-                OptionalDateField(title: "最早开始", date: $task.earliest)
-                OptionalDateField(title: "截止日期", date: $task.due)
-                TextField("备注", text: $task.notes, axis: .vertical)
-                Section("前置依赖") {
-                    ForEach(store.data.tasks.filter { $0.id != task.id && $0.id != task.parentTaskID && store.data.subtasks(of: $0).isEmpty }) { candidate in
-                        Toggle(candidate.displayTitle, isOn: Binding(get: { task.dependencies.contains(candidate.id) }, set: {
-                            if $0 { task.dependencies.insert(candidate.id) }
-                            else { task.dependencies.remove(candidate.id) }
-                        }))
+                if more {
+                    Section("前置依赖") {
+                        ForEach(store.data.tasks.filter { $0.id != task.id && $0.id != task.parentTaskID && store.data.subtasks(of: $0).isEmpty }) { candidate in
+                            Toggle(candidate.displayTitle, isOn: Binding(get: { task.dependencies.contains(candidate.id) }, set: {
+                                if $0 { task.dependencies.insert(candidate.id) }
+                                else { task.dependencies.remove(candidate.id) }
+                            }))
+                        }
                     }
                 }
                 if store.data.tasks.contains(where: { $0.id == task.id }) {
