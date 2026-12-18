@@ -306,7 +306,7 @@ struct HistoryView: View {
 
     private func projectTitle(_ id: UUID?) -> String {
         guard let id else { return "未归类" }
-        return store.data.nodes.first { $0.id == id }?.title ?? "已删除项目"
+        return store.data.tasks.first { $0.id == id }?.title ?? "已删除项目"
     }
 
     private func seconds(_ records: [FocusRecord]) -> Int {
@@ -357,7 +357,7 @@ struct RecordEditor: View {
                     }
                 }.onChange(of: record.taskID) { _, id in
                     let task = store.data.tasks.first { $0.id == id }
-                    record.projectID = task?.projectID
+                    record.projectID = store.data.projectID(of: task?.id)
                     if let task { record.title = task.displayTitle }
                 }
                 DurationFields(seconds: $record.seconds)

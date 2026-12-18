@@ -107,7 +107,7 @@ struct TasksView: View {
                             }
                         } label: {
                             HStack {
-                                Text("二级任务 · \(steps.filter { $0.status == .done }.count)/\(steps.count)")
+                                Text("步骤 · \(steps.filter { $0.status == .done }.count)/\(steps.count)")
                                 Spacer()
                                 Image(systemName: isOpen ? "chevron.down" : "chevron.right")
                                     .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
@@ -326,6 +326,12 @@ struct TaskEditor: View {
     @State private var newCategory = ""
     @State private var more = false
 
+    private var bufferText: String {
+        if task.kind == .chore { return "按预估" }
+        let factor = store.data.estimateFactor(for: task).formatted(.number.precision(.fractionLength(0...1)))
+        return store.data.isUnfamiliar(task) ? "第一次做 · 预估 × \(factor)" : "预估 × \(factor)"
+    }
+
     private var categories: [String] {
         let custom = Set(store.data.tasks.compactMap(\.category) + [task.category].compactMap { $0 })
             .subtracting(TaskCategory.defaults)
@@ -351,11 +357,21 @@ struct TaskEditor: View {
                             set: { task.estimate = $0 * store.data.settings.work }
                         ), in: 1...404)
                     } else {
-                        LabeledContent("预计番茄", value: "\(store.data.plannedPomodoros(for: task)) 个（二级任务合计）")
+                        LabeledContent("预计番茄", value: "\(store.data.plannedPomodoros(for: task)) 个（各步骤合计）")
                     }
-                    // Subtasks work to their parent's deadline unless given one under 更多设置.
-                    if task.parentTaskID == nil {
-                        OptionalDateField(title: "截止日期", date: $task.due)
+                    // Steps work to their project's deadline unless given one of their own.
+                    OptionalDateField(title: task.parentTaskID == nil ? "截止日期" : "单独的截止日期", date: $task.due)
+                    if store.data.subtasks(of: task).isEmpty {
+                        Picker("项目", selection: $task.parentTaskID) {
+                            Text("无").tag(UUID?.none)
+                            ForEach(store.data.tasks.filter { $0.id != task.id && $0.parentTaskID == nil }) {
+                                Text($0.displayTitle).tag(Optional($0.id))
+                            }
+                        }
+                    }
+                } footer: {
+                    if store.data.subtasks(of: task).isEmpty {
+                        Text("选了项目，这件事就是那个项目里的一步，会出现在分支图上。")
                     }
                 }
                 Section {
@@ -373,35 +389,18 @@ struct TaskEditor: View {
                         .contentShape(Rectangle())
                     }
                     if more {
-                        if store.data.subtasks(of: task).isEmpty {
-                            Picker("所属一级任务", selection: $task.parentTaskID) {
-                                Text("无（一级任务）").tag(UUID?.none)
-                                ForEach(store.data.tasks.filter { $0.id != task.id && $0.parentTaskID == nil }) {
-                                    Text($0.displayTitle).tag(Optional($0.id))
-                                }
-                            }
-                        }
-                        if task.parentTaskID != nil {
-                            OptionalDateField(title: "单独的截止日期", date: $task.due)
-                        }
-                        Toggle("第一次做这类事", isOn: Binding(get: { task.unfamiliar ?? false }, set: { task.unfamiliar = $0 ? true : nil }))
-                        Toggle("想做（可做可不做）", isOn: Binding(get: { task.isOptional ?? false }, set: { task.isOptional = $0 ? true : nil }))
-                        Picker("精力需求", selection: $task.energy) { ForEach(Energy.allCases, id: \.self) { Text($0.rawValue) } }
                         Picker("类型", selection: $task.kind) { ForEach(TaskKind.allCases, id: \.self) { Text($0.rawValue) } }
+                        Picker("精力需求", selection: $task.energy) { ForEach(Energy.allCases, id: \.self) { Text($0.rawValue) } }
                         Stepper("优先级 \(task.priority)", value: $task.priority, in: 1...3)
                         OptionalDateField(title: "最早开始", date: $task.earliest)
-                        Picker("状态", selection: $task.status) {
-                            ForEach(TaskStatus.allCases, id: \.self) { Text($0.rawValue) }
+                        LabeledContent("留时间", value: bufferText)
+                        if task.unfamiliar == true {
+                            Button("不是第一次做") { task.unfamiliar = nil }
                         }
-                        Picker("项目", selection: $task.projectID) {
-                            Text("无").tag(UUID?.none)
-                            ForEach(store.data.nodes.filter { $0.taskID == nil }) { Text($0.title).tag(Optional($0.id)) }
-                        }
-                        TextField("备注", text: $task.notes, axis: .vertical)
                     }
                 } footer: {
                     if more {
-                        Text("第一次做这类事：按预估的 \(store.data.settings.unfamiliarFactor.formatted()) 倍留时间。想做：只排在每天的想做时段，必须做的截止时间紧张时先让出来，排不下也不提醒。生活类（买菜、做饭）不算专注时间，一次排完。")
+                        Text("留时间：同一大类里有相近的已完成任务时按经验算，没有就按第一次做多留一些。生活类（买菜、做饭）不算专注时间，一次排完。")
                     }
                 }
                 if more {
@@ -423,17 +422,34 @@ struct TaskEditor: View {
                     } footer: {
                         Text("标签只用来在任务页筛选，比如通勤路上只看「通勤可做」，不会改变排程。")
                     }
-                    Section("前置依赖") {
+                    Section {
                         ForEach(store.data.tasks.filter { $0.id != task.id && $0.id != task.parentTaskID && store.data.subtasks(of: $0).isEmpty }) { candidate in
                             Toggle(candidate.displayTitle, isOn: Binding(get: { task.dependencies.contains(candidate.id) }, set: {
                                 if $0 { task.dependencies.insert(candidate.id) }
                                 else { task.dependencies.remove(candidate.id) }
                             }))
                         }
+                    } header: {
+                        Text("前置依赖")
+                    } footer: {
+                        Text("这些做完之后才能开始这件事。")
+                    }
+                    Section("备注") {
+                        TextField("备注", text: $task.notes, axis: .vertical)
                     }
                 }
                 if store.data.tasks.contains(where: { $0.id == task.id }) {
-                    Button("删除任务", role: .destructive) { delete = true }.disabled(store.data.active?.taskID == task.id)
+                    Section {
+                        if task.parentTaskID == nil {
+                            Button(task.isOptional == true ? "移到必须做" : "移到想做",
+                                   systemImage: task.isOptional == true ? "checklist" : "sparkles") {
+                                task.isOptional = task.isOptional == true ? nil : true
+                                save()
+                            }
+                            .disabled(task.category == nil || task.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                        Button("删除任务", role: .destructive) { delete = true }.disabled(store.data.active?.taskID == task.id)
+                    }
                 }
             }
             .navigationTitle("任务详情").navigationBarTitleDisplayMode(.inline)
@@ -463,7 +479,7 @@ struct TaskEditor: View {
         task.estimate = task.plannedPomodoros(work: store.data.settings.work) * store.data.settings.work
         task.completedAt = task.status == .done ? task.completedAt ?? .now : nil
         if let parentID = task.parentTaskID, store.data.active?.taskID == parentID {
-            store.error = "请先结束一级任务的计时"
+            store.error = "请先结束这个项目的计时"
             return
         }
         if store.change({ data in
@@ -474,12 +490,17 @@ struct TaskEditor: View {
             let old = data.tasks.first(where: { $0.id == task.id })
             if let index = data.tasks.firstIndex(where: { $0.id == task.id }) { data.tasks[index] = task }
             else { data.tasks.append(task) }
+            // Steps follow their project between 必须做 and 想做.
+            for index in data.tasks.indices where data.tasks[index].parentTaskID == task.id {
+                data.tasks[index].isOptional = task.isOptional
+            }
+            let parentNode = task.parentTaskID.flatMap { id in data.nodes.first { $0.taskID == id }?.id }
             if let index = data.nodes.firstIndex(where: { $0.taskID == task.id }) {
                 data.nodes[index].title = task.title
-                if old?.projectID != task.projectID { data.nodes[index].parentID = task.projectID }
+                if old?.parentTaskID != task.parentTaskID { data.nodes[index].parentID = parentNode }
             } else {
                 let index = data.nodes.count
-                data.nodes.append(BranchNode(title: task.title, parentID: task.projectID, taskID: task.id,
+                data.nodes.append(BranchNode(title: task.title, parentID: parentNode, taskID: task.id,
                                              x: 100 + Double(index % 3) * 170, y: 60 + Double(index / 3) * 100))
             }
         }) { dismiss() }

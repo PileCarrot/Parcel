@@ -73,7 +73,7 @@ final class ParcelStore: ObservableObject {
         let now = Date()
         let minutes = task.map { min(data.segment(for: $0), data.remaining($0)) } ?? data.settings.minutes(for: mode)
         change {
-            $0.active = FocusSession(taskID: task?.id, projectID: task?.projectID,
+            $0.active = FocusSession(taskID: task?.id, projectID: data.projectID(of: task?.id),
                                      title: task?.displayTitle ?? mode.rawValue, mode: mode,
                                      created: now, total: minutes * 60, runningSince: now)
             if let task, let index = $0.tasks.firstIndex(where: { $0.id == task.id }) {

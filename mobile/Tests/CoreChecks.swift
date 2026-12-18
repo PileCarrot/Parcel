@@ -46,12 +46,12 @@ struct CoreChecks {
         var data = ParcelData()
         let first = WorkTask(title:"完善 App 界面",category:"开发",estimate:120,notes:"保留备注")
         data.addTask(first)
-        let project = BranchNode(title:"移动端")
-        data.nodes.append(project)
+        let project = WorkTask(title:"移动端",category:"开发")
+        data.addTask(project)
         let test = #"{"title":"任务测试","estimateMinutes":60,"energy":"medium","kind":"output","optional":false,"dependencies":["完善app"],"priority":3}"#
         let batch = try parse(test,data)
         precondition(batch[0].dependencies == [first.id] && batch[0].estimate == 60 && batch[0].priority == 3)
-        precondition(data.tasks.count == 1)
+        precondition(data.tasks.count == 2)
         data.confirmDrafts(tasks:batch,meals:[],at:now)
         precondition(data.isBlocked(batch[0]))
         let blocks = Scheduler.generate(data,now:now).blocks
@@ -66,10 +66,12 @@ struct CoreChecks {
         reject(#"{"edit":"任务测试","title":"任务测试","earliest":"2027-01-16T09:00:00Z","due":"2027-01-15T09:00:00Z"}"#,data)
         let edits = try parse(#"{"edit":"完善app","title":"设计界面","category":"设计","project":"移动端","earliest":"2027-01-15T11:00:00Z","due":"2027-01-16T12:00:00Z","unfamiliar":true,"optional":true,"status":"active"}"#,data)
         data.confirmDrafts(tasks:edits,meals:[],at:now)
-        precondition(data.tasks.count == 2 && edits[0].id == first.id && edits[0].notes == first.notes)
+        precondition(data.tasks.count == 3 && edits[0].id == first.id && edits[0].notes == first.notes)
         precondition(edits[0].status == .active && edits[0].isOptional == true && edits[0].unfamiliar == true)
         precondition(edits[0].category == "设计" && edits[0].earliest != nil && edits[0].due != nil)
-        precondition(data.nodes[0].title == "设计界面" && data.nodes[0].parentID == project.id)
+        // 「project」 from older prompts means the task's project, which is a first-level task.
+        precondition(edits[0].parentTaskID == project.id)
+        precondition(data.nodes[0].title == "设计界面" && data.nodes[0].parentID == data.nodes[1].id && data.nodes[1].taskID == project.id)
         let cleared = try parse(#"{"edit":"任务测试","title":"任务测试","removeDependencies":["设计界面"],"notes":"新备注","status":"done"}"#,data)
         precondition(cleared[0].dependencies.isEmpty && cleared[0].notes == "新备注" && cleared[0].completedAt == now)
         let more = try parse("""
@@ -83,7 +85,7 @@ struct CoreChecks {
         data.addTask(WorkTask(title:"设计界面",category:"课程"))
         reject(#"{"edit":"设计界面","title":"设计界面","priority":1}"#,data)
         let precise = try parse(#"{"edit":"[设计]设计界面","title":"[设计]设计界面","priority":1,"clear":["due","project"]}"#,data)
-        precondition(precise[0].id == first.id && precise[0].due == nil && precise[0].projectID == nil)
+        precondition(precise[0].id == first.id && precise[0].due == nil && precise[0].parentTaskID == nil)
         try data.validate()
     }
 
@@ -131,8 +133,53 @@ struct CoreChecks {
         }
     }
 
+    static func checkProjectMerge() throws {
+        // An old backup: project node 「作品集」 with two plain tasks, one task that has steps, and a record.
+        var data = ParcelData()
+        let projectNode = BranchNode(title: "作品集", x: 10, y: 20)
+        data.nodes.append(projectNode)
+        var a = WorkTask(title: "moodboard", category: "设计", estimate: 50); a.projectID = projectNode.id
+        var b = WorkTask(title: "排版", category: "设计", estimate: 75, isOptional: true); b.projectID = projectNode.id
+        var big = WorkTask(title: "大报告", category: "课程"); big.projectID = projectNode.id
+        let step = WorkTask(title: "查资料", category: "课程", parentTaskID: big.id)
+        for task in [a, b, big, step] { data.addTask(task) }
+        for index in data.nodes.indices where data.nodes[index].taskID != nil { data.nodes[index].parentID = projectNode.id }
+        data.records = [FocusRecord(taskID: a.id, projectID: projectNode.id)]
+        var json = try JSONSerialization.jsonObject(with: data.encoded()) as! [String: Any]
+        json["version"] = 1
+        let migrated = try ParcelData.decode(JSONSerialization.data(withJSONObject: json))
+        let project = migrated.tasks.first { $0.title == "作品集" }!
+        precondition(project.parentTaskID == nil && project.category == "设计" && project.estimate == 125 && project.isOptional == nil)
+        precondition(migrated.tasks.filter { $0.parentTaskID == project.id }.map(\.title).sorted() == ["moodboard", "排版"])
+        precondition(migrated.tasks.first { $0.id == big.id }!.parentTaskID == nil)
+        precondition(migrated.tasks.first { $0.id == step.id }!.parentTaskID == big.id)
+        precondition(migrated.tasks.allSatisfy { $0.projectID == nil })
+        // The project node is kept, now as the project's own node; nothing points to a removed node.
+        let node = migrated.nodes.first { $0.id == projectNode.id }!
+        precondition(node.taskID == project.id && node.x == 10 && migrated.nodes.allSatisfy { $0.taskID != nil })
+        precondition(migrated.records[0].projectID == project.id)
+        // Decoding again changes nothing.
+        let again = try ParcelData.decode(migrated.encoded())
+        precondition(again == migrated)
+        // A project node with nothing movable just goes away, and its children move up.
+        var empty = ParcelData()
+        let lone = BranchNode(title: "空项目")
+        empty.nodes.append(lone)
+        var only = WorkTask(title: "有步骤的", category: "课程"); only.projectID = lone.id
+        empty.addTask(only)
+        empty.addTask(WorkTask(title: "步骤", category: "课程", parentTaskID: only.id))
+        empty.nodes[0].parentID = nil
+        for index in empty.nodes.indices where empty.nodes[index].taskID == only.id { empty.nodes[index].parentID = lone.id }
+        empty.mergeProjects()
+        precondition(empty.tasks.count == 2 && empty.nodes.allSatisfy { $0.taskID != nil && $0.parentID != lone.id })
+        try empty.validate()
+        // New records count toward the first-level task.
+        precondition(migrated.projectID(of: a.id) == project.id && migrated.projectID(of: big.id) == big.id)
+    }
+
     static func main() throws {
         try checkAssistantFields()
+        try checkProjectMerge()
         try checkTags()
         let sampleLink = ParcelAuth.base + "/auth/v1/verify?token=test&type=magiclink&redirect_to=com.pilecarrot.parcel.mobile%3A%2F%2Fauth%2Fcallback"
         precondition(ParcelAuth.mailURL(sampleLink) != nil)
@@ -425,6 +472,13 @@ struct CoreChecks {
         precondition(abs(buffered.learnedFactor(category: "设计")! - 1.3) < 1e-9)
         precondition(buffered.remaining(buffered.tasks[0]) == 130)
         precondition(buffered.learnedFactor(category: "金融") == nil)
+        // Familiarity is judged from titles once a category has two finished tasks.
+        let fresh = WorkTask(title: "写课程周报", category: "设计", estimate: 100)
+        precondition(buffered.isUnfamiliar(fresh) && buffered.remaining(fresh) == 250)
+        precondition(!buffered.isUnfamiliar(WorkTask(title: "写课程周报", category: "金融", estimate: 100)))
+        precondition(!buffered.isUnfamiliar(WorkTask(title: "买菜", category: "设计", estimate: 30, kind: .chore)))
+        precondition(ParcelData.similar("项目一 Moodboard", "项目二 moodboard"))
+        precondition(!ParcelData.similar("项目一报告", "项目二海报"))
         // Work beyond the estimate stays startable while it is inside the buffer.
         buffered.records.append(FocusRecord(taskID: buffered.tasks[0].id, seconds: 100 * 60))
         precondition(buffered.remaining(buffered.tasks[0]) == 30)

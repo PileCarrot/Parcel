@@ -188,7 +188,6 @@ struct AssistantView: View {
             guard let id else { return "无" }
             return (pending + store.data.tasks).first { $0.id == id }?.displayTitle ?? "未找到"
         }
-        func project(_ id: UUID?) -> String { store.data.nodes.first { $0.id == id }?.title ?? "无" }
         func time(_ day: Date?) -> String { day?.formatted(date: .abbreviated, time: .shortened) ?? "无" }
         func prerequisites(_ task: WorkTask) -> String {
             task.dependencies.isEmpty ? "无" : task.dependencies.map { name($0) }.sorted().joined(separator: "、")
@@ -201,8 +200,7 @@ struct AssistantView: View {
         }
         if old != nil { line("标题", { $0.title }) }
         line("前置任务", prerequisites, show: !task.dependencies.isEmpty)
-        line("所属一级任务", { name($0.parentTaskID) }, show: task.parentTaskID != nil)
-        line("项目", { project($0.projectID) }, show: task.projectID != nil)
+        line("项目", { name($0.parentTaskID) }, show: task.parentTaskID != nil)
         line("大类", { $0.category ?? TaskCategory.unsorted })
         line("预计", { "\($0.estimate) 分钟" })
         line("最早开始", { time($0.earliest) }, show: task.earliest != nil)
