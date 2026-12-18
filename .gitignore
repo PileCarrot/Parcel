@@ -9,3 +9,7 @@ __pycache__/
 xcuserdata/
 *.xcuserstate
 project.xcworkspace/
+
+/supabase/.temp/
+/supabase/.branches/
+/cloud/node_modules/

@@ -10,6 +10,7 @@ enum Orbital {
 @main
 struct ParcelApp: App {
     @UIApplicationDelegateAdaptor(ParcelNotifications.self) private var notifications
+    @StateObject private var login = CloudLogin()
     @StateObject private var store = ParcelStore()
     @Environment(\.scenePhase) private var scenePhase
     @State private var showingFocus = false
@@ -59,7 +60,12 @@ struct ParcelApp: App {
             .overlay {
                 if asksWake { WakeView().transition(.opacity) }
             }
-            .sheet(isPresented: $showingAssistant) { AssistantView() }
+            .sheet(isPresented: $showingAssistant) { AssistantView().environmentObject(login) }
+            .onOpenURL { url in
+                guard url.absoluteString.hasPrefix(ParcelAuth.callback) else { return }
+                showingAssistant = true
+                Task { await login.receive(url) }
+            }
             .fullScreenCover(isPresented: $showingFocus) {
                 NavigationStack { FocusView() }
             }
@@ -105,5 +111,73 @@ struct OptionalDateField: View {
         if date != nil {
             DatePicker(title, selection: Binding(get: { date ?? .now }, set: { date = $0 }))
         }
+    }
+}
+
+import CryptoKit
+@MainActor
+final class CloudLogin: ObservableObject {
+    @Published var signedIn = ParcelAuth.stored("refresh") != nil
+    @Published var notice = ""
+    @Published var busy = false
+    private var current: ParcelAuth.Session?
+    private var expires = Date.distantPast
+
+    func sendLink(_ email: String) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let verifier = UUID().uuidString + UUID().uuidString
+            let hash = Data(SHA256.hash(data:Data(verifier.utf8))).base64EncodedString()
+                .replacingOccurrences(of:"+",with:"-").replacingOccurrences(of:"/",with:"_")
+                .replacingOccurrences(of:"=",with:"")
+            let body: [String:Any] = ["email":email.trimmingCharacters(in:.whitespacesAndNewlines),
+                "create_user":false,"code_challenge":hash,"code_challenge_method":"s256"]
+            _ = try await ParcelAuth.request("otp?redirect_to=" + ParcelAuth.callback, body:body)
+            try ParcelAuth.save("verifier",verifier)
+            notice = "请在这台 iPhone 上打开最新登录邮件，10 分钟内点按 Sign in。"
+        } catch { notice = error.localizedDescription }
+    }
+
+    func receive(_ url: URL) async {
+        guard !busy, !signedIn, url.absoluteString.hasPrefix(ParcelAuth.callback + "?"),
+              let verifier = ParcelAuth.stored("verifier") else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            guard let code = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?
+                .first(where:{$0.name == "code"})?.value else { throw AIError.link }
+            _ = try await exchange("pkce", ["auth_code":code,"code_verifier":verifier])
+            ParcelAuth.clear("verifier")
+            notice = ""
+        } catch { notice = error.localizedDescription }
+    }
+
+    private func exchange(_ grant:String, _ body:[String:String]) async throws -> String {
+        let data = try await ParcelAuth.request("token?grant_type=" + grant,body:body)
+        let session = try JSONDecoder().decode(ParcelAuth.Session.self,from:data)
+        try ParcelAuth.save("refresh",session.refresh_token)
+        expires = Date().addingTimeInterval(Double(session.expires_in)-60)
+        current = session
+        signedIn = true
+        return session.access_token
+    }
+
+    func access() async throws -> String {
+        if let current, expires > Date() { return current.access_token }
+        guard !busy, let token = ParcelAuth.stored("refresh") else { throw AIError.login }
+        busy = true
+        defer { busy = false }
+        do { return try await exchange("refresh_token",["refresh_token":token]) }
+        catch AIError.login { signOut(); throw AIError.login }
+    }
+
+    func signOut() {
+        ParcelAuth.clear("refresh")
+        ParcelAuth.clear("verifier")
+        current = nil
+        notice = ""
+        signedIn = false
     }
 }

@@ -2,7 +2,38 @@ import Foundation
 
 @main
 struct CoreChecks {
+    static func checkTimeline() throws {
+        var cal = Calendar(identifier:.gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT:0)!
+        let midnight = ISO8601DateFormatter().date(from:"2026-01-02T00:00:00Z")!
+        let day = Meals.day(of:midnight,calendar:cal)
+        let wake = midnight.addingTimeInterval(7 * 3600)
+        var data = ParcelData()
+        data.sayGoodnight(at:midnight.addingTimeInterval(-3600),calendar:cal)
+        let night = data.timeline(from:day,to:midnight,calendar:cal)
+        precondition(night.count == 1 && night.first?.end == nil)
+        data.recordWake(wake,day:Meals.day(of:wake,calendar:cal))
+        let meal = MealLog(slotID:UUID(),day:day,status:.eaten,at:wake)
+        data.mealLogs = [meal, MealLog(slotID:UUID(),day:day,status:.skipped,at:wake)]
+        data.records = [FocusRecord(date:wake)]
+        data.tasks = [WorkTask(status:.done,completedAt:wake),WorkTask()]
+        let events = try LifeSummary.decodePage(Data("""
+        [{"id":"\(meal.id)","category":"meal","occurred_at":"2026-01-02T07:00:00+00:00","ended_at":null},
+         {"id":"\(UUID())","category":"water","occurred_at":"2026-01-02T07:01:00.123456Z"}]
+        """.utf8))
+        let before = data
+        let rows = data.timeline(from:midnight,to:wake.addingTimeInterval(3600),life:events,calendar:cal)
+        precondition(rows.count == 6 && Set(rows.map(\.id)).count == 6)
+        precondition(rows.first?.kind == .life("water") && rows.last?.kind == .life("sleep"))
+        precondition(rows.last?.end == wake && rows.filter { $0.kind == .life("meal") }.count == 1)
+        precondition(rows == data.timeline(from:midnight,to:wake.addingTimeInterval(3600),life:events.reversed(),calendar:cal))
+        precondition(data.timeline(from:midnight,to:wake,calendar:cal).count == 1)
+        precondition(data.timeline(from:wake,to:wake.addingTimeInterval(1),calendar:cal).count == 4)
+        precondition(data == before)
+    }
+
     static func main() throws {
+        try checkTimeline()
         let history = (0..<20).map { ConversationTurn(role: .user, text: "turn \($0)") }
         precondition(ConversationTurn.recent(history).count == 12)
         precondition(ConversationTurn.recent(history).first?.text == "turn 8")
