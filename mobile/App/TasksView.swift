@@ -422,18 +422,6 @@ struct TaskEditor: View {
                     } footer: {
                         Text("标签只用来在任务页筛选，比如通勤路上只看「通勤可做」，不会改变排程。")
                     }
-                    Section {
-                        ForEach(store.data.tasks.filter { $0.id != task.id && $0.id != task.parentTaskID && store.data.subtasks(of: $0).isEmpty }) { candidate in
-                            Toggle(candidate.displayTitle, isOn: Binding(get: { task.dependencies.contains(candidate.id) }, set: {
-                                if $0 { task.dependencies.insert(candidate.id) }
-                                else { task.dependencies.remove(candidate.id) }
-                            }))
-                        }
-                    } header: {
-                        Text("前置依赖")
-                    } footer: {
-                        Text("这些做完之后才能开始这件事。")
-                    }
                     Section("备注") {
                         TextField("备注", text: $task.notes, axis: .vertical)
                     }
