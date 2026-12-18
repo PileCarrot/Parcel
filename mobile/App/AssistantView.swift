@@ -209,6 +209,7 @@ struct AssistantView: View {
         line("截止", { time($0.due) }, show: task.due != nil)
         line("优先级", { "\($0.priority) · \($0.status.rawValue)" })
         line("类型", { "\($0.kind.rawValue) · 精力\($0.energy.rawValue) · \($0.isOptional == true ? "想做" : "必须做")" + ($0.unfamiliar == true ? " · 第一次做" : "") })
+        line("标签", { $0.sortedTags.isEmpty ? "无" : $0.sortedTags.map(\.label).joined(separator: "、") }, show: task.tags != nil)
         line("备注", { $0.notes.isEmpty ? "无" : $0.notes }, show: !task.notes.isEmpty)
         if let old, old.dependencies == task.dependencies, !task.dependencies.isEmpty {
             rows.append("前置任务  " + prerequisites(task))

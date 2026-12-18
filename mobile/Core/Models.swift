@@ -5,6 +5,25 @@ enum Energy: String, Codable, CaseIterable { case low = "低", medium = "中", h
 /// `chore`: errands and housework. Planned at face value and not counted as focus.
 enum TaskKind: String, Codable, CaseIterable { case input = "输入", output = "输出", other = "其他", chore = "生活" }
 
+/// Optional labels for when a task can be picked up. They filter the task list; the scheduler ignores them.
+/// A task can have several, but only one place (`home` or `school`).
+enum TaskTag: String, Codable, CaseIterable {
+    case vibeCoding, commute, tokenHeavy, home, school
+
+    var label: String {
+        switch self {
+        case .vibeCoding: "Vibe coding 时可做"
+        case .commute: "通勤可做"
+        case .tokenHeavy: "Token 消耗大"
+        case .home: "在家做"
+        case .school: "在学校做"
+        }
+    }
+    var isPlace: Bool { self == .home || self == .school }
+    static let special: [TaskTag] = [.vibeCoding, .commute, .tokenHeavy]
+    static let places: [TaskTag] = [.home, .school]
+}
+
 enum TaskCategory {
     static let coursework = "课内作业和复习"
     static let software = "软件和基础知识学习"
@@ -41,6 +60,25 @@ struct WorkTask: Codable, Identifiable, Equatable {
     var dependencies: Set<UUID> = []
     var projectID: UUID?
     var notes = ""
+    /// Missing from older backups; nil when there are none.
+    var tags: Set<TaskTag>?
+
+    func has(_ tag: TaskTag) -> Bool { tags?.contains(tag) ?? false }
+
+    /// Adds or removes a tag. A place replaces the other place.
+    mutating func setTag(_ tag: TaskTag, _ on: Bool) {
+        var set = tags ?? []
+        if on {
+            if tag.isPlace { set.subtract(TaskTag.places) }
+            set.insert(tag)
+        } else {
+            set.remove(tag)
+        }
+        tags = set.isEmpty ? nil : set
+    }
+
+    /// Tags in display order.
+    var sortedTags: [TaskTag] { TaskTag.allCases.filter(has) }
 }
 
 struct BranchNode: Codable, Identifiable, Equatable {
@@ -254,6 +292,11 @@ struct ParcelData: Codable, Equatable {
 
     func subtasks(of task: WorkTask) -> [WorkTask] {
         tasks.filter { $0.parentTaskID == task.id }
+    }
+
+    /// For the task list's tag filter: the task itself or one of its subtasks has the tag.
+    func matches(_ task: WorkTask, tag: TaskTag) -> Bool {
+        task.has(tag) || subtasks(of: task).contains { $0.has(tag) }
     }
 
     /// A subtask without its own deadline works to its parent's.

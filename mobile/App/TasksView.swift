@@ -8,6 +8,8 @@ struct TasksView: View {
     /// 必须做 can also be seen as a branch map; 想做 is only a list.
     @State private var showingBranch = false
     @State private var showingDone = false
+    /// Show only tasks with this tag, e.g. 通勤可做 on the way to school.
+    @State private var filter: TaskTag?
     let start: (WorkTask) -> Void
 
     /// 必须做 and 想做 (optional tasks) are two lists of the same cards.
@@ -34,6 +36,16 @@ struct TasksView: View {
             if !branch {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("已完成", systemImage: "clock.arrow.circlepath") { showingDone = true }
+                }
+                ToolbarItem(placement: .topBarLeading) {
+                    Menu {
+                        Picker("按标签筛选", selection: $filter) {
+                            Text("全部任务").tag(TaskTag?.none)
+                            ForEach(TaskTag.allCases, id: \.self) { Text($0.label).tag(Optional($0)) }
+                        }
+                    } label: {
+                        Label("按标签筛选", systemImage: filter == nil ? "tag" : "tag.fill")
+                    }
                 }
             }
             ToolbarItem(placement: .principal) {
@@ -62,12 +74,23 @@ struct TasksView: View {
     private func list(wishes: Bool) -> some View {
         // Finished tasks sink to the bottom in gray and leave the list a day later (see 已完成).
         let now = Date()
-        let roots = sortedTasks.filter { $0.parentTaskID == nil && ($0.isOptional == true) == wishes }
+        let roots = sortedTasks.filter { task in
+            task.parentTaskID == nil && (task.isOptional == true) == wishes
+                && filter.map { store.data.matches(task, tag: $0) } ?? true
+        }
         let open = roots.filter { !store.data.isDone($0) }
         let finished = roots.compactMap { task in store.data.doneAt(task).map { (task, $0) } }
             .filter { now.timeIntervalSince($0.1) < 86400 }
             .sorted { $0.1 > $1.1 }.map(\.0)
         return List {
+            if let filter {
+                HStack {
+                    Label("只看「\(filter.label)」", systemImage: "tag.fill").font(.subheadline)
+                    Spacer()
+                    Button("看全部") { self.filter = nil }.font(.subheadline)
+                }
+                .listRowBackground(Color.clear)
+            }
             ForEach(open + finished) { task in
                 let steps = store.data.steps(of: task)
                 let isOpen = expanded.contains(task.id)
@@ -113,7 +136,10 @@ struct TasksView: View {
                 }
             }
             if open.isEmpty && finished.isEmpty {
-                if wishes {
+                if let filter {
+                    ContentUnavailableView("没有「\(filter.label)」的任务", systemImage: "tag",
+                                           description: Text("在任务详情的「更多设置」里可以加标签。"))
+                } else if wishes {
                     ContentUnavailableView("还没有想做的事", systemImage: "sparkles",
                                            description: Text("想看的电影、想画的画、想去的地方，都可以放这里。每天 \(Self.clock(store.data.settings.wishFrom))–\(Self.clock(store.data.settings.wishUntil)) 排进日程。"))
                 } else {
@@ -156,6 +182,7 @@ struct TasksView: View {
             VStack(alignment: .leading, spacing: 6) {
                 let progress = store.data.progress(of: task)
                 Text(task.displayTitle).font(.headline)
+                TagChips(tags: task.sortedTags)
                 if let due = task.due {
                     Text("截止 \(due.formatted(.dateTime.year().month().day().locale(Locale(identifier: "zh_CN"))))")
                         .font(.caption).foregroundStyle(due < .now && !done ? Color(red: 0.67, green: 0.27, blue: 0.12) : Color(white: 0.55))
@@ -195,6 +222,7 @@ struct TasksView: View {
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(step.title).font(.body)
+                TagChips(tags: step.sortedTags)
                 if !done && store.isBlocked(step) {
                     Text("等前置步骤").font(.caption).foregroundStyle(.secondary)
                 }
@@ -220,6 +248,26 @@ struct TasksView: View {
         .contentShape(Rectangle())
         .onTapGesture { draft = step }
         .accessibilityAction(named: Text("编辑任务")) { draft = step }
+    }
+}
+
+/// A task's tags as small capsules; nothing when it has none.
+private struct TagChips: View {
+    let tags: [TaskTag]
+    var body: some View {
+        if !tags.isEmpty {
+            HStack(spacing: 6) {
+                ForEach(tags, id: \.self) { tag in
+                    Text(tag.label)
+                        .font(.caption2)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(Orbital.mint.opacity(0.18), in: Capsule())
+                        .foregroundStyle(Orbital.ink)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("标签：" + tags.map(\.label).joined(separator: "、"))
+        }
     }
 }
 
@@ -357,6 +405,24 @@ struct TaskEditor: View {
                     }
                 }
                 if more {
+                    Section {
+                        ForEach(TaskTag.special, id: \.self) { tag in
+                            Toggle(tag.label, isOn: Binding(get: { task.has(tag) }, set: { task.setTag(tag, $0) }))
+                        }
+                        Picker("地点", selection: Binding(
+                            get: { TaskTag.places.first(where: task.has) },
+                            set: { place in
+                                for other in TaskTag.places { task.setTag(other, false) }
+                                if let place { task.setTag(place, true) }
+                            })) {
+                            Text("不限").tag(TaskTag?.none)
+                            ForEach(TaskTag.places, id: \.self) { Text($0.label).tag(Optional($0)) }
+                        }
+                    } header: {
+                        Text("标签（可选）")
+                    } footer: {
+                        Text("标签只用来在任务页筛选，比如通勤路上只看「通勤可做」，不会改变排程。")
+                    }
                     Section("前置依赖") {
                         ForEach(store.data.tasks.filter { $0.id != task.id && $0.id != task.parentTaskID && store.data.subtasks(of: $0).isEmpty }) { candidate in
                             Toggle(candidate.displayTitle, isOn: Binding(get: { task.dependencies.contains(candidate.id) }, set: {
