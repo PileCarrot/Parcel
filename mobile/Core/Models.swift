@@ -236,6 +236,8 @@ struct ParcelData: Codable, Equatable {
     var settings = Settings()
     /// Meals marked eaten or skipped. Nil in backups made before meals existed.
     var mealLogs: [MealLog]?
+    /// What to eat at a meal, one per meal and day. Kept apart from `mealLogs`: skipping keeps the plan.
+    var mealPlans: [MealPlan]?
     /// 晚安 taps, one per day (see `Meals.day(of:calendar:)`).
     var nights: [NightLog]?
     /// Wake-up times, one per day.
@@ -416,6 +418,18 @@ struct ParcelData: Codable, Equatable {
         mealLogs = logs
     }
 
+    /// Plans what to eat at a meal; an empty dish removes the plan.
+    mutating func setMealPlan(_ slotID: UUID, day: Date, dish: String, note: String? = nil, at now: Date = .now) {
+        var plans = mealPlans ?? []
+        plans.removeAll { ($0.slotID == slotID && $0.day == day) || now.timeIntervalSince($0.day) > 60 * 86400 }
+        let dish = dish.trimmingCharacters(in: .whitespacesAndNewlines)
+        let note = note?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !dish.isEmpty {
+            plans.append(MealPlan(slotID: slotID, day: day, dish: dish, note: note?.isEmpty == false ? note : nil))
+        }
+        mealPlans = plans
+    }
+
     /// Adds a line to 我的说明书. False when it would go over the limit.
     mutating func appendToManual(_ text: String) -> Bool {
         let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -496,6 +510,10 @@ struct ParcelData: Codable, Equatable {
         guard Set(logs.map(\.id)).count == logs.count,
               Set(logs.map { "\($0.slotID)|\($0.day.timeIntervalSince1970)" }).count == logs.count
         else { throw DataError.invalid("饭点记录重复") }
+        let plans = mealPlans ?? []
+        guard Set(plans.map { "\($0.slotID)|\($0.day.timeIntervalSince1970)" }).count == plans.count,
+              plans.allSatisfy({ (1...MealPlan.dishLimit).contains($0.dish.count) && ($0.note?.count ?? 0) <= MealPlan.noteLimit })
+        else { throw DataError.invalid("饮食计划重复或太长") }
         let nightDays = (nights ?? []).map(\.day), wakeDays = (wakes ?? []).map(\.day)
         guard Set(nightDays).count == nightDays.count, Set(wakeDays).count == wakeDays.count else {
             throw DataError.invalid("睡眠记录重复")
@@ -557,6 +575,17 @@ struct MealSlot: Codable, Identifiable, Equatable {
 
 enum MealStatus: String, Codable { case eaten = "吃完了", skipped = "跳过" }
 
+/// 吃什么: a dish planned for a meal, with an optional short reason (「海鲜今天要吃掉」).
+struct MealPlan: Codable, Identifiable, Equatable {
+    static let dishLimit = 60
+    static let noteLimit = 100
+    var id = UUID()
+    var slotID: UUID
+    var day: Date
+    var dish: String
+    var note: String?
+}
+
 struct MealLog: Codable, Identifiable, Equatable {
     var id = UUID()
     var slotID: UUID
@@ -583,6 +612,7 @@ enum Meals {
         /// Its own time.
         var scheduled: Date
         var status: MealStatus?
+        var plan: MealPlan?
         var id: String { "\(slot.id)|\(day.timeIntervalSince1970)" }
 
         /// Waiting past its own time.
@@ -607,8 +637,9 @@ enum Meals {
             let length = Double(slot.minutes * 60)
             var start = scheduled
             if status == nil && now > scheduled && now < scheduled.addingTimeInterval(Double(grace * 60)) { start = now }
+            let plan = data.mealPlans?.first { $0.slotID == slot.id && $0.day == day }
             return Item(slot: slot, day: day, start: start, end: start.addingTimeInterval(length),
-                        scheduled: scheduled, status: status)
+                        scheduled: scheduled, status: status, plan: plan)
         }.sorted { $0.scheduled < $1.scheduled }
     }
 

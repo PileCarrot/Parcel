@@ -43,7 +43,17 @@ struct TaskParseResponse: Codable {
                             energy: energy, kind: kind, due: deadline)
         }
     }
+    /// 吃什么 for a meal: `date` is the local day (days change at 04:00), `meal` a meal name, a nil dish clears it.
+    struct MealDraft: Codable, Equatable {
+        let date: String
+        let meal: String
+        let dish: String?
+        let note: String?
+    }
+
     let tasks: [Draft]
+    /// Missing from gateways that predate meal plans.
+    var meals: [MealDraft]? = nil
     let reply: String
     var needsClarification: Bool? = nil
     var contextVersion: Int? = nil
@@ -52,6 +62,68 @@ struct TaskParseResponse: Codable {
         guard tasks.count <= 8, reply.count <= 2000 else { throw AIError.invalidDraft }
         return try tasks.map { try $0.makeTask() }
     }
+
+    func validatedMeals(_ settings: Settings, calendar: Calendar = .current) throws -> [MealChange] {
+        let drafts = meals ?? []
+        guard drafts.count <= 8 else { throw AIError.invalidDraft }
+        return try drafts.map { try MealChange($0, settings: settings, calendar: calendar) }
+    }
+}
+
+/// A meal plan the assistant proposes, resolved against the user's meals. Nothing is saved until confirmed.
+struct MealChange: Equatable, Identifiable {
+    let slot: MealSlot
+    let day: Date
+    /// Nil: take the plan away.
+    let dish: String?
+    let note: String?
+    var id: String { "\(slot.id)|\(day.timeIntervalSince1970)" }
+
+    init(slot: MealSlot, day: Date, dish: String?, note: String?) {
+        self.slot = slot
+        self.day = day
+        self.dish = dish
+        self.note = note
+    }
+
+    init(_ draft: TaskParseResponse.MealDraft, settings: Settings, calendar: Calendar) throws {
+        let parts = draft.date.split(separator: "-").compactMap { Int($0) }
+        let dish = draft.dish?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let note = draft.note?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard parts.count == 3,
+              let day = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])),
+              let slot = settings.meals.first(where: { $0.name == draft.meal.trimmingCharacters(in: .whitespaces) }),
+              (dish ?? "x").count <= MealPlan.dishLimit, (note ?? "").count <= MealPlan.noteLimit
+        else { throw AIError.invalidDraft }
+        self.init(slot: slot, day: day, dish: dish?.isEmpty == true ? nil : dish, note: note?.isEmpty == true ? nil : note)
+    }
+
+    /// What the gateway gets back as a pending draft.
+    func draft(calendar: Calendar) -> TaskParseResponse.MealDraft {
+        TaskParseResponse.MealDraft(date: Self.dateString(day, calendar: calendar), meal: slot.name, dish: dish, note: note)
+    }
+
+    static func dateString(_ day: Date, calendar: Calendar) -> String {
+        let c = calendar.dateComponents([.year, .month, .day], from: day)
+        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
+
+    /// Meal names and the plans from today on, so 「明天中午不吃海鲜了」 can find its meal.
+    static func context(_ data: ParcelData, now: Date, calendar: Calendar) -> MealContext {
+        let today = Meals.day(of: now, calendar: calendar)
+        let plans = (data.mealPlans ?? []).filter { $0.day >= today }.sorted { $0.day < $1.day }.prefix(21)
+            .compactMap { plan -> TaskParseResponse.MealDraft? in
+                guard let slot = data.settings.meals.first(where: { $0.id == plan.slotID }) else { return nil }
+                return TaskParseResponse.MealDraft(date: dateString(plan.day, calendar: calendar), meal: slot.name,
+                                                   dish: plan.dish, note: plan.note)
+            }
+        return MealContext(slots: data.settings.meals.map(\.name), plans: Array(plans))
+    }
+}
+
+struct MealContext: Codable, Equatable {
+    let slots: [String]
+    let plans: [TaskParseResponse.MealDraft]
 }
 
 enum AIError: LocalizedError {
@@ -73,7 +145,8 @@ enum AIError: LocalizedError {
 }
 
 protocol AIService {
-    func parse(_ text: String, focusMinutes: Int, now: Date, history: [ConversationTurn], pending: [TaskParseResponse.Draft]) async throws -> TaskParseResponse
+    func parse(_ text: String, focusMinutes: Int, now: Date, history: [ConversationTurn], pending: [TaskParseResponse.Draft],
+               meals: MealContext?, pendingMeals: [TaskParseResponse.MealDraft]) async throws -> TaskParseResponse
 }
 
 struct GatewayAIService: AIService {
@@ -83,9 +156,12 @@ struct GatewayAIService: AIService {
         let now: String
         let recentConversation: [ConversationTurn]
         let pendingTasks: [TaskParseResponse.Draft]
+        let mealContext: MealContext?
+        let pendingMeals: [TaskParseResponse.MealDraft]
     }
     var accessToken: String? = nil
-    func parse(_ text: String, focusMinutes: Int, now: Date = .now, history: [ConversationTurn], pending: [TaskParseResponse.Draft]) async throws -> TaskParseResponse {
+    func parse(_ text: String, focusMinutes: Int, now: Date = .now, history: [ConversationTurn], pending: [TaskParseResponse.Draft],
+               meals: MealContext? = nil, pendingMeals: [TaskParseResponse.MealDraft] = []) async throws -> TaskParseResponse {
         guard text.unicodeScalars.count <= 2000 else { throw AIError.tooLong }
         let format = ISO8601DateFormatter()
         format.timeZone = .current
@@ -104,7 +180,7 @@ struct GatewayAIService: AIService {
         request.httpMethod = "POST"
         request.timeoutInterval = 55
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(Request(text: text, focusMinutes: focusMinutes, now: format.string(from: now), recentConversation: ConversationTurn.recent(history), pendingTasks: pending))
+        request.httpBody = try JSONEncoder().encode(Request(text: text, focusMinutes: focusMinutes, now: format.string(from: now), recentConversation: ConversationTurn.recent(history), pendingTasks: pending, mealContext: meals, pendingMeals: pendingMeals))
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw AIError.unavailable }
         if http.statusCode == 401 { throw AIError.login }

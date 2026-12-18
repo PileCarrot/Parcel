@@ -42,8 +42,9 @@ struct PlanEntry: Identifiable {
         }
         let from = calendar.date(byAdding: .day, value: -14, to: now) ?? now
         let to = calendar.date(byAdding: .day, value: Scheduler.horizonDays, to: now) ?? now
-        let meals = Meals.items(data, from: from, to: to, now: now, calendar: calendar).map {
-            PlanEntry(id: $0.id, title: $0.slot.name, start: $0.start, end: $0.end, meal: $0)
+        let meals = Meals.items(data, from: from, to: to, now: now, calendar: calendar).map { item in
+            PlanEntry(id: item.id, title: item.plan.map { "\(item.slot.name) · \($0.dish)" } ?? item.slot.name,
+                      start: item.start, end: item.end, meal: item)
         }
         let nights = Sleep.entries(data, from: from, to: to, now: now, calendar: calendar).map {
             PlanEntry(id: $0.id, title: "睡觉", start: $0.start, end: $0.end, sleep: $0)
@@ -78,6 +79,7 @@ struct CalendarView: View {
     @State private var event: FixedEvent?
     @State private var block: PlanBlock?
     @State private var meal: Meals.Item?
+    @State private var planning: Meals.Item?
     @State private var proposal: SchedulePreview?
     let start: (WorkTask) -> Void
 
@@ -129,7 +131,11 @@ struct CalendarView: View {
             Button(MealStatus.eaten.rawValue) { store.markMeal(item, .eaten) }
             Button(MealStatus.skipped.rawValue) { store.markMeal(item, .skipped) }
             if item.status != nil { Button("撤销标记") { store.markMeal(item, nil) } }
+            Button(item.plan == nil ? "写下吃什么" : "改菜单") { planning = item }
+        } message: { item in
+            if let plan = item.plan { Text("计划吃：\(plan.dish)") }
         }
+        .sheet(item: $planning) { MealPlanEditor(item: $0) }
     }
 
     // MARK: Week strip
@@ -337,5 +343,62 @@ struct CalendarView: View {
 
     private func dayLabel(_ date: Date) -> String {
         "\(calendar.component(.month, from: date))月\(calendar.component(.day, from: date))日 周\(weekdayLabel(date))"
+    }
+}
+
+/// 吃什么 for one meal: write it ahead, change it, or clear it. The assistant can do the same from chat.
+struct MealPlanEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var store: ParcelStore
+    let item: Meals.Item
+    @State private var dish: String
+    @State private var note: String
+
+    init(item: Meals.Item) {
+        self.item = item
+        _dish = State(initialValue: item.plan?.dish ?? "")
+        _note = State(initialValue: item.plan?.note ?? "")
+    }
+
+    private var title: String { Self.dayName(item.day) + item.slot.name }
+
+    /// 今天 / 明天 / 12月20日, counting days from 04:00.
+    static func dayName(_ day: Date) -> String {
+        let calendar = Calendar.current
+        let today = Meals.day(of: .now, calendar: calendar)
+        let days = calendar.dateComponents([.day], from: today, to: day).day ?? 0
+        return days == 0 ? "今天" : days == 1 ? "明天" : days == 2 ? "后天" : days == -1 ? "昨天"
+            : day.formatted(.dateTime.month().day())
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("吃什么，比如 番茄炒虾仁配饭", text: $dish)
+                    TextField("备注（可不填），比如 海鲜今天要吃掉", text: $note, axis: .vertical).lineLimit(1...3)
+                } footer: {
+                    Text("到饭点时会显示在卡片上。计划可以随时改，没照着吃也没关系，点「吃完了」就好。")
+                }
+                if item.plan != nil {
+                    Section {
+                        Button("不按计划了，清空", role: .destructive) { save(dish: "") }
+                    }
+                }
+            }
+            .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") { save(dish: dish) }
+                        .disabled(dish.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                                  dish.count > MealPlan.dishLimit || note.count > MealPlan.noteLimit)
+                }
+            }
+        }
+    }
+
+    private func save(dish: String) {
+        if store.change({ $0.setMealPlan(item.slot.id, day: item.day, dish: dish, note: note) }) { dismiss() }
     }
 }

@@ -1,12 +1,13 @@
 import SwiftUI
 
-/// Task intake only. AI proposes tasks; the user confirms before deterministic scheduling.
+/// Task and meal-plan intake. AI proposes; the user confirms before anything is saved or scheduled.
 struct AssistantView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var store: ParcelStore
     @State private var busy = false
     @State private var pending: [WorkTask] = []
     @State private var pendingDrafts: [TaskParseResponse.Draft] = []
+    @State private var pendingMeals: [MealChange] = []
     @State private var history: [ConversationTurn] = []
     @State private var needsClarification = false
     @State private var showPreview = false
@@ -25,7 +26,7 @@ struct AssistantView: View {
         let text: String
     }
 
-    private let suggestions = ["下周五前交申请，大概要 8 个番茄", "明晚前整理 50 分钟的阅读笔记", "有空决定要不要报名比赛"]
+    private let suggestions = ["下周五前交申请，大概要 8 个番茄", "明晚前整理 50 分钟的阅读笔记", "明天午饭把冰箱里的虾吃掉，做番茄炒虾仁"]
 
     var body: some View {
         NavigationStack {
@@ -85,7 +86,7 @@ struct AssistantView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(messages) { bubble($0) }
                         if busy { ProgressView("正在解析…") }
-                        if !pending.isEmpty { confirmationCard }
+                        if !pending.isEmpty || !pendingMeals.isEmpty { confirmationCard }
                         if messages.count == 1 {
                             VStack(alignment: .leading, spacing: 8) {
                                 ForEach(suggestions, id: \.self) { text in
@@ -97,7 +98,8 @@ struct AssistantView: View {
                                 }
                             }
                             .padding(.top, 4)
-                            Text("当前对话的最近消息会交给 AI 解析；不会发送你的现有日程或记录。").font(.caption).foregroundStyle(.secondary)
+                            Text("当前对话的最近消息、饭点名称和接下来的饮食计划会交给 AI 解析；不会发送你的日程或其他记录。")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     .padding()
@@ -137,7 +139,7 @@ struct AssistantView: View {
             }
             .disabled(true)
             .accessibilityLabel("语音输入（还没接入）")
-            TextField(pending.isEmpty ? "说说你的安排…" : "继续补充或修改任务…", text: $draft, axis: .vertical)
+            TextField(pending.isEmpty && pendingMeals.isEmpty ? "说说你的安排…" : "继续补充或修改…", text: $draft, axis: .vertical)
                 .lineLimit(1...4)
                 .focused($typing)
                 .padding(.horizontal, 14).padding(.vertical, 10)
@@ -156,9 +158,19 @@ struct AssistantView: View {
 
     private var confirmationCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("待确认任务").font(.headline)
-            Text(needsClarification ? "请先回答上面的问题。" : "你可以继续补充时长、截止日期或名称。")
+            Text(pendingMeals.isEmpty ? "待确认任务" : pending.isEmpty ? "待确认饮食计划" : "待确认").font(.headline)
+            Text(needsClarification ? "请先回答上面的问题。" : "你可以继续补充或修改。")
                 .font(.caption).foregroundStyle(.secondary)
+            ForEach(pendingMeals) { change in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: "fork.knife").font(.caption).foregroundStyle(CalendarView.mealAccent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(MealPlanEditor.dayName(change.day) + change.slot.name + "：" + (change.dish ?? "清空计划"))
+                            .font(.subheadline.weight(.semibold))
+                        if let note = change.note { Text(note).font(.caption).foregroundStyle(.secondary) }
+                    }
+                }
+            }
             ForEach(pending) { task in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(task.title).font(.subheadline.weight(.semibold))
@@ -167,11 +179,21 @@ struct AssistantView: View {
                     if let due = task.due { Text("截止 " + due.formatted(date: .abbreviated, time: .shortened)).font(.caption) }
                 }
             }
-            Button("确认添加，预览排程") {
-                if store.change({ $0.tasks.append(contentsOf: pending) }) {
+            Button(pending.isEmpty ? "确认" : "确认添加，预览排程") {
+                let tasks = pending, meals = pendingMeals
+                if store.change({ data in
+                    data.tasks.append(contentsOf: tasks)
+                    for change in meals {
+                        data.setMealPlan(change.slot.id, day: change.day, dish: change.dish ?? "", note: change.note)
+                    }
+                }) {
                     resetBatch()
-                    messages.append(Message(fromUser: false, text: "任务已保存。请在排程预览中确认是否应用新计划；取消预览不会删除新任务。"))
-                    showPreview = true
+                    if tasks.isEmpty {
+                        messages.append(Message(fromUser: false, text: "饮食计划已保存，到饭点时会显示在卡片上。"))
+                    } else {
+                        messages.append(Message(fromUser: false, text: "已保存。请在排程预览中确认是否应用新计划；取消预览不会删除新任务。"))
+                        showPreview = true
+                    }
                 } else {
                     messages.append(Message(fromUser: false, text: "保存失败，请检查本地数据。"))
                 }
@@ -201,6 +223,7 @@ struct AssistantView: View {
     private func resetBatch() {
         pending = []
         pendingDrafts = []
+        pendingMeals = []
         history = []
         needsClarification = false
     }
@@ -220,14 +243,19 @@ struct AssistantView: View {
             do {
                 let token = local ? nil : try await login.access()
                 let service = GatewayAIService(accessToken:token)
+                let calendar = Calendar.current
                 let result = try await service.parse(text, focusMinutes: store.data.settings.work, now: .now,
-                                                     history: history, pending: pendingDrafts)
+                                                     history: history, pending: pendingDrafts,
+                                                     meals: MealChange.context(store.data, now: .now, calendar: calendar),
+                                                     pendingMeals: pendingMeals.map { $0.draft(calendar: calendar) })
                 let updatedTasks = try result.validatedTasks()
+                let updatedMeals = try result.validatedMeals(store.data.settings, calendar: calendar)
                 // A clarification must not silently replace a previously visible draft.
                 needsClarification = result.needsClarification ?? false
                 if !needsClarification {
                     pending = updatedTasks
                     pendingDrafts = result.tasks
+                    pendingMeals = updatedMeals
                 }
                 let reply = result.reply.isEmpty ? "请确认解析结果。" : result.reply
                 history = ConversationTurn.recent(history + [

@@ -33,6 +33,32 @@ class ParserTest(unittest.TestCase):
             parse(payload)
             sent = json.loads(json.loads(call.call_args.args[0].data)["messages"][1]["content"])
             self.assertEqual(sent["pendingTasks"], [task])
+    def test_meal_plans_reach_provider_and_come_back(self):
+        plan = {"date": "2026-12-19", "meal": "午饭", "dish": "番茄炒虾仁配饭", "note": "海鲜今天要吃掉"}
+        envelope = {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps({"tasks": [], "meals": [plan], "reply": "待确认"})}}]}
+        payload = {"text": "明天中午把海鲜吃掉", "now": "2026-12-18T01:30:00+08:00", "focusMinutes": 25,
+                   "mealContext": {"slots": ["早饭", "午饭", "晚饭"], "plans": []}, "pendingMeals": []}
+        with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "test-only"}), patch("urllib.request.urlopen") as call:
+            call.return_value.__enter__.return_value = MagicMock(read=lambda: json.dumps(envelope))
+            self.assertEqual(parse(payload)["meals"], [plan])
+            sent = json.loads(json.loads(call.call_args.args[0].data)["messages"][1]["content"])
+            self.assertEqual(sent["mealContext"]["slots"], ["早饭", "午饭", "晚饭"])
+            # Older requests without meal fields still work, and get an empty meal list back.
+            del payload["mealContext"], payload["pendingMeals"]
+            envelope["choices"][0]["message"]["content"] = json.dumps({"tasks": [], "reply": "ok"})
+            self.assertEqual(parse(payload)["meals"], [])
+            # A bad meal draft from the model is refused.
+            envelope["choices"][0]["message"]["content"] = json.dumps({"tasks": [], "meals": [{"date": "明天", "meal": "午饭"}], "reply": "ok"})
+            with self.assertRaises(RuntimeError):
+                parse(payload)
+
+    def test_bad_meal_context_never_calls_provider(self):
+        with patch("urllib.request.urlopen") as call:
+            with self.assertRaises(ValueError):
+                parse({"text": "测试", "now": "2026-12-17T12:00:00+00:00", "focusMinutes": 25,
+                       "pendingMeals": [{"date": "2026-12-19", "meal": "午饭", "dish": "x" * 61}]})
+            call.assert_not_called()
+
     def test_reject_overlong_context(self):
         with patch("urllib.request.urlopen") as call:
             with self.assertRaises(ValueError):

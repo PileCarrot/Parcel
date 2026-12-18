@@ -5,11 +5,15 @@ struct TasksView: View {
     @State private var draft: WorkTask?
     @State private var expanded: Set<UUID> = []
     @State private var mode = Mode.must
+    /// 必须做 can also be seen as a branch map; 想做 is only a list.
+    @State private var showingBranch = false
     @State private var showingDone = false
     let start: (WorkTask) -> Void
 
     /// 必须做 and 想做 (optional tasks) are two lists of the same cards.
-    private enum Mode: String, CaseIterable { case must = "必须做", wish = "想做", branch = "Branch" }
+    private enum Mode: String, CaseIterable { case must = "必须做", wish = "想做" }
+
+    private var branch: Bool { mode == .must && showingBranch }
 
     private var sortedTasks: [WorkTask] {
         let calendar = Calendar.current
@@ -23,11 +27,11 @@ struct TasksView: View {
 
     var body: some View {
         Group {
-            if mode == .branch { BranchView() } else { list(wishes: mode == .wish) }
+            if branch { BranchView() } else { list(wishes: mode == .wish) }
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if mode != .branch {
+            if !branch {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("已完成", systemImage: "clock.arrow.circlepath") { showingDone = true }
                 }
@@ -37,7 +41,15 @@ struct TasksView: View {
                     ForEach(Mode.allCases, id: \.self) { Text($0.rawValue) }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 240)
+                .frame(width: 180)
+            }
+            if mode == .must {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(showingBranch ? "清单" : "分支图",
+                           systemImage: showingBranch ? "list.bullet" : "point.3.connected.trianglepath.dotted") {
+                        showingBranch.toggle()
+                    }
+                }
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button("新建任务", systemImage: "plus") { draft = WorkTask(isOptional: mode == .wish ? true : nil) }

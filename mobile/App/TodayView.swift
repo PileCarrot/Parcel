@@ -5,6 +5,7 @@ struct TodayView: View {
     @State private var task: WorkTask?
     @State private var event: FixedEvent?
     @State private var proposal: SchedulePreview?
+    @State private var planningMeal: Meals.Item?
     let start: (WorkTask) -> Void
     let resumeFocus: () -> Void
 
@@ -110,6 +111,7 @@ struct TodayView: View {
         }
         .sheet(item: $task) { TaskEditor(task: $0) }
         .sheet(item: $event) { EventEditor(event: $0) }
+        .sheet(item: $planningMeal) { MealPlanEditor(item: $0) }
         .sheet(isPresented: Binding(get: { proposal != nil }, set: { if !$0 { proposal = nil } })) {
             if let proposal { PreviewView(preview: proposal, original: store.data.plan) }
         }
@@ -181,15 +183,30 @@ struct TodayView: View {
     /// A meal isn't timed: it is marked eaten or skipped.
     private func mealCard(_ item: Meals.Item, at date: Date) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(item.isLate(at: date) ? "已经过了 " + PlanEntry.clock(item.scheduled) : "现在")
-                .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 10).padding(.vertical, 4)
-                .background(Color.white.opacity(0.55), in: Capsule())
+            HStack {
+                Text(item.isLate(at: date) ? "已经过了 " + PlanEntry.clock(item.scheduled) : "现在")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(Color.white.opacity(0.55), in: Capsule())
+                Spacer()
+                Button(item.plan == nil ? "写下吃什么" : "改一下") { planningMeal = item }
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+            }
             Spacer(minLength: 28)
-            Text("吃饭时间").font(.subheadline).foregroundStyle(.secondary).padding(.bottom, 4)
-            Text(item.slot.name).font(.system(size: 34, weight: .bold))
-            Text("吃完点一下，后面的安排从那时候接着排。")
-                .font(.footnote).foregroundStyle(.secondary).padding(.top, 8)
+            if let plan = item.plan {
+                // With a plan: the meal, what to eat, and why.
+                Text(item.slot.name).font(.system(size: 34, weight: .bold))
+                Text(plan.dish).font(.title3.weight(.semibold)).padding(.top, 6)
+                if let note = plan.note {
+                    Text(note).font(.footnote).foregroundStyle(.secondary).padding(.top, 4)
+                }
+            } else {
+                Text("吃饭时间").font(.subheadline).foregroundStyle(.secondary).padding(.bottom, 4)
+                Text(item.slot.name).font(.system(size: 34, weight: .bold))
+                Text("吃完点一下，后面的安排从那时候接着排。")
+                    .font(.footnote).foregroundStyle(.secondary).padding(.top, 8)
+            }
             HStack(spacing: 10) {
                 Button { store.markMeal(item, .eaten) } label: {
                     Text(MealStatus.eaten.rawValue).font(.headline).foregroundStyle(.white)
