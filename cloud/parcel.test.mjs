@@ -139,8 +139,8 @@ test('v3 task fields, sparse edits, privacy and legacy isolation', async () => {
   const pendingTasks=[
     {title:'测试',estimateMinutes:60,energy:'medium',kind:'output',optional:false,
      dependencies:['完善app'],category:'开发',priority:3,parent:'发布',project:'移动端',
-     earliest:'2027-01-02T12:00:00Z',status:'active',unfamiliar:true,notes:'真机'},
-    {edit:'写报告',title:'写报告',removeDependencies:['实验'],clear:['due'],priority:1}
+     earliest:'2027-01-02T12:00:00Z',status:'active',unfamiliar:true,notes:'真机',tags:['commute','home']},
+    {edit:'写报告',title:'写报告',removeDependencies:['实验'],clear:['due'],priority:1,removeTags:['tokenHeavy']}
   ];
   const payload={...input,taskVersion:3,pendingTasks,savedTasks:['private']};
   const send=async(url,opts)=>{
@@ -154,7 +154,7 @@ test('v3 task fields, sparse edits, privacy and legacy isolation', async () => {
   const res=await (await handle(request(payload),env,send)).json();
   assert.equal(res.taskVersion,3);
   assert.deepEqual(res.tasks,pendingTasks);
-  for(const patch of [{dependencies:'x'},{dependencies:['']},{priority:0},{status:'deleted'},{clear:['id']},{id:'private'},{earliest:'today'}]){
+  for(const patch of [{dependencies:'x'},{dependencies:['']},{priority:0},{status:'deleted'},{clear:['id']},{id:'private'},{earliest:'today'},{tags:['gym']},{tags:['home','school']},{tags:'commute'}]){
     assert.equal((await handle(request({...payload,pendingTasks:[{...pendingTasks[0],...patch}]}),env,send)).status,400);
   }
 });

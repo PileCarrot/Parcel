@@ -29,6 +29,7 @@ function drafts(items) {
 }
 
 // Only names provided in the conversation cross this boundary. IDs are device-local.
+const TAGS = ["vibeCoding","commute","tokenHeavy","home","school"];
 function taskDrafts(items) {
   if (!Array.isArray(items) || items.length > 8) throw Error();
   const name = s => string(s, 200) && !!s.trim();
@@ -40,6 +41,8 @@ function taskDrafts(items) {
     status:s=>["pending","active","done"].includes(s),
     dependencies:a=>Array.isArray(a) && a.length<=64 && a.every(name),
     removeDependencies:a=>Array.isArray(a) && a.length<=64 && a.every(name),
+    tags:a=>Array.isArray(a) && a.length<=5 && a.every(t=>TAGS.includes(t)) && a.filter(t=>t==="home"||t==="school").length<=1,
+    removeTags:a=>Array.isArray(a) && a.length<=5 && a.every(t=>TAGS.includes(t)),
     clear:a=>Array.isArray(a) && a.length<=6 && a.every(k=>["due","earliest","parent","project","notes","dependencies"].includes(k))
   };
   return items.map(item=>{

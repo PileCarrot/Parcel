@@ -38,6 +38,9 @@ struct TaskParseResponse: Codable {
         var status: String?
         var notes: String?
         var clear: [String]?
+        /// TaskTag raw values to add and to remove.
+        var tags: [String]?
+        var removeTags: [String]?
 
         func materialize(in data: ParcelData, now: Date) throws -> WorkTask {
             let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -93,6 +96,12 @@ struct TaskParseResponse: Codable {
                 }
             }
             if let notes { task.notes = notes }
+            let added = (tags ?? []).compactMap(TaskTag.init(rawValue:))
+            let removed = (removeTags ?? []).compactMap(TaskTag.init(rawValue:))
+            guard added.count == (tags ?? []).count, removed.count == (removeTags ?? []).count else { throw AIError.invalidDraft }
+            guard added.filter(\.isPlace).count <= 1, Set(added).isDisjoint(with: removed) else { throw AIError.invalidDraft }
+            for tag in removed { task.setTag(tag, false) }
+            for tag in added { task.setTag(tag, true) }
             if let project {
                 let matches = data.nodes.filter { $0.taskID == nil && ParcelData.nameKey($0.title) == ParcelData.nameKey(project) }
                 guard matches.count == 1 else { throw DataError.invalid("找不到唯一的项目「\(project)」，请核对项目名。") }

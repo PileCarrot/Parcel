@@ -87,8 +87,53 @@ struct CoreChecks {
         try data.validate()
     }
 
+    static func checkTags() throws {
+        let now = ISO8601DateFormatter().date(from:"2027-01-15T09:00:00Z")!
+        var task = WorkTask(title:"读论文",category:"课程")
+        task.setTag(.commute, true)
+        task.setTag(.home, true)
+        task.setTag(.school, true)
+        precondition(task.tags == [.commute, .school])
+        precondition(task.sortedTags == [.commute, .school])
+        task.setTag(.commute, false)
+        task.setTag(.school, false)
+        precondition(task.tags == nil)
+        // Old backups have no tags; new ones round-trip.
+        task.setTag(.vibeCoding, true)
+        let decoded = try JSONDecoder().decode(WorkTask.self, from: JSONEncoder().encode(task))
+        precondition(decoded.tags == [.vibeCoding])
+        var plain = try JSONSerialization.jsonObject(with: JSONEncoder().encode(WorkTask(title:"旧任务"))) as! [String: Any]
+        plain.removeValue(forKey: "tags")
+        let old = try JSONDecoder().decode(WorkTask.self, from: JSONSerialization.data(withJSONObject: plain))
+        precondition(old.tags == nil)
+        // Filter: a parent matches when one of its steps has the tag.
+        var data = ParcelData()
+        let parent = WorkTask(title:"报告",category:"课程")
+        var step = WorkTask(title:"查资料",category:"课程",parentTaskID:parent.id)
+        step.setTag(.commute, true)
+        data.addTask(parent); data.addTask(step)
+        precondition(data.matches(parent, tag: .commute) && !data.matches(parent, tag: .home))
+        // The scheduler ignores tags.
+        var tagged = data
+        tagged.tasks = tagged.tasks.map { var t = $0; t.setTag(.tokenHeavy, true); return t }
+        precondition(Scheduler.generate(data, now: now).blocks.map(\.start) == Scheduler.generate(tagged, now: now).blocks.map(\.start))
+        // AI drafts add and remove tags; unknown tags and two places are rejected.
+        func parse(_ item: String) throws -> WorkTask {
+            let payload = Data("{\"tasks\":[\(item)],\"reply\":\"ok\",\"taskVersion\":3}".utf8)
+            return try JSONDecoder().decode(TaskParseResponse.self, from: payload).validatedTasks(in: data, now: now)[0]
+        }
+        let added = try parse(#"{"title":"刷题","estimateMinutes":30,"energy":"low","kind":"input","optional":false,"tags":["vibeCoding","school"]}"#)
+        precondition(added.tags == [.vibeCoding, .school])
+        let edited = try parse(#"{"edit":"查资料","title":"查资料","tags":["home"],"removeTags":["commute"]}"#)
+        precondition(edited.id == step.id && edited.tags == [.home])
+        for bad in [#""tags":["gym"]"#, #""tags":["home","school"]"#, #""tags":["home"],"removeTags":["home"]"#] {
+            do { _ = try parse("{\"edit\":\"查资料\",\"title\":\"查资料\",\(bad)}"); preconditionFailure(bad) } catch {}
+        }
+    }
+
     static func main() throws {
         try checkAssistantFields()
+        try checkTags()
         let sampleLink = ParcelAuth.base + "/auth/v1/verify?token=test&type=magiclink&redirect_to=com.pilecarrot.parcel.mobile%3A%2F%2Fauth%2Fcallback"
         precondition(ParcelAuth.mailURL(sampleLink) != nil)
         precondition(ParcelAuth.mailURL(sampleLink + "&redirect_to=https://example.org") == nil)
