@@ -108,6 +108,8 @@ final class ParcelStore: ObservableObject {
 
     func goodnight() { change { $0.sayGoodnight(at: .now) } }
 
+    func undoGoodnight() { change { $0.undoGoodnight(at: .now) } }
+
     /// 先收个尾: the next piece of work first, then bedtime again.
     func deferSleep() { change { $0.deferSleep(at: .now) } }
 
