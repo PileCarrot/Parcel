@@ -72,3 +72,22 @@ test('Python prompt and v2 context parity, scoped credentials',async()=>{
   });
   assert.equal((await res.json()).contextVersion,2);
 });
+
+test('meal plan drafts: passed through, validated both ways',async()=>{
+  const plan={date:'2026-12-19',meal:'午饭',dish:'番茄炒虾仁配饭',note:null};
+  const mealContext={slots:['早饭','午饭','晚饭'],plans:[]};
+  const answer=content=>async url=>url.endsWith('parcel_reserve_v1')?Response.json(true)
+    :Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify(content)}}]});
+  let sent;
+  const res=await handle(request({...input,mealContext,pendingMeals:[plan]}),env,async(url,opts)=>{
+    if(!url.endsWith('parcel_reserve_v1')) sent=JSON.parse(JSON.parse(opts.body).messages[1].content);
+    return answer({tasks:[],meals:[{...plan,dish:null}],reply:'ok'})(url);
+  });
+  assert.deepEqual(sent.mealContext,mealContext);
+  assert.deepEqual(sent.pendingMeals,[plan]);
+  assert.deepEqual((await res.json()).meals,[{...plan,dish:null}]);
+  // No meals from the model means an empty list; a malformed one is refused.
+  assert.deepEqual((await (await handle(request(input),env,answer({tasks:[],reply:'ok'}))).json()).meals,[]);
+  assert.equal((await handle(request(input),env,answer({tasks:[],meals:[{date:'明天',meal:'午饭'}],reply:'ok'}))).status,502);
+  assert.equal((await handle(request({...input,pendingMeals:[{...plan,dish:'x'.repeat(61)}]}),env,answer({}))).status,400);
+});

@@ -119,6 +119,7 @@ struct CoreChecks {
         try pressureChecks(calendar: calendar, day: calendar.startOfDay(for: start))
         try mealChecks(calendar: calendar, day: calendar.startOfDay(for: start))
         try sleepChecks(calendar: calendar, day: calendar.startOfDay(for: start))
+        try mealPlanChecks(calendar: calendar, day: calendar.startOfDay(for: start))
         print("Core checks passed")
     }
 
@@ -624,5 +625,55 @@ struct CoreChecks {
         data.nights = nil
         let restored = try ParcelData.decode(data.encoded())
         precondition(restored.settings.sleepFrom == 22 * 60 && restored.wakes == data.wakes)
+    }
+
+    static func mealPlanChecks(calendar: Calendar, day: Date) throws {
+        var data = ParcelData()
+        let lunch = data.settings.meals[1]
+        precondition(lunch.name == "午饭")
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: day)!
+        // A plan shows on its meal, and skipping keeps it.
+        data.setMealPlan(lunch.id, day: tomorrow, dish: " 番茄炒虾仁配饭 ", note: "海鲜今天要吃掉", at: day)
+        var item = Meals.items(data, day: tomorrow, now: day, calendar: calendar)[1]
+        precondition(item.plan?.dish == "番茄炒虾仁配饭" && item.plan?.note == "海鲜今天要吃掉")
+        data.setMeal(lunch.id, day: tomorrow, .skipped, at: day)
+        item = Meals.items(data, day: tomorrow, now: day, calendar: calendar)[1]
+        precondition(item.status == .skipped && item.plan != nil)
+        precondition(Meals.items(data, day: day, now: day, calendar: calendar)[1].plan == nil)
+        // Changing replaces it; an empty dish takes it away.
+        data.setMealPlan(lunch.id, day: tomorrow, dish: "出去吃", note: "  ", at: day)
+        precondition(data.mealPlans?.count == 1 && data.mealPlans?.first?.dish == "出去吃" && data.mealPlans?.first?.note == nil)
+        try data.validate()
+        data.mealPlans?.append(MealPlan(slotID: lunch.id, day: tomorrow, dish: "又一个"))
+        do { try data.validate(); preconditionFailure("two plans for one meal must be rejected") } catch DataError.invalid { }
+        data.setMealPlan(lunch.id, day: tomorrow, dish: "", at: day)
+        precondition(data.mealPlans?.isEmpty == true)
+
+        // The assistant's drafts: date and meal name resolve against the user's meals.
+        let dateText = MealChange.dateString(tomorrow, calendar: calendar)
+        let response = try JSONDecoder().decode(TaskParseResponse.self, from: Data("""
+        {"tasks":[],"reply":"ok","meals":[{"date":"\(dateText)","meal":"午饭","dish":"番茄炒虾仁配饭","note":null},
+         {"date":"\(dateText)","meal":"晚饭","dish":null,"note":null}]}
+        """.utf8))
+        let changes = try response.validatedMeals(data.settings, calendar: calendar)
+        precondition(changes.count == 2 && changes[0].slot.id == lunch.id && changes[0].day == tomorrow)
+        precondition(changes[1].dish == nil && changes[0].draft(calendar: calendar) == response.meals?[0])
+        let unknown = try JSONDecoder().decode(TaskParseResponse.self, from: Data("""
+        {"tasks":[],"reply":"ok","meals":[{"date":"\(dateText)","meal":"下午茶","dish":"蛋糕","note":null}]}
+        """.utf8))
+        do { _ = try unknown.validatedMeals(data.settings, calendar: calendar); preconditionFailure("unknown meal") } catch AIError.invalidDraft { }
+        // Older gateways send no meals at all.
+        let old = try JSONDecoder().decode(TaskParseResponse.self, from: Data(#"{"tasks":[],"reply":"ok"}"#.utf8))
+        let none = try old.validatedMeals(data.settings, calendar: calendar)
+        precondition(none.isEmpty)
+        // Context: meal names and plans from today on, nothing older.
+        data.setMealPlan(lunch.id, day: tomorrow, dish: "番茄炒虾仁配饭", at: day)
+        data.setMealPlan(lunch.id, day: calendar.date(byAdding: .day, value: -2, to: day)!, dish: "旧的", at: day)
+        let context = MealChange.context(data, now: day.addingTimeInterval(12 * 3600), calendar: calendar)
+        precondition(context.slots == ["早饭", "午饭", "晚饭"] && context.plans.map(\.dish) == ["番茄炒虾仁配饭"])
+        // Old backups decode without plans.
+        data.mealPlans = nil
+        let restored = try ParcelData.decode(data.encoded())
+        precondition(restored.mealPlans == nil)
     }
 }

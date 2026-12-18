@@ -14,7 +14,25 @@ function drafts(items) {
   });
 }
 
-function context({text, now, focusMinutes, recentConversation = [], pendingTasks = []}) {
+function mealDrafts(items, max) {
+  if (!Array.isArray(items) || items.length > max) throw Error();
+  return items.map(item => {
+    if (item === null || typeof item !== "object") throw Error();
+    const {date, meal, dish = null, note = null} = item;
+    if (!string(date,10) || !/^\d{4}-\d\d-\d\d$/.test(date) || !string(meal,20) || !meal.trim() ||
+        (dish !== null && (!string(dish,60) || !dish.trim())) || (note !== null && !string(note,100))) throw Error();
+    return {date, meal, dish, note};
+  });
+}
+
+function mealContext(value) {
+  if (value == null) return null;
+  if (typeof value !== "object" || !Array.isArray(value.slots) || value.slots.length > 8 ||
+      !value.slots.every(name => string(name,20) && name.length > 0)) throw Error();
+  return {slots: value.slots, plans: mealDrafts(value.plans ?? [], 21)};
+}
+
+function context({text, now, focusMinutes, recentConversation = [], pendingTasks = [], mealContext: meals = null, pendingMeals = []}) {
   if (!string(text,2000) || !text.trim() || !date(now) || !between(focusMinutes,180) ||
       !Array.isArray(recentConversation) || recentConversation.length > 12) throw Error();
   let remaining = 6000;
@@ -22,7 +40,8 @@ function context({text, now, focusMinutes, recentConversation = [], pendingTasks
     if (!["user","assistant"].includes(role) || !string(text,2000) || (remaining -= [...text].length) < 0) throw Error();
     return {role,text};
   });
-  return {text,localTime:now,focusMinutes,recentConversation:history,pendingTasks:drafts(pendingTasks)};
+  return {text,localTime:now,focusMinutes,recentConversation:history,pendingTasks:drafts(pendingTasks),
+    mealContext:mealContext(meals),pendingMeals:mealDrafts(pendingMeals,8)};
 }
 
 const reply = (status, data = {error:status}) => Response.json(data, {status, headers:{"Cache-Control":"no-store"}});
@@ -65,8 +84,8 @@ export async function handle(req, env, send = fetch) {
     if (!response.ok) return reply(502);
     const choice = (await response.json()).choices[0];
     if (choice.finish_reason !== "stop") return reply(502);
-    const {tasks,reply:message,needsClarification=false} = JSON.parse(choice.message.content);
+    const {tasks,meals=[],reply:message,needsClarification=false} = JSON.parse(choice.message.content);
     if (!string(message,2000) || typeof needsClarification !== "boolean") return reply(502);
-    return reply(200,{tasks:drafts(tasks),reply:message,needsClarification,contextVersion:2});
+    return reply(200,{tasks:drafts(tasks),meals:mealDrafts(meals ?? [],8),reply:message,needsClarification,contextVersion:2});
   } catch { return reply(502); }
 }
