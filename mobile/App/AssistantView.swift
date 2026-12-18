@@ -164,11 +164,6 @@ struct AssistantView: View {
 
     private var inputBar: some View {
         HStack(spacing: 10) {
-            Button { } label: {
-                Image(systemName: "mic.fill").font(.title3).frame(width: 40, height: 40)
-            }
-            .disabled(true)
-            .accessibilityLabel("语音输入（还没接入）")
             TextField(pending.isEmpty && pendingMeals.isEmpty ? "说说你的安排…" : "继续补充或修改…", text: $draft, axis: .vertical)
                 .lineLimit(1...4)
                 .focused($typing)
@@ -199,14 +194,25 @@ struct AssistantView: View {
                             .font(.subheadline.weight(.semibold))
                         if let note = change.note { Text(note).font(.caption).foregroundStyle(.secondary) }
                     }
+                    Spacer(minLength: 0)
+                    removeButton { pendingMeals.removeAll { $0.id == change.id } }
                 }
             }
-            ForEach(pending) { task in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(task.title).font(.subheadline.weight(.semibold))
-                    Text("预计 \(task.estimate) 分钟 · \(task.kind.rawValue) · 精力 \(task.energy.rawValue)\(task.isOptional == true ? " · 可选" : "")")
-                        .font(.caption).foregroundStyle(.secondary)
-                    if let due = task.due { Text("截止 " + due.formatted(date: .abbreviated, time: .shortened)).font(.caption) }
+            ForEach(Array(pending.enumerated()), id: \.element.id) { index, task in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(task.title).font(.subheadline.weight(.semibold))
+                        Text("预计 \(task.estimate) 分钟 · \(task.kind.rawValue) · 精力 \(task.energy.rawValue)\(task.isOptional == true ? " · 可选" : "")")
+                            .font(.caption).foregroundStyle(.secondary)
+                        if let due = task.due { Text("截止 " + due.formatted(date: .abbreviated, time: .shortened)).font(.caption) }
+                    }
+                    Spacer(minLength: 0)
+                    removeButton {
+                        // `pending` and `pendingDrafts` are the same list, validated and as sent back to the AI.
+                        pending.remove(at: index)
+                        if pendingDrafts.indices.contains(index) { pendingDrafts.remove(at: index) }
+                        if pending.isEmpty && pendingMeals.isEmpty { needsClarification = false }
+                    }
                 }
             }
             Button(pending.isEmpty ? "确认" : "确认添加，预览排程") {
@@ -227,9 +233,9 @@ struct AssistantView: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(busy || needsClarification)
-            Button("放弃，重新输入", role: .cancel) {
+            Button("先不要了", role: .cancel) {
                 resetBatch()
-                messages.append(Message(fromUser: false, text: "已放弃草稿。你可以重新告诉我想做什么。"))
+                messages.append(Message(fromUser: false, text: "好，这些先不加了。想到什么再告诉我。"))
             }
             .buttonStyle(.bordered)
             .disabled(busy)
@@ -237,6 +243,16 @@ struct AssistantView: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    /// Takes one item out of the drafts before confirming.
+    private func removeButton(_ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(.tertiary)
+        }
+        .buttonStyle(.plain)
+        .disabled(busy)
+        .accessibilityLabel("去掉这一条")
     }
 
     private func addToManual(_ text: String) {

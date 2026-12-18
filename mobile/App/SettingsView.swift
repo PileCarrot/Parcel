@@ -66,6 +66,9 @@ struct SettingsView: View {
                 ForEach($settings.meals) { $meal in
                     HStack {
                         TextField("名称", text: $meal.name).frame(maxWidth: 90)
+                            .onChange(of: meal.name) { _, value in
+                                if value.count > MealSlot.nameLimit { meal.name = String(value.prefix(MealSlot.nameLimit)) }
+                            }
                         DatePicker("时间", selection: time($meal.start), displayedComponents: .hourAndMinute).labelsHidden()
                         Spacer()
                         Stepper("\(meal.minutes) 分钟", value: $meal.minutes, in: 10...180, step: 10)

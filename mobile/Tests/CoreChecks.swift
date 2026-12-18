@@ -706,6 +706,34 @@ struct CoreChecks {
         data.setMealPlan(lunch.id, day: calendar.date(byAdding: .day, value: -2, to: day)!, dish: "旧的", at: day)
         let context = MealChange.context(data, now: day.addingTimeInterval(12 * 3600), calendar: calendar)
         precondition(context.slots == ["早饭", "午饭", "晚饭"] && context.plans.map(\.dish) == ["番茄炒虾仁配饭"])
+        // Assistant tasks get a category and a branch node, so they can be edited and saved like any other.
+        var added = ParcelData()
+        added.confirmDrafts(tasks: [WorkTask(title: "画海报", estimate: 50)], meals: [], at: day)
+        precondition(added.tasks.first?.category == TaskCategory.unsorted)
+        precondition(added.nodes.count == 1 && added.nodes.first?.taskID == added.tasks.first?.id)
+        try added.validate()
+        // Pomodoros follow the focus length in settings.
+        added.settings.work = 50
+        precondition(added.tasks[0].plannedPomodoros(work: 50) == 1 && added.plannedPomodoros(for: added.tasks[0]) == 1)
+        added.records = [FocusRecord(taskID: added.tasks[0].id, date: day, seconds: 25 * 60)]
+        precondition(added.pomodoroCount(for: added.tasks[0]) == "0.5" && added.progress(of: added.tasks[0]) == 0.5)
+        added.settings.work = 25
+        precondition(added.plannedPomodoros(for: added.tasks[0]) == 2 && added.pomodoroCount(for: added.tasks[0]) == "1")
+        // 撤销重排 restores the plan before the last reschedule, once.
+        let before = [PlanBlock(taskID: added.tasks[0].id, start: day, end: day.addingTimeInterval(1500))]
+        added.plan = []
+        added.previousPlan = before
+        precondition(added.undoReschedule() && added.plan == before && added.previousPlan == nil)
+        precondition(!added.undoReschedule() && added.plan == before)
+        // Meal names stay within what the AI gateways accept.
+        var longName = Settings()
+        longName.meals[0].name = String(repeating: "饭", count: MealSlot.nameLimit + 1)
+        precondition(!longName.isValid)
+        var oldFile = ParcelData()
+        oldFile.settings = longName
+        let reopened = try ParcelData.decode(try JSONEncoder().encode(oldFile))
+        precondition(reopened.settings.meals[0].name.count == MealSlot.nameLimit)
+
         // Old backups decode without plans.
         data.mealPlans = nil
         let restored = try ParcelData.decode(data.encoded())

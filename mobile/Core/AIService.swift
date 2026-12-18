@@ -357,7 +357,7 @@ struct AssistantPreferences: Codable, Equatable {
 
 extension ParcelData {
     mutating func confirmDrafts(tasks additions: [WorkTask], meals: [MealChange], at now: Date = .now) {
-        tasks.append(contentsOf: additions)
+        additions.forEach { addTask($0) }
         for change in meals {
             setMealPlan(change.slot.id, day: change.day, dish: change.dish ?? "", note: change.note, at: now)
         }

@@ -59,6 +59,21 @@ struct FocusView: View {
                 .padding(.horizontal, 24)
             }
         }
+        .overlay(alignment: .topLeading) {
+            // The timer keeps running; the Today card offers 返回倒计时.
+            if store.data.active != nil {
+                Button { dismiss() } label: {
+                    Label("收起", systemImage: "chevron.down")
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Orbital.ink.opacity(0.7))
+                .accessibilityLabel("收起，计时继续")
+                .padding(.leading, 12)
+            }
+        }
         .background(Orbital.paper.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .interactiveDismissDisabled()

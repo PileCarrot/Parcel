@@ -82,12 +82,26 @@ struct TodayView: View {
                     .padding(.top, 12)
                 }
                 Spacer(minLength: 24)
-                Button { proposal = Scheduler.generate(store.data) } label: {
-                    Label("自动重排", systemImage: "sparkle")
-                        .font(.body.weight(.medium))
-                        .frame(maxWidth: .infinity, minHeight: 50)
-                        .background(Color(.secondarySystemGroupedBackground), in: Capsule())
-                        .contentShape(Capsule())
+                HStack(spacing: 10) {
+                    Button { proposal = Scheduler.generate(store.data) } label: {
+                        Label("自动重排", systemImage: "sparkle")
+                            .font(.body.weight(.medium))
+                            .frame(maxWidth: .infinity, minHeight: 50)
+                            .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    // Only while there is a reschedule to take back.
+                    if store.data.previousPlan != nil {
+                        Button { store.change { $0.undoReschedule() } } label: {
+                            Label("撤销", systemImage: "arrow.uturn.backward")
+                                .font(.subheadline)
+                                .padding(.horizontal, 16)
+                                .frame(minHeight: 50)
+                                .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+                                .contentShape(Capsule())
+                        }
+                        .accessibilityLabel("撤销上次重排")
+                    }
                 }
                 .buttonStyle(.plain)
                 // Room for the round assistant button that sticks up out of the tab bar.
@@ -132,8 +146,8 @@ struct TodayView: View {
     private var pressureLabel: String {
         switch pressure {
         case .calm: return "节奏正常"
-        case .tight: return "时间有点紧"
-        case .critical: return "时间很紧"
+        case .tight: return "安排有点满"
+        case .critical: return "这几天比较满"
         }
     }
 
@@ -216,7 +230,7 @@ struct TodayView: View {
                 }
                 Button { store.markMeal(item, .skipped) } label: {
                     Text(MealStatus.skipped.rawValue).font(.headline)
-                        .frame(width: 96, height: 52)
+                        .padding(.horizontal, 22).frame(minHeight: 52)
                         .background(Color.white.opacity(0.55), in: RoundedRectangle(cornerRadius: 14))
                         .contentShape(Rectangle())
                 }
@@ -276,7 +290,7 @@ struct TodayView: View {
                 }
                 Button { store.deferSleep() } label: {
                     Text("先收个尾").font(.subheadline)
-                        .frame(width: 96, height: 52)
+                        .padding(.horizontal, 22).frame(minHeight: 52)
                         .background(Color.white.opacity(0.45), in: RoundedRectangle(cornerRadius: 14))
                         .contentShape(Rectangle())
                 }
