@@ -5,6 +5,7 @@ struct FocusView: View {
     @EnvironmentObject private var store: ParcelStore
     @Environment(\.dismiss) private var dismiss
     @State private var lastSession: FocusSession?
+    @AppStorage(FocusSound.key) private var sound = FocusSound.off
 
     var body: some View {
         GeometryReader { geometry in
@@ -73,6 +74,21 @@ struct FocusView: View {
                 .accessibilityLabel("收起，计时继续")
                 .padding(.leading, 12)
             }
+        }
+        .overlay(alignment: .topTrailing) {
+            Menu {
+                Picker("专注声音", selection: $sound) {
+                    ForEach(FocusSound.allCases) { Text($0.label).tag($0) }
+                }
+            } label: {
+                Label(sound == .off ? "声音" : sound.label, systemImage: sound == .off ? "speaker.slash" : "speaker.wave.2")
+                    .font(.subheadline.weight(.medium))
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .contentShape(Rectangle())
+            }
+            .foregroundStyle(Orbital.ink.opacity(0.7))
+            .accessibilityLabel("专注声音：\(sound.label)")
+            .padding(.trailing, 12)
         }
         .background(Orbital.paper.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)

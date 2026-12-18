@@ -5,4 +5,5 @@
 <key>CFBundleURLName</key><string>Parcel sign-in</string>
 <key>CFBundleURLSchemes</key><array><string>com.pilecarrot.parcel.mobile</string></array>
 </dict></array>
+<key>UIBackgroundModes</key><array><string>audio</string></array>
 </dict></plist>

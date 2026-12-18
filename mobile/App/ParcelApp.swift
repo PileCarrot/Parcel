@@ -16,6 +16,7 @@ struct ParcelApp: App {
     @State private var showingFocus = false
     @State private var tab = Tab.today
     @State private var showingAssistant = false
+    @AppStorage(FocusSound.key) private var focusSound = FocusSound.off
 
     private enum Tab { case today, calendar, assistant, tasks, history }
 
@@ -71,6 +72,8 @@ struct ParcelApp: App {
             }
             .environmentObject(store)
             .onChange(of: scenePhase, initial: true) { if scenePhase == .active { store.tidy() } }
+            .onChange(of: store.data.active, initial: true) { FocusAudio.shared.sync(store.data.active, sound: focusSound) }
+            .onChange(of: focusSound) { FocusAudio.shared.sync(store.data.active, sound: focusSound) }
             .task(id: scenePhase == .active ? store.data.active?.deadline : nil) {
                 guard scenePhase == .active, let session = store.data.active, let deadline = session.deadline else { return }
                 do { try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow))) }
