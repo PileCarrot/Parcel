@@ -153,7 +153,7 @@ struct TodayView: View {
 
     private func featuredCard(at date: Date, task: WorkTask?, title: String, startsAt: Date?, minutes: Int,
                               actionTitle: String, action: @escaping () -> Void) -> some View {
-        let project = store.data.nodes.first { $0.id == task?.projectID }?.title
+        let project = task?.parentTaskID.flatMap { id in store.data.tasks.first { $0.id == id }?.title }
         return VStack(alignment: .leading, spacing: 0) {
             Text(startsAt == nil ? "现在" : PlanEntry.dayTime(startsAt!, now: date) + " 开始")
                 .font(.subheadline.weight(.semibold))
@@ -164,8 +164,9 @@ struct TodayView: View {
                     Text(pressureLabel).font(.footnote).foregroundStyle(.secondary)
                 }
             Spacer(minLength: 28)
-            if let category = task?.category ?? project {
-                Text(category).font(.subheadline).foregroundStyle(.secondary).padding(.bottom, 4)
+            let label = [task?.category, project].compactMap { $0 }.joined(separator: " · ")
+            if !label.isEmpty {
+                Text(label).font(.subheadline).foregroundStyle(.secondary).padding(.bottom, 4)
             }
             Text(title)
                 .font(.system(size: 34, weight: .bold))

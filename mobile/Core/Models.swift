@@ -51,13 +51,14 @@ struct WorkTask: Codable, Identifiable, Equatable {
     var segment = 30
     var priority = 2
     var isOptional: Bool?
-    /// Never done this kind of work before: plan with `Settings.unfamiliarFactor` instead of the usual factor.
+    /// Set by the assistant when the user says it is new to them. Otherwise `ParcelData.isUnfamiliar` decides.
     var unfamiliar: Bool?
     var energy = Energy.medium
     var kind = TaskKind.other
     var earliest: Date?
     var due: Date?
     var dependencies: Set<UUID> = []
+    /// Old 项目 node. Projects are now first-level tasks (`parentTaskID`); `ParcelData.decode` moves these over.
     var projectID: UUID?
     var notes = ""
     /// Missing from older backups; nil when there are none.
@@ -406,8 +407,40 @@ struct ParcelData: Codable, Equatable {
     }
 
     func estimateFactor(for task: WorkTask) -> Double {
-        if task.unfamiliar == true { return settings.unfamiliarFactor }
+        if isUnfamiliar(task) { return settings.unfamiliarFactor }
         return learnedFactor(category: task.category) ?? settings.estimateFactor
+    }
+
+    /// New kind of work: the assistant marked it, or its category has a history of at least two finished
+    /// tasks and none of them has a similar title (「项目一 moodboard」 is like 「项目二 moodboard」).
+    /// A category without that much history gives no grounds to call anything new. Chores never are.
+    func isUnfamiliar(_ task: WorkTask) -> Bool {
+        if task.unfamiliar == true { return true }
+        if task.kind == .chore { return false }
+        let done = tasks.filter { other in
+            other.id != task.id && other.status == .done && other.category == task.category && subtasks(of: other).isEmpty
+        }
+        guard done.count >= 2 else { return false }
+        return !done.contains { Self.similar($0.title, task.title) }
+    }
+
+    /// Titles share most of their two-character pieces (Dice coefficient at least 0.5),
+    /// ignoring case, spaces and punctuation.
+    static func similar(_ a: String, _ b: String) -> Bool {
+        func pieces(_ text: String) -> Set<String> {
+            let chars = Array(text.lowercased().unicodeScalars.filter(CharacterSet.alphanumerics.contains).map(Character.init))
+            guard chars.count > 1 else { return Set(chars.map(String.init)) }
+            return Set((0..<chars.count - 1).map { String(chars[$0...$0 + 1]) })
+        }
+        let x = pieces(a), y = pieces(b)
+        guard !x.isEmpty, !y.isEmpty else { return false }
+        return Double(2 * x.intersection(y).count) / Double(x.count + y.count) >= 0.5
+    }
+
+    /// The task a focus record or session counts toward: its first-level task.
+    func projectID(of taskID: UUID?) -> UUID? {
+        guard let task = tasks.first(where: { $0.id == taskID }) else { return nil }
+        return task.parentTaskID ?? task.id
     }
 
     /// Median of worked ÷ estimated time over finished, familiar tasks in a category,
@@ -482,7 +515,8 @@ struct ParcelData: Codable, Equatable {
         tasks.append(task)
         guard !nodes.contains(where: { $0.taskID == task.id }) else { return }
         let index = nodes.count
-        nodes.append(BranchNode(title: task.title, parentID: task.projectID, taskID: task.id,
+        let parentNode = task.parentTaskID.flatMap { id in nodes.first { $0.taskID == id }?.id }
+        nodes.append(BranchNode(title: task.title, parentID: parentNode, taskID: task.id,
                                 x: 100 + Double(index % 3) * 170, y: 60 + Double(index / 3) * 100))
     }
 
@@ -531,8 +565,49 @@ struct ParcelData: Codable, Equatable {
         for index in state.settings.meals.indices where state.settings.meals[index].name.count > MealSlot.nameLimit {
             state.settings.meals[index].name = String(state.settings.meals[index].name.prefix(MealSlot.nameLimit))
         }
+        state.mergeProjects()
         try state.validate()
         return state
+    }
+
+    /// Projects used to be branch-map nodes of their own. A project is now a first-level task:
+    /// each old project node becomes a task holding the tasks that were in it as its steps.
+    /// Tasks that already had steps cannot go one level deeper and simply leave the project.
+    mutating func mergeProjects() {
+        var converted: [UUID: UUID] = [:]
+        for node in nodes where node.taskID == nil {
+            let members = tasks.indices.filter { tasks[$0].projectID == node.id }
+            let movable = members.filter { tasks[$0].parentTaskID == nil && subtasks(of: tasks[$0]).isEmpty }
+            guard !movable.isEmpty else { continue }
+            let categories = Dictionary(grouping: movable.compactMap { tasks[$0].category }, by: { $0 })
+            var project = WorkTask(title: node.title,
+                                   category: categories.max { $0.value.count < $1.value.count }?.key ?? TaskCategory.unsorted)
+            project.estimate = min(10100, movable.reduce(0) { $0 + tasks[$1].estimate })
+            project.isOptional = movable.allSatisfy { tasks[$0].isOptional == true } ? true : nil
+            if movable.allSatisfy({ tasks[$0].status == .done }) {
+                project.status = .done
+                project.completedAt = movable.compactMap { tasks[$0].completedAt }.max()
+            }
+            for index in movable { tasks[index].parentTaskID = project.id }
+            tasks.append(project)
+            converted[node.id] = project.id
+            if let index = nodes.firstIndex(where: { $0.id == node.id }) { nodes[index].taskID = project.id }
+        }
+        for index in tasks.indices { tasks[index].projectID = nil }
+        for project in nodes.filter({ $0.taskID == nil }) {
+            for index in nodes.indices where nodes[index].parentID == project.id {
+                nodes[index].parentID = project.parentID
+            }
+            nodes.removeAll { $0.id == project.id }
+        }
+        for index in records.indices {
+            if let old = records[index].projectID, let id = converted[old] { records[index].projectID = id }
+            else if let id = projectID(of: records[index].taskID) { records[index].projectID = id }
+        }
+        if var session = active {
+            session.projectID = session.projectID.flatMap { converted[$0] } ?? projectID(of: session.taskID)
+            active = session
+        }
     }
 
     func encoded() throws -> Data {
@@ -555,14 +630,12 @@ struct ParcelData: Codable, Equatable {
             throw DataError.invalid("二级任务需要有效的一级任务，依赖请选择可执行的任务")
         }
         let nodeIDs = Set(nodes.map(\.id))
-        let projectIDs = Set(nodes.filter { $0.taskID == nil }.map(\.id))
         let nodeByTask = nodes.compactMap(\.taskID)
         guard settings.isValid,
               tasks.allSatisfy({ task in
                   !task.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
                   (1...10100).contains(task.estimate) && (1...180).contains(task.segment) &&
                   (1...3).contains(task.priority) && task.dependencies.isSubset(of: taskIDs) &&
-                  task.projectID.map(projectIDs.contains) != false &&
                   (task.earliest == nil || task.due == nil || task.earliest! < task.due!)
               }),
               Set(nodeByTask).count == nodeByTask.count,
@@ -574,7 +647,7 @@ struct ParcelData: Codable, Equatable {
               events.allSatisfy({ !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.start < $0.end }),
               records.allSatisfy({ (0...86400).contains($0.seconds) }),
               (plan + (previousPlan ?? [])).allSatisfy({ $0.start < $0.end && taskIDs.contains($0.taskID) })
-        else { throw DataError.invalid("请检查时长、日期与关联项目") }
+        else { throw DataError.invalid("请检查时长和日期") }
         guard (manual ?? "").count <= Self.manualLimit else {
             throw DataError.invalid("我的说明书最多 \(Self.manualLimit) 字，请先精简")
         }
@@ -593,7 +666,7 @@ struct ParcelData: Codable, Equatable {
 
         if let active {
             guard (1...10800).contains(active.total), (0...Double(active.total)).contains(active.elapsedBeforeRun),
-                  active.taskID.map(taskIDs.contains) != false, active.projectID.map(projectIDs.contains) != false,
+                  active.taskID.map(taskIDs.contains) != false,
                   !records.contains(where: { $0.id == active.id })
             else { throw DataError.invalid("计时状态无效") }
         }

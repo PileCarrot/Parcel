@@ -37,7 +37,7 @@ struct BranchView: View {
                 }
                 if nodes.isEmpty {
                     ContentUnavailableView("还没有步骤", systemImage: "point.3.connected.trianglepath.dotted",
-                                           description: Text("分支图显示必须做任务拆出来的二级任务。在任务详情里给任务加二级任务后，它们会出现在这里。"))
+                                           description: Text("分支图显示项目里的步骤。在任务详情里给一件事选上「项目」，它就会出现在这里。"))
                         .frame(maxWidth: .infinity, maxHeight: .infinity).allowsHitTesting(false)
                 }
                 VStack {
@@ -211,13 +211,11 @@ struct NodeEditor: View {
     @EnvironmentObject private var store: ParcelStore
     @Environment(\.dismiss) private var dismiss
     @State var node: BranchNode
-    @State private var deleting = false
     @State private var taskDraft: WorkTask?
 
     var body: some View {
         NavigationStack {
             Form {
-                if node.taskID == nil { TextField("项目名称", text: $node.title) }
                 Picker("上级节点", selection: $node.parentID) {
                     Text("根节点").tag(UUID?.none)
                     ForEach(store.data.nodes.filter { $0.id != node.id }) { Text($0.title).tag(Optional($0.id)) }
@@ -225,10 +223,6 @@ struct NodeEditor: View {
                 Toggle("折叠分支", isOn: $node.collapsed)
                 if let task = store.data.tasks.first(where: { $0.id == node.taskID }) {
                     Button("编辑任务") { taskDraft = task }
-                }
-                if node.taskID == nil, store.data.nodes.contains(where: { $0.id == node.id }) {
-                    Button("删除项目", role: .destructive) { deleting = true }
-                        .disabled(store.data.active?.projectID == node.id)
                 }
             }
             .navigationTitle("节点详情").navigationBarTitleDisplayMode(.inline)
@@ -244,19 +238,6 @@ struct NodeEditor: View {
                 }
             }
             .sheet(item: $taskDraft) { TaskEditor(task: $0) }
-            .confirmationDialog("删除项目？", isPresented: $deleting, titleVisibility: .visible) {
-                Button("删除", role: .destructive) {
-                    if store.change({ data in
-                        data.nodes.removeAll { $0.id == node.id }
-                        for index in data.nodes.indices where data.nodes[index].parentID == node.id {
-                            data.nodes[index].parentID = node.parentID
-                        }
-                        for index in data.tasks.indices where data.tasks[index].projectID == node.id {
-                            data.tasks[index].projectID = nil
-                        }
-                    }) { dismiss() }
-                }
-            }
         }
     }
 }

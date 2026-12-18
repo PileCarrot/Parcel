@@ -29,6 +29,7 @@ struct TaskParseResponse: Codable {
         var edit: String?
         var category: String?
         var parent: String?
+        /// Older prompts: the project a task belongs to, which is now its first-level task (`parent`).
         var project: String?
         var dependencies: [String]?
         var removeDependencies: [String]?
@@ -89,8 +90,7 @@ struct TaskParseResponse: Codable {
                 case "due": task.due = nil
                 case "earliest": task.earliest = nil
                 case "notes": task.notes = ""
-                case "project": task.projectID = nil
-                case "parent": task.parentTaskID = nil
+                case "parent", "project": task.parentTaskID = nil
                 case "dependencies": task.dependencies = []
                 default: throw AIError.invalidDraft
                 }
@@ -102,11 +102,6 @@ struct TaskParseResponse: Codable {
             guard added.filter(\.isPlace).count <= 1, Set(added).isDisjoint(with: removed) else { throw AIError.invalidDraft }
             for tag in removed { task.setTag(tag, false) }
             for tag in added { task.setTag(tag, true) }
-            if let project {
-                let matches = data.nodes.filter { $0.taskID == nil && ParcelData.nameKey($0.title) == ParcelData.nameKey(project) }
-                guard matches.count == 1 else { throw DataError.invalid("找不到唯一的项目「\(project)」，请核对项目名。") }
-                task.projectID = matches[0].id
-            }
             func date(_ text: String) throws -> Date {
                 let iso = ISO8601DateFormatter()
                 if let value = iso.date(from: text) { return value }
@@ -146,7 +141,7 @@ struct TaskParseResponse: Codable {
         // Resolve both forward and backward references, keeping UUIDs on the device.
         let candidates = data.tasks.filter { !ids.contains($0.id) } + batch
         for (i, draft) in tasks.enumerated() {
-            if let parent = draft.parent {
+            if let parent = draft.parent ?? draft.project {
                 batch[i].parentTaskID = try ParcelData.resolve(parent, in: candidates).id
             }
             for ref in draft.removeDependencies ?? [] {
@@ -508,7 +503,9 @@ extension ParcelData {
                 tasks[index] = task
                 if let node = nodes.firstIndex(where: { $0.taskID == task.id }) {
                     nodes[node].title = task.title
-                    if old.projectID != task.projectID { nodes[node].parentID = task.projectID }
+                    if old.parentTaskID != task.parentTaskID {
+                        nodes[node].parentID = task.parentTaskID.flatMap { id in nodes.first { $0.taskID == id }?.id }
+                    }
                 }
                 if task.status == .done { plan.removeAll { $0.taskID == task.id && $0.end > now } }
                 previousPlan = nil
