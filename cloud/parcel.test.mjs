@@ -132,3 +132,35 @@ test('tone changes only system guidance, quota remains mandatory',async()=>{
   assert.equal(calls.length,2);
   assert.ok(calls[0].endsWith('parcel_reserve_v1'));
 });
+
+test('v3 task fields, sparse edits, privacy and legacy isolation', async () => {
+  const {TASK_SYSTEM} = await import('../supabase/functions/parse/prompt.js');
+  assert.equal(TASK_SYSTEM,readFileSync('../backend/server.py','utf8').split('"""')[5]);
+  const pendingTasks=[
+    {title:'测试',estimateMinutes:60,energy:'medium',kind:'output',optional:false,
+     dependencies:['完善app'],category:'开发',priority:3,parent:'发布',project:'移动端',
+     earliest:'2027-01-02T12:00:00Z',status:'active',unfamiliar:true,notes:'真机'},
+    {edit:'写报告',title:'写报告',removeDependencies:['实验'],clear:['due'],priority:1}
+  ];
+  const payload={...input,taskVersion:3,pendingTasks,savedTasks:['private']};
+  const send=async(url,opts)=>{
+    if(url.endsWith('parcel_reserve_v1'))return Response.json(true);
+    const [sys,user]=JSON.parse(opts.body).messages;
+    assert.equal(sys.content,TASK_SYSTEM);
+    assert.deepEqual(JSON.parse(user.content).pendingTasks,pendingTasks);
+    assert.ok(!user.content.includes('private'));
+    return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({tasks:pendingTasks,reply:'ok'})}}]});
+  };
+  const res=await (await handle(request(payload),env,send)).json();
+  assert.equal(res.taskVersion,3);
+  assert.deepEqual(res.tasks,pendingTasks);
+  for(const patch of [{dependencies:'x'},{dependencies:['']},{priority:0},{status:'deleted'},{clear:['id']},{id:'private'},{earliest:'today'}]){
+    assert.equal((await handle(request({...payload,pendingTasks:[{...pendingTasks[0],...patch}]}),env,send)).status,400);
+  }
+});
+test('provider errors are distinguishable without returning private data',async()=>{
+  for(const [mock,code] of [[new Response('secret',{status:503}),'provider'],[Response.json({choices:[]}), 'invalid_output']]){
+    const res=await handle(request({...input,taskVersion:3}),env,async url=>url.endsWith('parcel_reserve_v1') ? Response.json(true) : mock);
+    assert.deepEqual(await res.json(),{error:502,code});
+  }
+});

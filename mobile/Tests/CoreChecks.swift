@@ -32,7 +32,63 @@ struct CoreChecks {
         precondition(data == before)
     }
 
+    static func checkAssistantFields() throws {
+        let decoder = JSONDecoder()
+        let now = ISO8601DateFormatter().date(from:"2027-01-15T09:00:00Z")!
+        func parse(_ items: String, _ data: ParcelData) throws -> [WorkTask] {
+            let payload = Data("{\"tasks\":[\(items)],\"reply\":\"ok\",\"taskVersion\":3}".utf8)
+            return try decoder.decode(TaskParseResponse.self, from: payload).validatedTasks(in: data, now: now)
+        }
+        func reject(_ items: String, _ data: ParcelData) {
+            do { _ = try parse(items,data); preconditionFailure("unexpectedly accepted: \(items)") }
+            catch { }
+        }
+        var data = ParcelData()
+        let first = WorkTask(title:"完善 App 界面",category:"开发",estimate:120,notes:"保留备注")
+        data.addTask(first)
+        let project = BranchNode(title:"移动端")
+        data.nodes.append(project)
+        let test = #"{"title":"任务测试","estimateMinutes":60,"energy":"medium","kind":"output","optional":false,"dependencies":["完善app"],"priority":3}"#
+        let batch = try parse(test,data)
+        precondition(batch[0].dependencies == [first.id] && batch[0].estimate == 60 && batch[0].priority == 3)
+        precondition(data.tasks.count == 1)
+        data.confirmDrafts(tasks:batch,meals:[],at:now)
+        precondition(data.isBlocked(batch[0]))
+        let blocks = Scheduler.generate(data,now:now).blocks
+        let finish = blocks.filter { $0.taskID == first.id }.map(\.end).max()!
+        let start = blocks.filter { $0.taskID == batch[0].id }.map(\.start).min()!
+        precondition(finish <= start)
+        reject(#"{"edit":"完善app","title":"完善app","dependencies":["任务测试"]}"#,data)
+        reject(#"{"edit":"任务测试","title":"任务测试","dependencies":["任务测试"]}"#,data)
+        reject(#"{"edit":"任务测试","title":"任务测试","parent":"不存在"}"#,data)
+        reject(#"{"edit":"任务测试","title":"任务测试","priority":4}"#,data)
+        reject(#"{"edit":"任务测试","title":"任务测试","project":"不存在"}"#,data)
+        reject(#"{"edit":"任务测试","title":"任务测试","earliest":"2027-01-16T09:00:00Z","due":"2027-01-15T09:00:00Z"}"#,data)
+        let edits = try parse(#"{"edit":"完善app","title":"设计界面","category":"设计","project":"移动端","earliest":"2027-01-15T11:00:00Z","due":"2027-01-16T12:00:00Z","unfamiliar":true,"optional":true,"status":"active"}"#,data)
+        data.confirmDrafts(tasks:edits,meals:[],at:now)
+        precondition(data.tasks.count == 2 && edits[0].id == first.id && edits[0].notes == first.notes)
+        precondition(edits[0].status == .active && edits[0].isOptional == true && edits[0].unfamiliar == true)
+        precondition(edits[0].category == "设计" && edits[0].earliest != nil && edits[0].due != nil)
+        precondition(data.nodes[0].title == "设计界面" && data.nodes[0].parentID == project.id)
+        let cleared = try parse(#"{"edit":"任务测试","title":"任务测试","removeDependencies":["设计界面"],"notes":"新备注","status":"done"}"#,data)
+        precondition(cleared[0].dependencies.isEmpty && cleared[0].notes == "新备注" && cleared[0].completedAt == now)
+        let more = try parse("""
+        {"title":"终稿","parent":"报告","dependencies":["初稿","任务测试"],"estimateMinutes":60,"energy":"high","kind":"output","optional":false},
+        {"title":"初稿","parent":"报告","estimateMinutes":25,"energy":"low","kind":"input","optional":false},
+        {"title":"报告","estimateMinutes":85,"energy":"medium","kind":"other","optional":false}
+        """,data)
+        precondition(more[0].parentTaskID == more[2].id && more[0].dependencies == [more[1].id,batch[0].id])
+        data.confirmDrafts(tasks:more,meals:[],at:now)
+        reject(#"{"edit":"任务测试","title":"任务测试","dependencies":["报告"]}"#,data)
+        data.addTask(WorkTask(title:"设计界面",category:"课程"))
+        reject(#"{"edit":"设计界面","title":"设计界面","priority":1}"#,data)
+        let precise = try parse(#"{"edit":"[设计]设计界面","title":"[设计]设计界面","priority":1,"clear":["due","project"]}"#,data)
+        precondition(precise[0].id == first.id && precise[0].due == nil && precise[0].projectID == nil)
+        try data.validate()
+    }
+
     static func main() throws {
+        try checkAssistantFields()
         let sampleLink = ParcelAuth.base + "/auth/v1/verify?token=test&type=magiclink&redirect_to=com.pilecarrot.parcel.mobile%3A%2F%2Fauth%2Fcallback"
         precondition(ParcelAuth.mailURL(sampleLink) != nil)
         precondition(ParcelAuth.mailURL(sampleLink + "&redirect_to=https://example.org") == nil)
