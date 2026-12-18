@@ -62,7 +62,7 @@
 
 ### 下一步（按优先级）
 
-1. 合并 PR #1（`add-ios-mobile`），然后合并排程器 v1 的 PR（`mobile-scheduler-v1`）。
+1. ~~合并 PR #1、#2、AI 解析器和 #3~~：2026-12-18 已全部合进 `main`。之后的新功能都从最新的 `main` 开分支。
 2. 设置页：可以调整时间窗、每日上限、填充率、高峰时段和睡前截止时间。Today 页显示「今天还能排几个番茄」。
 3. 在模拟器和 iOS 18 真机上实际试用。
 4. 还没做的准则：
@@ -90,6 +90,12 @@
 ---
 
 ## 日志
+
+### 2026-12-18（凌晨）｜Claude Code：所有开发分支合进 `main`
+
+- 项目所有者同意后，按顺序合并 PR #1（`add-ios-mobile`）、#2（`mobile-scheduler-v1`，目标改成 `main`）、#3（`wish-meals-v1`，目标改成 `main`；里面包含 ChatGPT 的 `ai-task-parser-v1`）。四个分支是一条直线，没有冲突。
+- 合并后在 `main` 上重新跑了 `CoreChecks` 和 Xcode 编译，都通过。
+- 旧分支没有删除。之后 Claude、ChatGPT 开新分支前先拉最新的 `main`。
 
 ### 2026-12-18（凌晨）｜Claude Code：睡觉卡片、晚安记录、每天的起床时间（分支 `wish-meals-v1`）
 
