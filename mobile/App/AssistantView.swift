@@ -6,6 +6,7 @@ struct AssistantView: View {
     @EnvironmentObject private var store: ParcelStore
     @State private var busy = false
     @State private var pending: [WorkTask] = []
+    @State private var originalTasks: [WorkTask] = []
     @State private var pendingDrafts: [TaskParseResponse.Draft] = []
     @State private var pendingMeals: [MealChange] = []
     @State private var history: [ConversationTurn] = []
@@ -17,7 +18,7 @@ struct AssistantView: View {
     @Environment(\.openURL) private var openURL
     @State private var local = false
     @State private var messages: [Message] = [
-        Message(fromUser: false, text: "告诉我想做什么、什么时候要交。我会先整理成任务，等你确认后再排进日历。"),
+        Message(fromUser: false, text: "可以新建或修改任务，也可以告诉我先做什么、再做什么。确认后才会保存。"),
     ]
     @State private var draft = ""
     @FocusState private var typing: Bool
@@ -28,7 +29,7 @@ struct AssistantView: View {
         let text: String
     }
 
-    private let suggestions = ["下周五前交申请，大概要 8 个番茄", "明晚前整理 50 分钟的阅读笔记", "明天午饭把冰箱里的虾吃掉，做番茄炒虾仁"]
+    private let suggestions = ["下周五前交申请，大概要 8 个番茄", "先整理笔记 25 分钟，再用 1 小时写报告", "明天午饭把冰箱里的虾吃掉，做番茄炒虾仁"]
 
     var body: some View {
         NavigationStack {
@@ -181,6 +182,51 @@ struct AssistantView: View {
         .background(.bar)
     }
 
+    private func taskDetails(_ task: WorkTask) -> [String] {
+        let old = originalTasks.first { $0.id == task.id }
+        func name(_ id: UUID?) -> String {
+            guard let id else { return "无" }
+            return (pending + store.data.tasks).first { $0.id == id }?.displayTitle ?? "未找到"
+        }
+        func project(_ id: UUID?) -> String { store.data.nodes.first { $0.id == id }?.title ?? "无" }
+        func time(_ day: Date?) -> String { day?.formatted(date: .abbreviated, time: .shortened) ?? "无" }
+        func prerequisites(_ task: WorkTask) -> String {
+            task.dependencies.isEmpty ? "无" : task.dependencies.map { name($0) }.sorted().joined(separator: "、")
+        }
+        var rows = [String]()
+        func line(_ label: String, _ value: (WorkTask) -> String, show: Bool = true) {
+            if let old {
+                if value(old) != value(task) { rows.append("\(label)  \(value(old)) → \(value(task))") }
+            } else if show { rows.append("\(label)  \(value(task))") }
+        }
+        if old != nil { line("标题", { $0.title }) }
+        line("前置任务", prerequisites, show: !task.dependencies.isEmpty)
+        line("所属一级任务", { name($0.parentTaskID) }, show: task.parentTaskID != nil)
+        line("项目", { project($0.projectID) }, show: task.projectID != nil)
+        line("大类", { $0.category ?? TaskCategory.unsorted })
+        line("预计", { "\($0.estimate) 分钟" })
+        line("最早开始", { time($0.earliest) }, show: task.earliest != nil)
+        line("截止", { time($0.due) }, show: task.due != nil)
+        line("优先级", { "\($0.priority) · \($0.status.rawValue)" })
+        line("类型", { "\($0.kind.rawValue) · 精力\($0.energy.rawValue) · \($0.isOptional == true ? "想做" : "必须做")" + ($0.unfamiliar == true ? " · 第一次做" : "") })
+        line("备注", { $0.notes.isEmpty ? "无" : $0.notes }, show: !task.notes.isEmpty)
+        if let old, old.dependencies == task.dependencies, !task.dependencies.isEmpty {
+            rows.append("前置任务  " + prerequisites(task))
+        }
+        return rows.isEmpty ? ["没有字段变化"] : rows
+    }
+
+    private func removeTaskDraft(_ index: Int) {
+        let id = pending[index].id
+        if pending.contains(where: { $0.dependencies.contains(id) || $0.parentTaskID == id }) {
+            messages.append(Message(fromUser: false, text: "其他草稿还关联着这项任务，请先移除关联或相关草稿。"))
+            return
+        }
+        pending.remove(at: index)
+        pendingDrafts.remove(at: index)
+        if pending.isEmpty && pendingMeals.isEmpty { needsClarification = false }
+    }
+
     private var confirmationCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(pendingMeals.isEmpty ? "待确认任务" : pending.isEmpty ? "待确认饮食计划" : "待确认").font(.headline)
@@ -201,22 +247,23 @@ struct AssistantView: View {
             ForEach(Array(pending.enumerated()), id: \.element.id) { index, task in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(task.title).font(.subheadline.weight(.semibold))
-                        Text("预计 \(task.estimate) 分钟 · \(task.kind.rawValue) · 精力 \(task.energy.rawValue)\(task.isOptional == true ? " · 可选" : "")")
-                            .font(.caption).foregroundStyle(.secondary)
-                        if let due = task.due { Text("截止 " + due.formatted(date: .abbreviated, time: .shortened)).font(.caption) }
+                        let editing = originalTasks.contains { $0.id == task.id }
+                        Text((editing ? "修改 · " : "新建 · ") + task.displayTitle)
+                            .font(.subheadline.weight(.semibold))
+                        ForEach(taskDetails(task), id: \.self) { line in
+                            Text(line).font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     Spacer(minLength: 0)
-                    removeButton {
-                        // `pending` and `pendingDrafts` are the same list, validated and as sent back to the AI.
-                        pending.remove(at: index)
-                        if pendingDrafts.indices.contains(index) { pendingDrafts.remove(at: index) }
-                        if pending.isEmpty && pendingMeals.isEmpty { needsClarification = false }
-                    }
+                    removeButton { removeTaskDraft(index) }
                 }
             }
-            Button(pending.isEmpty ? "确认" : "确认添加，预览排程") {
+            Button(pending.isEmpty ? "确认" : "确认保存，预览排程") {
                 let tasks = pending, meals = pendingMeals
+                guard tasks.isEmpty || store.data.tasks == originalTasks else {
+                    messages.append(Message(fromUser: false, text: "任务列表已变化，请重新发送要求，核对最新草稿。"))
+                    return
+                }
                 if store.change({ data in
                     data.confirmDrafts(tasks: tasks, meals: meals)
                 }) {
@@ -265,6 +312,7 @@ struct AssistantView: View {
 
     private func resetBatch() {
         pending = []
+        originalTasks = []
         pendingDrafts = []
         pendingMeals = []
         history = []
@@ -292,11 +340,12 @@ struct AssistantView: View {
                                                      history: history, pending: pendingDrafts,
                                                      meals: MealChange.context(store.data, now: .now, calendar: calendar),
                                                      pendingMeals: pendingMeals.map { $0.draft(calendar: calendar) })
-                let updatedTasks = try result.validatedTasks()
+                let updatedTasks = try result.validatedTasks(in: store.data)
                 let updatedMeals = try result.validatedMeals(store.data.settings, calendar: calendar)
                 // A clarification must not silently replace a previously visible draft.
                 needsClarification = result.needsClarification ?? false
                 if !needsClarification {
+                    originalTasks = store.data.tasks
                     pending = updatedTasks
                     pendingDrafts = result.tasks
                     pendingMeals = updatedMeals
@@ -312,7 +361,20 @@ struct AssistantView: View {
                 login.notice = AIError.login.localizedDescription
                 draft = text
             } catch {
-                messages.append(Message(fromUser: false, text: (error as? AIError ?? .unavailable).localizedDescription))
+                let reason: String
+                switch error {
+                case let failure as DataError:
+                    reason = failure.localizedDescription
+                case let failure as AIError:
+                    reason = failure.localizedDescription
+                case is DecodingError:
+                    reason = AIError.invalidDraft.localizedDescription
+                case let failure as URLError where failure.code == .timedOut:
+                    reason = AIError.timeout.localizedDescription
+                default:
+                    reason = AIError.unavailable.localizedDescription
+                }
+                messages.append(Message(fromUser: false, text: reason))
                 draft = text
             }
         }

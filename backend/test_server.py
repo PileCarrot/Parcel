@@ -52,6 +52,24 @@ class ParserTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 parse(payload)
 
+    def test_task_fields_round_trip(self):
+        from server import TASK_SYSTEM
+        draft = {"title": "排版", "estimateMinutes": 60, "dependencies": ["校对初稿"],
+                 "kind": "output", "energy": "medium", "optional": False, "priority": 3}
+        edit = {"title": "初稿", "edit": "初稿", "unfamiliar": True, "clear": ["due"]}
+        payload = {"taskVersion": 3, "text": "改成高优先级", "now": "2027-01-05T10:00:00Z",
+                   "focusMinutes": 25, "pendingTasks": [draft], "savedTasks": ["private"]}
+        answer = {"tasks": [draft, edit], "reply": "请确认"}
+        envelope = {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(answer)}}]}
+        with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "test-only"}), patch("urllib.request.urlopen") as call:
+            call.return_value.__enter__.return_value = MagicMock(read=lambda: json.dumps(envelope))
+            result = parse(payload)
+            self.assertEqual(result["tasks"], answer["tasks"])
+            self.assertEqual(result["taskVersion"], 3)
+            system, user = json.loads(call.call_args.args[0].data)["messages"]
+            self.assertEqual(system["content"], TASK_SYSTEM)
+            self.assertNotIn("savedTasks", json.loads(user["content"]))
+
     def test_bad_meal_context_never_calls_provider(self):
         with patch("urllib.request.urlopen") as call:
             with self.assertRaises(ValueError):

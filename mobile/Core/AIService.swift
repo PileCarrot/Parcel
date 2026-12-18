@@ -21,26 +21,96 @@ struct ConversationTurn: Codable {
 struct TaskParseResponse: Codable {
     struct Draft: Codable {
         let title: String
-        let estimateMinutes: Int
+        let estimateMinutes: Int?
         let due: String?
-        let energy: String
-        let kind: String
-        let optional: Bool
+        let energy: String?
+        let kind: String?
+        let optional: Bool?
+        var edit: String?
+        var category: String?
+        var parent: String?
+        var project: String?
+        var dependencies: [String]?
+        var removeDependencies: [String]?
+        var priority: Int?
+        var unfamiliar: Bool?
+        var earliest: String?
+        var status: String?
+        var notes: String?
+        var clear: [String]?
 
-        func makeTask() throws -> WorkTask {
+        func materialize(in data: ParcelData, now: Date) throws -> WorkTask {
             let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !name.isEmpty, name.count <= 160, (1...10100).contains(estimateMinutes),
-                  let energy = ["low": Energy.low, "medium": .medium, "high": .high][energy],
-                  let kind = ["input": TaskKind.input, "output": .output, "other": .other, "chore": .chore][kind]
+            guard !name.isEmpty, name.count <= 160, (notes?.count ?? 0) <= 2000,
+                  (clear ?? []).allSatisfy(["due","earliest","parent","project","dependencies","notes"].contains)
             else { throw AIError.invalidDraft }
-            var deadline: Date?
-            if let due {
-                let iso = ISO8601DateFormatter()
-                guard let value = iso.date(from: due) else { throw AIError.invalidDraft }
-                deadline = value
+            var task: WorkTask
+            if let edit {
+                task = try ParcelData.resolve(edit, in: data.tasks)
+                if data.active?.taskID == task.id { throw DataError.invalid("请先结束这个任务的计时。") }
+                // A shortened name used only for lookup must never rename a task.
+                if title != edit { task.title = name }
+            } else {
+                guard estimateMinutes != nil, optional != nil, energy != nil, kind != nil else { throw AIError.invalidDraft }
+                task = WorkTask(title: name, category: TaskCategory.unsorted)
             }
-            return WorkTask(title: name, estimate: estimateMinutes, isOptional: optional,
-                            energy: energy, kind: kind, due: deadline)
+            if let category {
+                guard !category.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw AIError.invalidDraft }
+                task.category = category
+            }
+            if let estimateMinutes {
+                guard (1...10100).contains(estimateMinutes) else { throw AIError.invalidDraft }
+                task.estimate = estimateMinutes
+            }
+            if let optional { task.isOptional = optional }
+            if let unfamiliar { task.unfamiliar = unfamiliar }
+            if let priority {
+                guard (1...3).contains(priority) else { throw AIError.invalidDraft }
+                task.priority = priority
+            }
+            if let energy {
+                guard let value = ["low": Energy.low, "medium": .medium, "high": .high][energy] else { throw AIError.invalidDraft }
+                task.energy = value
+            }
+            if let kind {
+                guard let value = ["input": TaskKind.input, "output": .output, "other": .other, "chore": .chore][kind] else { throw AIError.invalidDraft }
+                task.kind = value
+            }
+            if let status {
+                guard let value = ["pending": TaskStatus.pending, "active": .active, "done": .done][status] else { throw AIError.invalidDraft }
+                task.status = value
+                task.completedAt = value == .done ? task.completedAt ?? now : nil
+            }
+            for key in clear ?? [] {
+                switch key {
+                case "due": task.due = nil
+                case "earliest": task.earliest = nil
+                case "notes": task.notes = ""
+                case "project": task.projectID = nil
+                case "parent": task.parentTaskID = nil
+                case "dependencies": task.dependencies = []
+                default: throw AIError.invalidDraft
+                }
+            }
+            if let notes { task.notes = notes }
+            if let project {
+                let matches = data.nodes.filter { $0.taskID == nil && ParcelData.nameKey($0.title) == ParcelData.nameKey(project) }
+                guard matches.count == 1 else { throw DataError.invalid("找不到唯一的项目「\(project)」，请核对项目名。") }
+                task.projectID = matches[0].id
+            }
+            func date(_ text: String) throws -> Date {
+                let iso = ISO8601DateFormatter()
+                if let value = iso.date(from: text) { return value }
+                iso.formatOptions.insert(.withFractionalSeconds)
+                guard let value = iso.date(from: text) else { throw AIError.invalidDraft }
+                return value
+            }
+            if let earliest { task.earliest = try date(earliest) }
+            if let due { task.due = try date(due) }
+            if let start = task.earliest, let end = task.due, start >= end {
+                throw DataError.invalid("「\(name)」的最早开始时间必须早于截止时间。")
+            }
+            return task
         }
     }
     /// 吃什么 for a meal: `date` is the local day (days change at 04:00), `meal` a meal name, a nil dish clears it.
@@ -51,6 +121,7 @@ struct TaskParseResponse: Codable {
         let note: String?
     }
 
+    var taskVersion: Int? = nil
     let tasks: [Draft]
     /// Missing from gateways that predate meal plans.
     var meals: [MealDraft]? = nil
@@ -58,9 +129,42 @@ struct TaskParseResponse: Codable {
     var needsClarification: Bool? = nil
     var contextVersion: Int? = nil
 
-    func validatedTasks() throws -> [WorkTask] {
+    func validatedTasks(in data: ParcelData = ParcelData(), now: Date = .now) throws -> [WorkTask] {
         guard tasks.count <= 8, reply.count <= 2000 else { throw AIError.invalidDraft }
-        return try tasks.map { try $0.makeTask() }
+        var batch = try tasks.map { try $0.materialize(in: data, now: now) }
+        let ids = Set(batch.map(\.id))
+        guard ids.count == batch.count else { throw DataError.invalid("同一任务有多项修改，请合并描述。") }
+        // Resolve both forward and backward references, keeping UUIDs on the device.
+        let candidates = data.tasks.filter { !ids.contains($0.id) } + batch
+        for (i, draft) in tasks.enumerated() {
+            if let parent = draft.parent {
+                batch[i].parentTaskID = try ParcelData.resolve(parent, in: candidates).id
+            }
+            for ref in draft.removeDependencies ?? [] {
+                let id = try ParcelData.resolve(ref, in: candidates).id
+                guard batch[i].dependencies.remove(id) != nil else { throw DataError.invalid("「\(ref)」不在原有前置任务中。") }
+            }
+            for ref in draft.dependencies ?? [] {
+                let id = try ParcelData.resolve(ref, in: candidates).id
+                guard id != batch[i].id else { throw DataError.invalid("任务不能依赖自己，请核对任务名。") }
+                batch[i].dependencies.insert(id)
+            }
+        }
+        var trial = data
+        trial.confirmDrafts(tasks: batch, meals: [], at: now)
+        for task in trial.tasks where ids.contains(task.id) || task.parentTaskID.map(ids.contains) == true {
+            if let parent = task.parentTaskID {
+                if parent == data.active?.taskID { throw DataError.invalid("请先结束一级任务的计时。") }
+                if !task.dependencies.isEmpty && task.dependencies.contains(parent) {
+                    throw DataError.invalid("请指定具体的前置子任务。")
+                }
+                if trial.tasks.contains(where: { $0.id == parent && !$0.dependencies.isEmpty }) {
+                    throw DataError.invalid("一级任务拆分后不单独排程，请把前置条件设在子任务上。")
+                }
+            }
+        }
+        try trial.validate()
+        return batch
     }
 
     func validatedMeals(_ settings: Settings, calendar: Calendar = .current) throws -> [MealChange] {
@@ -127,10 +231,15 @@ struct MealContext: Codable, Equatable {
 }
 
 enum AIError: LocalizedError {
+    case gateway, provider, timeout, rejected
     case login, link, wait, storage, quota
     case invalidDraft, unavailable, tooLong, outdatedGateway
     var errorDescription: String? {
         switch self {
+        case .gateway: return "云端解析失败（502），输入已保留，请稍后再试。"
+        case .provider: return "AI 服务暂时无法返回结果，输入已保留。"
+        case .timeout: return "解析超时，输入已保留，请稍后重试。"
+        case .rejected: return "请求格式或大小超出限制，请精简内容后重试。"
         case .login: return "登录已过期，请重新登录。"
         case .link: return "登录失败，请检查受邀邮箱或重新获取登录链接。"
         case .wait: return "邮件发送过于频繁，请稍后再试。"
@@ -152,6 +261,7 @@ protocol AIService {
 struct GatewayAIService: AIService {
     private struct Request: Encodable {
         let text: String
+        let taskVersion = 3
         let focusMinutes: Int
         let now: String
         let recentConversation: [ConversationTurn]
@@ -187,9 +297,17 @@ struct GatewayAIService: AIService {
         guard let http = response as? HTTPURLResponse else { throw AIError.unavailable }
         if http.statusCode == 401 { throw AIError.login }
         if http.statusCode == 429 { throw AIError.quota }
+        if [400,413].contains(http.statusCode) { throw AIError.rejected }
+        if http.statusCode == 502 {
+            let code = (try? JSONSerialization.jsonObject(with: data) as? [String:Any])?["code"] as? String
+            if code == "invalid_output" { throw AIError.invalidDraft }
+            if code == "provider" { throw AIError.provider }
+            throw AIError.gateway
+        }
+        if http.statusCode == 504 { throw AIError.timeout }
         guard http.statusCode == 200 else { throw AIError.unavailable }
         let result = try JSONDecoder().decode(TaskParseResponse.self, from: data)
-        guard result.contextVersion == 2 else { throw AIError.outdatedGateway }
+        guard result.taskVersion == 3, result.contextVersion == 2 else { throw AIError.outdatedGateway }
         return result
 
     }
@@ -356,8 +474,37 @@ struct AssistantPreferences: Codable, Equatable {
 }
 
 extension ParcelData {
+    static func nameKey(_ text: String) -> String {
+        text.lowercased().filter { !$0.isWhitespace }
+    }
+
+    static func resolve(_ reference: String, in tasks: [WorkTask]) throws -> WorkTask {
+        let key = nameKey(reference)
+        guard !key.isEmpty else { throw AIError.invalidDraft }
+        let exact = tasks.filter { nameKey($0.title) == key || nameKey($0.displayTitle) == key }
+        let matches = exact.isEmpty && key.count >= 3 ? tasks.filter { nameKey($0.title).hasPrefix(key) } : exact
+        guard !matches.isEmpty else { throw DataError.invalid("没找到「\(reference)」。请核对名称，或明确说要一起新建。") }
+        guard matches.count == 1 else { throw DataError.invalid("「\(reference)」匹配了多项，请用「[大类]完整任务名」区分。") }
+        return matches[0]
+    }
+
     mutating func confirmDrafts(tasks additions: [WorkTask], meals: [MealChange], at now: Date = .now) {
-        additions.forEach { addTask($0) }
+        for task in additions {
+            if let parent = task.parentTaskID {
+                plan.removeAll { $0.taskID == parent && $0.start >= now }
+                previousPlan = nil
+            }
+            if let index = tasks.firstIndex(where: { $0.id == task.id }) {
+                let old = tasks[index]
+                tasks[index] = task
+                if let node = nodes.firstIndex(where: { $0.taskID == task.id }) {
+                    nodes[node].title = task.title
+                    if old.projectID != task.projectID { nodes[node].parentID = task.projectID }
+                }
+                if task.status == .done { plan.removeAll { $0.taskID == task.id && $0.end > now } }
+                previousPlan = nil
+            } else { addTask(task) }
+        }
         for change in meals {
             setMealPlan(change.slot.id, day: change.day, dish: change.dish ?? "", note: change.note, at: now)
         }

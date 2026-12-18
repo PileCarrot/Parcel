@@ -1,4 +1,4 @@
-import { SYSTEM, STYLES, EMOJI, NUDGE } from "./prompt.js";
+import { SYSTEM, TASK_SYSTEM, STYLES, EMOJI, NUDGE } from "./prompt.js";
 
 export function systemFor(tone) {
   const {style, emoji, nudge} = tone ?? {};
@@ -28,6 +28,32 @@ function drafts(items) {
   });
 }
 
+// Only names provided in the conversation cross this boundary. IDs are device-local.
+function taskDrafts(items) {
+  if (!Array.isArray(items) || items.length > 8) throw Error();
+  const name = s => string(s, 200) && !!s.trim();
+  const checks = {
+    title: s => name(s) && string(s,160), edit:name, category:name, project:name, parent:name,
+    notes:s=>string(s,2000), estimateMinutes:n=>between(n,10100), priority:n=>between(n,3),
+    due:date, earliest:date, unfamiliar:b=>typeof b==="boolean", optional:b=>typeof b==="boolean",
+    energy:s=>["low","medium","high"].includes(s), kind:s=>["input","output","other","chore"].includes(s),
+    status:s=>["pending","active","done"].includes(s),
+    dependencies:a=>Array.isArray(a) && a.length<=64 && a.every(name),
+    removeDependencies:a=>Array.isArray(a) && a.length<=64 && a.every(name),
+    clear:a=>Array.isArray(a) && a.length<=6 && a.every(k=>["due","earliest","parent","project","notes","dependencies"].includes(k))
+  };
+  return items.map(item=>{
+    const out = {};
+    for (const [k,v] of Object.entries(item)) {
+      if (v == null) continue;
+      if (!Object.hasOwn(checks,k) || !checks[k](v)) throw Error();
+      out[k]=v;
+    }
+    if (!out.title || (!out.edit && ["estimateMinutes","kind","energy","optional"].some(k=>out[k]===undefined))) throw Error();
+    return out;
+  });
+}
+
 function mealDrafts(items, max) {
   if (!Array.isArray(items) || items.length > max) throw Error();
   return items.map(item => {
@@ -46,7 +72,7 @@ function mealContext(value) {
   return {slots: value.slots, plans: mealDrafts(value.plans ?? [], 21)};
 }
 
-function context({text, now, focusMinutes, recentConversation = [], pendingTasks = [], mealContext: meals = null, pendingMeals = []}) {
+function context({taskVersion,text, now, focusMinutes, recentConversation = [], pendingTasks = [], mealContext: meals = null, pendingMeals = []}) {
   if (!string(text,2000) || !text.trim() || !date(now) || !between(focusMinutes,180) ||
       !Array.isArray(recentConversation) || recentConversation.length > 12) throw Error();
   let remaining = 6000;
@@ -54,7 +80,7 @@ function context({text, now, focusMinutes, recentConversation = [], pendingTasks
     if (!["user","assistant"].includes(role) || !string(text,2000) || (remaining -= [...text].length) < 0) throw Error();
     return {role,text};
   });
-  return {text,localTime:now,parcelTomorrow:parcelTomorrow(now),focusMinutes,recentConversation:history,pendingTasks:drafts(pendingTasks),
+  return {text,localTime:now,parcelTomorrow:parcelTomorrow(now),focusMinutes,recentConversation:history,pendingTasks:taskVersion===3 ? taskDrafts(pendingTasks) : drafts(pendingTasks),
     mealContext:mealContext(meals),pendingMeals:mealDrafts(pendingMeals,8)};
 }
 
@@ -64,7 +90,7 @@ export async function handle(req, env, send = fetch) {
   if (req.method !== "POST") return reply(405);
   const authorization = req.headers.get("authorization") || "";
   if (!/^Bearer [^\s]+$/i.test(authorization)) return reply(401);
-  let input, system;
+  let input, system, extended;
   try {
     let size = 0;
     const reader = req.body.getReader();
@@ -78,10 +104,17 @@ export async function handle(req, env, send = fetch) {
     }
     const payload = JSON.parse(raw + decoder.decode());
     input = context(payload);
+    extended = payload.taskVersion === 3;
     system = systemFor(payload.tone);
+    if (extended) system = TASK_SYSTEM + system.slice(SYSTEM.length);
   } catch { return reply(400); }
   const key = env("DEEPSEEK_API_KEY");
   if (!key) return reply(503);
+  let stage = "quota";
+  const failure = (status, code) => {
+    console.warn("parse failure", code);
+    return reply(status,{error:status,code});
+  };
   try {
     // PostgREST checks the caller's JWT and the RPC binds usage to auth.uid().
     const quota = await send(env("SUPABASE_URL") + "/rest/v1/rpc/parcel_reserve_v1", {
@@ -90,18 +123,23 @@ export async function handle(req, env, send = fetch) {
     });
     if (!quota.ok) return reply([401,403].includes(quota.status) ? 401 : 503);
     if (await quota.json() !== true) return reply(429);
+    stage = "provider";
     const response = await send("https://api.deepseek.com/chat/completions", {
       method:"POST", headers:{Authorization:"Bearer "+key,"Content-Type":"application/json"},
       signal:AbortSignal.timeout(45000), redirect:"error",
       body:JSON.stringify({model:env("DEEPSEEK_MODEL") || "deepseek-flash",
         messages:[{role:"system",content:system},{role:"user",content:JSON.stringify(input)}],
-        response_format:{type:"json_object"},max_tokens:1500,stream:false,thinking:{type:"disabled"}})
+        response_format:{type:"json_object"},max_tokens:extended ? 3500 : 1500,stream:false,thinking:{type:"disabled"}})
     });
-    if (!response.ok) return reply(502);
+    if (!response.ok) return failure(502,"provider");
+    stage = "invalid_output";
     const choice = (await response.json()).choices[0];
-    if (choice.finish_reason !== "stop") return reply(502);
+    if (choice.finish_reason !== "stop") return failure(502,stage);
     const {tasks,meals=[],reply:message,needsClarification=false} = JSON.parse(choice.message.content);
-    if (!string(message,2000) || typeof needsClarification !== "boolean") return reply(502);
-    return reply(200,{tasks:drafts(tasks),meals:mealDrafts(meals ?? [],8),reply:message,needsClarification,contextVersion:2});
-  } catch { return reply(502); }
+    if (!string(message,2000) || typeof needsClarification !== "boolean") return failure(502,stage);
+    return reply(200,{...(extended ? {taskVersion:3} : {}),tasks:extended ? taskDrafts(tasks) : drafts(tasks),meals:mealDrafts(meals ?? [],8),reply:message,needsClarification,contextVersion:2});
+  } catch (error) {
+    if (error?.name==="TimeoutError") return failure(504,"timeout");
+    return failure(stage==="quota" ? 503 : 502,stage);
+  }
 }
