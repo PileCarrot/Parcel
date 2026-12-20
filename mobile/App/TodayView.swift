@@ -84,26 +84,12 @@ struct TodayView: View {
                     .padding(.top, 12)
                 }
                 Spacer(minLength: 24)
-                HStack(spacing: 10) {
-                    Button { proposal = Scheduler.generate(store.data) } label: {
-                        Label("自动重排", systemImage: "sparkle")
-                            .font(.body.weight(.medium))
-                            .frame(maxWidth: .infinity, minHeight: 50)
-                            .background(Color(.secondarySystemGroupedBackground), in: Capsule())
-                            .contentShape(Capsule())
-                    }
-                    // Only while there is a reschedule to take back.
-                    if store.data.previousPlan != nil {
-                        Button { store.change { $0.undoReschedule() } } label: {
-                            Label("撤销", systemImage: "arrow.uturn.backward")
-                                .font(.subheadline)
-                                .padding(.horizontal, 16)
-                                .frame(minHeight: 50)
-                                .background(Color(.secondarySystemGroupedBackground), in: Capsule())
-                                .contentShape(Capsule())
-                        }
-                        .accessibilityLabel("撤销上次重排")
-                    }
+                Button { proposal = Scheduler.generate(store.data) } label: {
+                    Label("自动重排", systemImage: "sparkle")
+                        .font(.body.weight(.medium))
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                        .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 // Room for the round assistant button that sticks up out of the tab bar.
