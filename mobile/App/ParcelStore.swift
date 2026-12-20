@@ -65,7 +65,8 @@ final class ParcelStore: ObservableObject {
     }
 
     func start(_ mode: FocusMode, task: WorkTask? = nil) {
-        guard data.active == nil else { error = "请先处理当前计时"; return }
+        // A rest gives way to the next piece of work.
+        guard data.active == nil || data.active?.mode != .work else { error = "请先处理当前计时"; return }
         if let task, !data.subtasks(of: task).isEmpty || data.remaining(task) == 0 || isBlocked(task) {
             error = "请先完成前置任务，或检查剩余工作量"
             return
@@ -180,13 +181,22 @@ final class ParcelStore: ObservableObject {
         let now = Date()
         let seconds = Int(session.elapsed(at: now))
         change {
+            $0.active = nil
             if session.mode == .work && seconds >= 60 {
+                let end = min(now, session.deadline ?? now)
                 $0.records.append(FocusRecord(id: session.id, taskID: session.taskID, projectID: session.projectID,
                                               title: session.title, date: session.created, seconds: seconds,
-                                              endedAt: min(now, session.deadline ?? now)))
+                                              endedAt: end))
+                // Then a rest, with room to leave a note for next time.
+                $0.active = $0.rest(after: session, endedAt: end, now: now)
             }
-            $0.active = nil
         }
+    }
+
+    func setNextStep(_ text: String, project id: UUID) {
+        guard data.tasks.first(where: { $0.id == id }).map({ ($0.nextStep ?? "") != text.trimmingCharacters(in: .whitespacesAndNewlines) }) == true
+        else { return }
+        change { $0.setNextStep(text, project: id) }
     }
 
     private func updateNotification(oldID: UUID?) {

@@ -6,6 +6,20 @@ struct FocusView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var lastSession: FocusSession?
     @AppStorage(FocusSound.key) private var sound = FocusSound.off
+    /// 给下一次的自己, edited during a rest and saved to the project when the rest view goes away.
+    @State private var note = ""
+    @FocusState private var editingNote: Bool
+
+    private func project(of session: FocusSession) -> WorkTask? {
+        let id = session.projectID ?? store.data.projectID(of: session.taskID)
+        return store.data.tasks.first { $0.id == id }
+    }
+
+    private func saveNote() {
+        guard let session = store.data.active ?? lastSession, session.mode != .work,
+              let project = project(of: session) else { return }
+        store.setNextStep(note, project: project.id)
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -15,14 +29,18 @@ struct FocusView: View {
                         let total = Double(session.total)
                         let remaining = store.data.active == nil ? 0 : max(0, total - session.elapsed(at: context.date))
                         let left = Int(ceil(remaining))
+                        let resting = session.mode != .work
                         VStack(spacing: 12) {
-                            Text(session.title)
+                            Text(resting ? "休息一下" : session.title)
                                 .font(.title2.weight(.semibold))
                                 .multilineTextAlignment(.center)
+                            if resting, let project = project(of: session) {
+                                Text(project.title).font(.subheadline).foregroundStyle(.secondary)
+                            }
                             ZStack {
                                 Circle().strokeBorder(Orbital.ink.opacity(0.13), lineWidth: 11)
                                 Circle().trim(from: 0, to: remaining / total)
-                                    .stroke(Orbital.orange, style: StrokeStyle(lineWidth: 11, lineCap: .round))
+                                    .stroke(resting ? Orbital.mint : Orbital.orange, style: StrokeStyle(lineWidth: 11, lineCap: .round))
                                     .rotationEffect(.degrees(-90))
                                     .padding(5.5)
                                 Text(String(format: "%02d:%02d", left / 60, left % 60))
@@ -33,9 +51,29 @@ struct FocusView: View {
                             .aspectRatio(1, contentMode: .fit)
                             .frame(maxWidth: 255)
                             .accessibilityLabel("剩余 \(left / 60) 分钟 \(left % 60) 秒")
+                            if !resting, let last = store.data.nextStep(for: session.taskID) {
+                                NextStepCard(text: last.text, at: last.at)
+                            }
+                            if resting, project(of: session) != nil {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text("给下一次的自己（可不填）").font(.subheadline.weight(.semibold))
+                                    TextField("做到哪了，下次从哪开始", text: $note, axis: .vertical)
+                                        .lineLimit(3...6)
+                                        .focused($editingNote)
+                                        .padding(12)
+                                        .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
+                                        .onChange(of: note) {
+                                            if note.count > WorkTask.nextStepLimit { note = String(note.prefix(WorkTask.nextStepLimit)) }
+                                        }
+                                    Text("下次开始这个项目时，会显示在倒计时下面。").font(.caption).foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: 360)
+                            }
                         }
                         .frame(maxWidth: .infinity)
-                        .frame(minHeight: geometry.size.height * 0.66)
+                        .frame(minHeight: geometry.size.height * (resting ? 0.5 : 0.66))
+                        .padding(.top, resting ? 64 : 0)
+                        .padding(.bottom, resting ? 12 : 0)
                         VStack(spacing: 12) {
                             if left > 0 {
                                 Button { store.togglePause() } label: {
@@ -45,10 +83,11 @@ struct FocusView: View {
                                 .buttonStyle(.borderedProminent).tint(Orbital.mint).foregroundStyle(Orbital.ink)
                             }
                             Button {
+                                saveNote()
                                 store.finish()
                                 if store.data.active == nil { dismiss() }
                             } label: {
-                                Text("结束").frame(maxWidth: .infinity, minHeight: 32)
+                                Text(resting ? "结束休息" : "结束").frame(maxWidth: .infinity, minHeight: 32)
                             }
                             .buttonStyle(.bordered)
                         }
@@ -58,6 +97,13 @@ struct FocusView: View {
                     }
                 }
                 .padding(.horizontal, 24)
+            }
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("完成") { editingNote = false }
             }
         }
         .overlay(alignment: .topLeading) {
@@ -93,9 +139,16 @@ struct FocusView: View {
         .background(Orbital.paper.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .interactiveDismissDisabled()
-        .onChange(of: store.data.active, initial: true) { _, session in
-            if let session { lastSession = session }
+        .onChange(of: store.data.active, initial: true) { old, session in
+            guard let session else { return }
+            lastSession = session
+            // A rest just began: start from the note already saved for this project.
+            if session.mode != .work, old?.id != session.id {
+                note = project(of: session)?.nextStep ?? ""
+            }
         }
+        .onChange(of: editingNote) { if !editingNote { saveNote() } }
+        .onDisappear(perform: saveNote)
     }
 }
 
@@ -380,5 +433,29 @@ struct RecordEditor: View {
                 }
             }
         }
+    }
+}
+
+/// The note left during the last rest on this project, shown under the countdown.
+struct NextStepCard: View {
+    let text: String
+    let at: Date?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label("上次留给自己", systemImage: "text.bubble").font(.subheadline.weight(.semibold))
+                Spacer()
+                if let at {
+                    Text(at.formatted(.dateTime.month().day().hour().minute().locale(Locale(identifier: "zh_CN"))))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Text(text).font(.body).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(14)
+        .frame(maxWidth: 360)
+        .background(Orbital.mint.opacity(0.22), in: RoundedRectangle(cornerRadius: 14))
+        .accessibilityElement(children: .combine)
     }
 }

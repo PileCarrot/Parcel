@@ -44,8 +44,10 @@ struct TodayView: View {
                 Spacer(minLength: 24)
                 if let active = store.data.active {
                     let task = store.data.tasks.first { $0.id == active.taskID }
-                    featuredCard(at: context.date, task: task, title: task?.title ?? active.title, startsAt: nil,
-                                 minutes: active.total / 60, actionTitle: "返回倒计时", action: resumeFocus)
+                    featuredCard(at: context.date, task: task,
+                                 title: active.mode == .work ? task?.title ?? active.title : "休息一下", startsAt: nil,
+                                 minutes: active.total / 60, actionTitle: active.mode == .work ? "返回倒计时" : "返回休息",
+                                 action: resumeFocus)
                 } else if let night {
                     goodnightCard(night)
                 } else if let meal {
@@ -82,26 +84,12 @@ struct TodayView: View {
                     .padding(.top, 12)
                 }
                 Spacer(minLength: 24)
-                HStack(spacing: 10) {
-                    Button { proposal = Scheduler.generate(store.data) } label: {
-                        Label("自动重排", systemImage: "sparkle")
-                            .font(.body.weight(.medium))
-                            .frame(maxWidth: .infinity, minHeight: 50)
-                            .background(Color(.secondarySystemGroupedBackground), in: Capsule())
-                            .contentShape(Capsule())
-                    }
-                    // Only while there is a reschedule to take back.
-                    if store.data.previousPlan != nil {
-                        Button { store.change { $0.undoReschedule() } } label: {
-                            Label("撤销", systemImage: "arrow.uturn.backward")
-                                .font(.subheadline)
-                                .padding(.horizontal, 16)
-                                .frame(minHeight: 50)
-                                .background(Color(.secondarySystemGroupedBackground), in: Capsule())
-                                .contentShape(Capsule())
-                        }
-                        .accessibilityLabel("撤销上次重排")
-                    }
+                Button { proposal = Scheduler.generate(store.data) } label: {
+                    Label("自动重排", systemImage: "sparkle")
+                        .font(.body.weight(.medium))
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                        .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 // Room for the round assistant button that sticks up out of the tab bar.
@@ -178,6 +166,14 @@ struct TodayView: View {
             }
             .font(.footnote).foregroundStyle(.secondary)
             .padding(.top, 8)
+            // Coming back after a break: what was left for this time.
+            if store.data.active == nil, let last = store.data.nextStep(for: task?.id) {
+                Label(last.text, systemImage: "text.bubble")
+                    .font(.footnote)
+                    .lineLimit(2)
+                    .padding(.top, 6)
+                    .accessibilityLabel("上次留给自己：\(last.text)")
+            }
             Button(action: action) {
                 Label(actionTitle, systemImage: "arrow.up.right")
                     .labelStyle(TrailingIconLabelStyle())
