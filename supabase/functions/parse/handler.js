@@ -1,4 +1,4 @@
-import { SYSTEM, TASK_SYSTEM, STYLES, EMOJI, NUDGE } from "./prompt.js";
+import { SYSTEM, TASK_SYSTEM, PLAN_SYSTEM, STYLES, EMOJI, NUDGE } from "./prompt.js";
 
 export function systemFor(tone) {
   const {style, emoji, nudge} = tone ?? {};
@@ -75,7 +75,32 @@ function mealContext(value) {
   return {slots: value.slots, plans: mealDrafts(value.plans ?? [], 21)};
 }
 
-function context({taskVersion,text, now, focusMinutes, recentConversation = [], pendingTasks = [], mealContext: meals = null, pendingMeals = []}) {
+const scopes = ["week", "month", "year", "longTerm"];
+function planText(text) {
+  if (!string(text,60) || !text.trim() || /[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]/u.test(text)) throw Error();
+  return text.trim();
+}
+
+function planDrafts(items) {
+  if (!Array.isArray(items) || items.length > 30) throw Error();
+  return items.map(({scope,text}) => {
+    if (!scopes.includes(scope)) throw Error();
+    return {scope,text:planText(text)};
+  });
+}
+
+function planContext(goals = {}, pending = []) {
+  if (!goals || typeof goals !== "object" || Array.isArray(goals)) throw Error();
+  let count = 0;
+  const goalContext = {};
+  for (const [key,lines] of Object.entries(goals)) {
+    if (!scopes.includes(key) || !Array.isArray(lines) || (count += lines.length) > 30) throw Error();
+    goalContext[key] = lines.map(planText);
+  }
+  return {pendingPlans:planDrafts(pending), ...(count ? {goalContext} : {})};
+}
+
+function context({taskVersion,goalContext,pendingPlans,text, now, focusMinutes, recentConversation = [], pendingTasks = [], mealContext: meals = null, pendingMeals = []}) {
   if (!string(text,2000) || !text.trim() || !date(now) || !between(focusMinutes,180) ||
       !Array.isArray(recentConversation) || recentConversation.length > 12) throw Error();
   let remaining = 6000;
@@ -83,7 +108,7 @@ function context({taskVersion,text, now, focusMinutes, recentConversation = [], 
     if (!["user","assistant"].includes(role) || !string(text,2000) || (remaining -= [...text].length) < 0) throw Error();
     return {role,text};
   });
-  return {text,localTime:now,parcelTomorrow:parcelTomorrow(now),focusMinutes,recentConversation:history,pendingTasks:taskVersion===3 ? taskDrafts(pendingTasks) : drafts(pendingTasks),
+  return {...(taskVersion===4 ? planContext(goalContext,pendingPlans) : {}),text,localTime:now,parcelTomorrow:parcelTomorrow(now),focusMinutes,recentConversation:history,pendingTasks:[3,4].includes(taskVersion) ? taskDrafts(pendingTasks) : drafts(pendingTasks),
     mealContext:mealContext(meals),pendingMeals:mealDrafts(pendingMeals,8)};
 }
 
@@ -93,7 +118,7 @@ export async function handle(req, env, send = fetch) {
   if (req.method !== "POST") return reply(405);
   const authorization = req.headers.get("authorization") || "";
   if (!/^Bearer [^\s]+$/i.test(authorization)) return reply(401);
-  let input, system, extended;
+  let input, system, extended, version;
   try {
     let size = 0;
     const reader = req.body.getReader();
@@ -107,9 +132,11 @@ export async function handle(req, env, send = fetch) {
     }
     const payload = JSON.parse(raw + decoder.decode());
     input = context(payload);
-    extended = payload.taskVersion === 3;
+    version = payload.taskVersion;
+    extended = [3,4].includes(version);
     system = systemFor(payload.tone);
     if (extended) system = TASK_SYSTEM + system.slice(SYSTEM.length);
+    if (version === 4) system += PLAN_SYSTEM;
   } catch { return reply(400); }
   const key = env("DEEPSEEK_API_KEY");
   if (!key) return reply(503);
@@ -138,9 +165,9 @@ export async function handle(req, env, send = fetch) {
     stage = "invalid_output";
     const choice = (await response.json()).choices[0];
     if (choice.finish_reason !== "stop") return failure(502,stage);
-    const {tasks,meals=[],reply:message,needsClarification=false} = JSON.parse(choice.message.content);
+    const {tasks,meals=[],plans=[],reply:message,needsClarification=false} = JSON.parse(choice.message.content);
     if (!string(message,2000) || typeof needsClarification !== "boolean") return failure(502,stage);
-    return reply(200,{...(extended ? {taskVersion:3} : {}),tasks:extended ? taskDrafts(tasks) : drafts(tasks),meals:mealDrafts(meals ?? [],8),reply:message,needsClarification,contextVersion:2});
+    return reply(200,{...(version===4 ? {plans:planDrafts(plans)} : {}),...(extended ? {taskVersion:version} : {}),tasks:extended ? taskDrafts(tasks) : drafts(tasks),meals:mealDrafts(meals ?? [],8),reply:message,needsClarification,contextVersion:2});
   } catch (error) {
     if (error?.name==="TimeoutError") return failure(504,"timeout");
     return failure(stage==="quota" ? 503 : 502,stage);

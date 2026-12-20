@@ -10,6 +10,12 @@
 
 ## 当前状态（2026-12-20）
 
+### 计划和目标接入 AI（ai-plan-goals）
+
+从 main cd25f94 开分支。客户端使用 taskVersion 4，contextVersion 保持 2。先经所有者同意部署 parse，再安装新版客户端做登录联调。旧客户端仍可用旧协议。尚未部署、推送或合并，无数据库变更。
+
+只发送本周、本月、今年和三到五年未勾选的条目，空时省略 goalContext。四组上限合计 30 条，year 没有年份参数，因此明年、后年仍在日历手动管理。计划草稿可继续修改或逐条去掉，确认才保存。
+
 ### AI 任务字段（ai-task-fields）
 
 基于 main 374ae6f。新版客户端发送 taskVersion 3，需配套部署 parse 后再安装。旧客户端沿用原有协议。已发布 parse 第 4 版并推送 ai-task-fields 分支。配套 iOS 客户端在 iPhone 16e 模拟器完成真实联调。未改数据库。
@@ -47,26 +53,7 @@
 - 日历页顶部切换「日 / 周 / 月 / 年」。「日」是原来的按小时日视图。「周」「月」有左右箭头翻周、翻月，左上角「本周 / 本月」回到当前。「年」依次是今年、明年、后年的目标（例如 2026、2027、2028），最后是三到五年的目标。
 - 每条只占一行（最多 60 字）。一周、一个月最多 10 条，年度和三到五年各最多 5 条。可以打勾、点一条改、左滑删。周视图上方会显示这个月的计划，月视图上方显示今年的目标，方便对照。都可以不填。
 - 数据在 `ParcelData.planItems`（`PlanItem`：scope、period、text、done）。旧备份没有这个字段，读进来是空的。一周从哪天开始跟系统设置走。
-- **AI 部分还没做，留给 GPT**，见下方「交给 GPT：计划和目标接入 AI」。
-
-#### 交给 GPT：计划和目标接入 AI
-
-客户端已经准备好的：`ParcelData.goalContext(now:)` 返回 `GoalContext`，编码后是：
-
-```json
-{"longTerm": ["…"], "year": ["…"], "month": ["…"], "week": ["…"]}
-```
-
-只含没打勾的条目，每条最多 60 字，四组加起来最多 30 条。写入用 `addPlanItem(_:scope:at:)`（满了返回 false，超长自动截断），scope 是 `week / month / year / longTerm`。
-
-要做的：
-
-1. **把目标发给模型**：`GatewayAIService.Request` 加一个可选字段（建议叫 `goalContext`），`backend/server.py` 和 `supabase/functions/parse/handler.js` 接受并校验它（长度、条数同上），再放进提示词。空的就不发。
-2. **提示词怎么用**：目标是用户自己写下的方向，用来给建议和排先后的时候做参照（比如年度目标是拿到某个 offer，就优先建议跟它有关的事）。不要拿目标去批评用户、不要每次都提、不要因为目标替用户新增任务；跟目标无关的事照常处理。这和「计划没完成不算失败」的原则一致。
-3. **让 AI 加计划**：用户说「这周要把作品集排完」这类话时，草稿里可以带计划条目（建议新字段 `plans: [{scope, text}]`），和任务草稿一样先显示在确认卡上，用户确认后客户端调用 `addPlanItem`。满了要在回复里说明。
-4. 改了协议要更新版本号和两端测试（cloud `npm test`、backend `python3 -m unittest`），并重新生成 `prompt.js`（`backend/generate_prompt.py`）。云端部署前先问项目所有者。
-
-客户端界面（确认卡上怎么显示计划条目）如果 GPT 不方便改，可以留一句说明，再交回给 Claude。
+- AI 接入见上方「计划和目标接入 AI」。
 
 ### 自动休息和「给下一次的自己」（next-step-note）
 
@@ -164,6 +151,14 @@ Supabase 已部署任务与 Branch 节点同步、每日额度和 parse v2 协�
 ---
 
 ## 日志
+
+### 2026-12-20｜计划和目标接入助手（ai-plan-goals）
+
+- 本地和云端网关校验 goalContext、pendingPlans 和 plans，每条最多 60 个 Unicode 码点。重新生成 prompt.js。目标仅用于相关建议，避免指责或自动创建任务。
+- 确认卡支持计划与任务、饮食混合。预览按实际占用（含已勾选）过滤满额条目并提示，确认时按草稿日期调用 addPlanItem 再检查。
+- cloud npm test 14 项、backend python3 -m unittest 9 项、Swift CoreChecks 和全量类型检查通过。Xcode 通用 arm64 模拟器构建通过（当前环境 SwiftUI 宏需临时 -Xfrontend -disable-sandbox，未改项目设置）。模拟器服务不可用，未实机点测或调用真实模型。
+- 待批准后部署 parse，验证建议不新增任务、继续修改、取消、满额及混合确认。
+
 
 ### 2026-12-20｜Claude Code：导入文件和私人数据（分支 `import-tasks`）
 

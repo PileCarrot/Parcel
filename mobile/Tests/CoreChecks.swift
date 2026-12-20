@@ -268,6 +268,11 @@ struct CoreChecks {
         let context = data.goalContext(now: sunday, calendar: calendar)
         precondition(context.week.count == PlanScope.week.limit - 1 && context.week.first == "改过的")
         precondition(context.longTerm == ["拿到设计岗 offer"] && context.year.isEmpty && !context.isEmpty)
+        let proposal = TaskParseResponse(plans: [.init(scope: .week, text: "写作"), .init(scope: .year, text: "学习")],
+                                         tasks: [], reply: "确认")
+        let preview = try proposal.availablePlans(in: data, at: sunday, calendar: calendar)
+        precondition(preview.items.map { $0.scope } == [.year] && preview.notice.contains("周计划已满"))
+        precondition(data.planItems(.year, at: sunday, calendar: calendar).isEmpty)
         data.editPlanItem(first.id, text: "")
         precondition(data.planItems(.week, at: monday, calendar: calendar).count == PlanScope.week.limit - 1)
 

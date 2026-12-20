@@ -125,6 +125,33 @@ struct TaskParseResponse: Codable {
         let note: String?
     }
 
+    struct PlanDraft: Codable, Equatable {
+        let scope: PlanScope
+        let text: String
+    }
+
+    var plans: [PlanDraft]? = nil
+
+    func availablePlans(in data: ParcelData, at date: Date, calendar: Calendar = .current) throws
+        -> (items: [PlanDraft], notice: String) {
+        let drafts = plans ?? []
+        guard drafts.count <= 30 else { throw AIError.invalidDraft }
+        var items: [PlanDraft] = []
+        var skipped: [String] = []
+        for draft in drafts {
+            let scope = draft.scope
+            guard !draft.text.isEmpty, draft.text.unicodeScalars.count <= 60,
+                  ParcelData.planLine(draft.text) == draft.text else { throw AIError.invalidDraft }
+            let used = data.planItems(scope, at: date, calendar: calendar).count
+            if used + items.filter({ $0.scope == scope }).count >= scope.limit {
+                skipped.append("\(scope.label)已满，未加入「\(draft.text)」。")
+            } else {
+                items.append(draft)
+            }
+        }
+        return (items, skipped.joined(separator: "\n"))
+    }
+
     var taskVersion: Int? = nil
     let tasks: [Draft]
     /// Missing from gateways that predate meal plans.
@@ -265,7 +292,9 @@ protocol AIService {
 struct GatewayAIService: AIService {
     private struct Request: Encodable {
         let text: String
-        let taskVersion = 3
+        let taskVersion = 4
+        let goalContext: GoalContext?
+        let pendingPlans: [TaskParseResponse.PlanDraft]
         let focusMinutes: Int
         let now: String
         let recentConversation: [ConversationTurn]
@@ -274,6 +303,8 @@ struct GatewayAIService: AIService {
         let pendingMeals: [TaskParseResponse.MealDraft]
         let tone: AssistantTone?
     }
+    var goals = GoalContext()
+    var pendingPlans: [TaskParseResponse.PlanDraft] = []
     var accessToken: String? = nil
     var tone: AssistantTone? = nil
     func parse(_ text: String, focusMinutes: Int, now: Date = .now, history: [ConversationTurn], pending: [TaskParseResponse.Draft],
@@ -296,7 +327,7 @@ struct GatewayAIService: AIService {
         request.httpMethod = "POST"
         request.timeoutInterval = 55
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(Request(text: text, focusMinutes: focusMinutes, now: format.string(from: now), recentConversation: ConversationTurn.recent(history), pendingTasks: pending, mealContext: meals, pendingMeals: pendingMeals, tone: tone))
+        request.httpBody = try JSONEncoder().encode(Request(text: text, goalContext: goals.isEmpty ? nil : goals, pendingPlans: pendingPlans, focusMinutes: focusMinutes, now: format.string(from: now), recentConversation: ConversationTurn.recent(history), pendingTasks: pending, mealContext: meals, pendingMeals: pendingMeals, tone: tone))
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw AIError.unavailable }
         if http.statusCode == 401 { throw AIError.login }
@@ -311,7 +342,7 @@ struct GatewayAIService: AIService {
         if http.statusCode == 504 { throw AIError.timeout }
         guard http.statusCode == 200 else { throw AIError.unavailable }
         let result = try JSONDecoder().decode(TaskParseResponse.self, from: data)
-        guard result.taskVersion == 3, result.contextVersion == 2 else { throw AIError.outdatedGateway }
+        guard result.taskVersion == 4, result.contextVersion == 2 else { throw AIError.outdatedGateway }
         return result
 
     }

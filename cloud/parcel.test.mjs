@@ -164,3 +164,33 @@ test('provider errors are distinguishable without returning private data',async(
     assert.deepEqual(await res.json(),{error:502,code});
   }
 });
+
+test('v4 goals, follow-ups, limits and legacy isolation', async () => {
+  const plans = [{scope:'longTerm',text:'学习'}];
+  const goals = {week:Array(10).fill('🌱'.repeat(60)), month:Array(10).fill('读书'),
+    year:Array(5).fill('设计'),longTerm:Array(5).fill('写作')};
+  let sent, output = plans;
+  const send = async (url,opts) => {
+    if (url.endsWith('parcel_reserve_v1')) return Response.json(true);
+    sent = JSON.parse(JSON.parse(opts.body).messages[1].content);
+    return Response.json({choices:[{finish_reason:'stop',message:{
+      content:JSON.stringify({tasks:[],plans:output,reply:'确认'})}}]});
+  };
+  const run = fields => handle(request({...input,taskVersion:4,pendingPlans:plans,...fields}),env,send);
+  const result = await (await run({goalContext:goals})).json();
+  assert.equal(result.taskVersion,4);
+  assert.deepEqual(result.plans,plans);
+  assert.deepEqual(sent.goalContext,goals);
+  assert.deepEqual(sent.pendingPlans,plans);
+  await run({goalContext:{week:[]}});
+  assert.ok(!('goalContext' in sent));
+  for (const goalContext of [null,[],{x:[]},{year:[' ']},{month:['x'.repeat(61)]},
+    {...goals,year:[...goals.year,'extra']}]) {
+    assert.equal((await run({goalContext})).status,400);
+  }
+  assert.ok(!('plans' in await (await run({taskVersion:3})).json()));
+  assert.ok(!('pendingPlans' in sent));
+  output = [{scope:'tomorrow',text:'x'}];
+  assert.equal((await run({})).status,502);
+  assert.equal((await run({pendingPlans:output})).status,400);
+});

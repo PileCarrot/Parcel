@@ -1103,7 +1103,9 @@ extension ParcelData {
     /// What the user is working toward right now, for the assistant's replies and suggestions.
     func goalContext(now: Date = .now, calendar: Calendar = .current) -> GoalContext {
         func open(_ scope: PlanScope) -> [String] {
-            planItems(scope, at: now, calendar: calendar).filter { !$0.done }.map(\.text)
+            planItems(scope, at: now, calendar: calendar).filter { !$0.done }.prefix(scope.limit).map {
+                String($0.text.unicodeScalars.prefix(PlanItem.textLimit))
+            }
         }
         return GoalContext(longTerm: open(.longTerm), year: open(.year), month: open(.month), week: open(.week))
     }

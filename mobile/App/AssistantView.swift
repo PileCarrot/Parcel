@@ -8,6 +8,9 @@ struct AssistantView: View {
     @State private var pending: [WorkTask] = []
     @State private var originalTasks: [WorkTask] = []
     @State private var pendingDrafts: [TaskParseResponse.Draft] = []
+    @State private var pendingPlans: [TaskParseResponse.PlanDraft] = []
+    @State private var planDate = Date.now
+    private var hasDrafts: Bool { !pending.isEmpty || !pendingMeals.isEmpty || !pendingPlans.isEmpty }
     @State private var pendingMeals: [MealChange] = []
     @State private var history: [ConversationTurn] = []
     @State private var needsClarification = false
@@ -117,7 +120,7 @@ struct AssistantView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(messages) { bubble($0) }
                         if busy { ProgressView("正在解析…") }
-                        if !pending.isEmpty || !pendingMeals.isEmpty { confirmationCard }
+                        if hasDrafts { confirmationCard }
                         if messages.count == 1 {
                             VStack(alignment: .leading, spacing: 8) {
                                 ForEach(suggestions, id: \.self) { text in
@@ -165,7 +168,7 @@ struct AssistantView: View {
 
     private var inputBar: some View {
         HStack(spacing: 10) {
-            TextField(pending.isEmpty && pendingMeals.isEmpty ? "说说你的安排…" : "继续补充或修改…", text: $draft, axis: .vertical)
+            TextField(!hasDrafts ? "说说你的安排…" : "继续补充或修改…", text: $draft, axis: .vertical)
                 .lineLimit(1...4)
                 .focused($typing)
                 .padding(.horizontal, 14).padding(.vertical, 10)
@@ -223,14 +226,22 @@ struct AssistantView: View {
         }
         pending.remove(at: index)
         pendingDrafts.remove(at: index)
-        if pending.isEmpty && pendingMeals.isEmpty { needsClarification = false }
+        if !hasDrafts { needsClarification = false }
     }
 
     private var confirmationCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(pendingMeals.isEmpty ? "待确认任务" : pending.isEmpty ? "待确认饮食计划" : "待确认").font(.headline)
+            Text(!pendingPlans.isEmpty ? "待确认" : pendingMeals.isEmpty ? "待确认任务" : pending.isEmpty ? "待确认饮食计划" : "待确认").font(.headline)
             Text(needsClarification ? "请先回答上面的问题。" : "你可以继续补充或修改。")
                 .font(.caption).foregroundStyle(.secondary)
+            ForEach(Array(pendingPlans.enumerated()), id: \.offset) { index, plan in
+                HStack {
+                    Text(plan.scope.label).font(.caption).foregroundStyle(.secondary)
+                    Text(plan.text)
+                    Spacer()
+                    removeButton { pendingPlans.remove(at: index) }
+                }
+            }
             ForEach(pendingMeals) { change in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: "fork.knife").font(.caption).foregroundStyle(CalendarView.mealAccent)
@@ -263,12 +274,19 @@ struct AssistantView: View {
                     messages.append(Message(fromUser: false, text: "任务列表已变化，请重新发送要求，核对最新草稿。"))
                     return
                 }
+                let plans = pendingPlans
+                var skipped: [String] = []
                 if store.change({ data in
+                    for plan in plans where !data.addPlanItem(plan.text, scope: plan.scope, at: planDate) {
+                        skipped.append("\(plan.scope.label)已满，未加入「\(plan.text)」。")
+                    }
                     data.confirmDrafts(tasks: tasks, meals: meals)
                 }) {
                     resetBatch()
+                    for notice in skipped { messages.append(Message(fromUser: false, text: notice)) }
+                    if tasks.isEmpty && meals.isEmpty && skipped.count == plans.count { return }
                     if tasks.isEmpty {
-                        messages.append(Message(fromUser: false, text: "饮食计划已保存，到饭点时会显示在卡片上。"))
+                        messages.append(Message(fromUser: false, text: !plans.isEmpty ? (skipped.isEmpty ? "已保存。" : "其余确认项已保存。") : "饮食计划已保存，到饭点时会显示在卡片上。"))
                     } else {
                         messages.append(Message(fromUser: false, text: "已保存。请在排程预览中确认是否应用新计划；取消预览不会删除新任务。"))
                         showPreview = true
@@ -314,6 +332,7 @@ struct AssistantView: View {
         originalTasks = []
         pendingDrafts = []
         pendingMeals = []
+        pendingPlans = []
         history = []
         needsClarification = false
     }
@@ -333,9 +352,11 @@ struct AssistantView: View {
             do {
                 let token = local ? nil : try await login.access()
                 let preferences = AssistantPreferences.load()
-                let service = GatewayAIService(accessToken: token, tone: preferences.tone)
+                let now = Date.now
+                let service = GatewayAIService(goals: store.data.goalContext(now: now), pendingPlans: pendingPlans,
+                                               accessToken: token, tone: preferences.tone)
                 let calendar = Calendar.current
-                let result = try await service.parse(text, focusMinutes: store.data.settings.work, now: .now,
+                let result = try await service.parse(text, focusMinutes: store.data.settings.work, now: now,
                                                      history: history, pending: pendingDrafts,
                                                      meals: MealChange.context(store.data, now: .now, calendar: calendar),
                                                      pendingMeals: pendingMeals.map { $0.draft(calendar: calendar) })
@@ -343,13 +364,19 @@ struct AssistantView: View {
                 let updatedMeals = try result.validatedMeals(store.data.settings, calendar: calendar)
                 // A clarification must not silently replace a previously visible draft.
                 needsClarification = result.needsClarification ?? false
+                var reply = result.reply.isEmpty ? "请确认解析结果。" : result.reply
                 if !needsClarification {
+                    let available = try result.availablePlans(in: store.data, at: now, calendar: calendar)
+                    pendingPlans = available.items
+                    planDate = now
+                    if !available.notice.isEmpty {
+                        reply = (!available.items.isEmpty || !updatedTasks.isEmpty || !updatedMeals.isEmpty ? reply + "\n" : "") + available.notice
+                    }
                     originalTasks = store.data.tasks
                     pending = updatedTasks
                     pendingDrafts = result.tasks
                     pendingMeals = updatedMeals
                 }
-                let reply = result.reply.isEmpty ? "请确认解析结果。" : result.reply
                 history = ConversationTurn.recent(history + [
                     ConversationTurn(role: .user, text: text),
                     ConversationTurn(role: .assistant, text: reply)
