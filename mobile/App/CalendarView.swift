@@ -84,7 +84,7 @@ struct CalendarView: View {
     @State private var mode = Mode.day
     let start: (WorkTask) -> Void
 
-    enum Mode: String, CaseIterable { case day = "日", week = "周", month = "月", goals = "目标" }
+    enum Mode: String, CaseIterable { case day = "日", week = "周", month = "月", goals = "年" }
 
     private let hourHeight: CGFloat = 56
     private let gutter: CGFloat = 48
@@ -442,10 +442,24 @@ struct PlansView: View {
     @EnvironmentObject private var store: ParcelStore
     let scopes: [PlanScope]
     @Binding var day: Date
-    @State private var drafts: [PlanScope: String] = [:]
+    @State private var drafts: [String: String] = [:]
     @State private var editing: PlanItem?
     @State private var editText = ""
-    @FocusState private var adding: PlanScope?
+    @FocusState private var adding: String?
+
+    /// One section of the page: a scope in one period.
+    struct Slot: Identifiable {
+        let scope: PlanScope
+        let date: Date
+        var id: String { "\(scope.rawValue)-\(date.timeIntervalSince1970)" }
+    }
+
+    /// The 年 page: this year and the next two, then 3–5 years. Week and month follow the arrows.
+    private var slots: [Slot] {
+        guard scopes.count > 1 else { return [Slot(scope: main, date: day)] }
+        let years = (0..<3).compactMap { calendar.date(byAdding: .year, value: $0, to: .now) }
+        return years.map { Slot(scope: .year, date: $0) } + [Slot(scope: .longTerm, date: .now)]
+    }
 
     private var calendar: Calendar { .current }
     private var main: PlanScope { scopes[0] }
@@ -468,8 +482,8 @@ struct PlansView: View {
                     }
                 }
             }
-            ForEach(scopes) { scope in
-                section(scope)
+            ForEach(slots) { slot in
+                section(slot)
             }
         }
         .listStyle(.insetGrouped)
@@ -496,11 +510,9 @@ struct PlansView: View {
         .foregroundStyle(Orbital.ink)
     }
 
-    /// The goals page always shows this year; week and month follow the arrows.
-    private var date: Date { scopes.count > 1 ? .now : day }
-
-    private func section(_ scope: PlanScope) -> some View {
-        let items = store.data.planItems(scope, at: date)
+    private func section(_ slot: Slot) -> some View {
+        let scope = slot.scope
+        let items = store.data.planItems(scope, at: slot.date)
         let room = scope.limit - items.count
         return Section {
             ForEach(items) { item in
@@ -526,27 +538,27 @@ struct PlansView: View {
             if room > 0 {
                 HStack(spacing: 12) {
                     Image(systemName: "plus").foregroundStyle(.secondary).frame(width: 22)
-                    TextField(placeholder(scope), text: Binding(get: { drafts[scope] ?? "" }, set: { drafts[scope] = $0 }))
-                        .focused($adding, equals: scope)
+                    TextField(placeholder(slot), text: Binding(get: { drafts[slot.id] ?? "" }, set: { drafts[slot.id] = $0 }))
+                        .focused($adding, equals: slot.id)
                         .submitLabel(.done)
-                        .onSubmit { add(scope) }
+                        .onSubmit { add(slot) }
                 }
             }
         } header: {
-            Text(scopes.count > 1 || scope.component == .year ? headerLabel(scope) : scope.label)
+            Text(scopes.count > 1 ? headerLabel(slot) : scope.label)
         } footer: {
             Text(room > 0 ? "一条一行，还能加 \(room) 条。点一条可以改，左滑删除。" : "已经 \(scope.limit) 条了，挑最重要的就好。")
         }
     }
 
-    private func add(_ scope: PlanScope) {
-        let text = drafts[scope] ?? ""
+    private func add(_ slot: Slot) {
+        let text = drafts[slot.id] ?? ""
         var added = false
-        _ = store.change { added = $0.addPlanItem(text, scope: scope, at: date) }
+        _ = store.change { added = $0.addPlanItem(text, scope: slot.scope, at: slot.date) }
         guard added else { return }
-        drafts[scope] = ""
+        drafts[slot.id] = ""
         // Keep the field open for the next line while there is room.
-        if store.data.planItems(scope, at: date).count < scope.limit { adding = scope }
+        if store.data.planItems(slot.scope, at: slot.date).count < slot.scope.limit { adding = slot.id }
     }
 
     private func move(_ amount: Int) {
@@ -555,17 +567,18 @@ struct PlansView: View {
         withAnimation { day = calendar.startOfDay(for: moved) }
     }
 
-    private func placeholder(_ scope: PlanScope) -> String {
-        switch scope {
+    private func placeholder(_ slot: Slot) -> String {
+        switch slot.scope {
         case .week: "这周想做成的一件事"
         case .month: "这个月想做成的一件事"
-        case .year: "今年的目标，比如 拿到某个 offer"
+        case .year: calendar.isDate(slot.date, equalTo: .now, toGranularity: .year)
+            ? "今年的目标，比如 拿到某个 offer" : "这一年想做成的事"
         case .longTerm: "三到五年后想成为什么样"
         }
     }
 
-    private func headerLabel(_ scope: PlanScope) -> String {
-        scope == .year ? "\(calendar.component(.year, from: .now)) 年目标" : "三到五年"
+    private func headerLabel(_ slot: Slot) -> String {
+        slot.scope == .year ? "\(calendar.component(.year, from: slot.date)) 年目标" : "三到五年"
     }
 
     /// "12月14日 – 12月20日" or "2026年12月".
