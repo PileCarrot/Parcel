@@ -81,7 +81,10 @@ struct CalendarView: View {
     @State private var meal: Meals.Item?
     @State private var planning: Meals.Item?
     @State private var proposal: SchedulePreview?
+    @State private var mode = Mode.day
     let start: (WorkTask) -> Void
+
+    enum Mode: String, CaseIterable { case day = "日", week = "周", month = "月", goals = "年" }
 
     private let hourHeight: CGFloat = 56
     private let gutter: CGFloat = 48
@@ -89,28 +92,28 @@ struct CalendarView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            weekStrip
-            Divider()
-            ScrollViewReader { proxy in
-                ScrollView {
-                    TimelineView(.periodic(from: .now, by: 60)) { context in
-                        grid(now: context.date)
-                    }
-                    .padding(.bottom, 24)
-                }
-                // Wait one layout pass, or there is nothing to scroll to yet.
-                .task(id: day) {
-                    try? await Task.sleep(for: .milliseconds(80))
-                    withAnimation { proxy.scrollTo(scrollHour, anchor: .top) }
-                }
+            Picker("视图", selection: $mode) {
+                ForEach(Mode.allCases, id: \.self) { Text($0.rawValue) }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 6)
+            switch mode {
+            case .day: dayView
+            case .week: PlansView(scopes: [.week], day: $day)
+            case .month: PlansView(scopes: [.month], day: $day)
+            case .goals: PlansView(scopes: [.year, .longTerm], day: $day)
             }
         }
-        .navigationTitle(monthLabel)
+        .navigationTitle(mode == .day ? monthLabel : "计划")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                Button("今天") { withAnimation { day = calendar.startOfDay(for: .now) } }
-                    .disabled(calendar.isDateInToday(day))
+                Button(mode == .week ? "本周" : mode == .month ? "本月" : "今天") {
+                    withAnimation { day = calendar.startOfDay(for: .now) }
+                }
+                .disabled(isCurrent)
+                .opacity(mode == .goals ? 0 : 1)
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button("自动重排", systemImage: "sparkle") { proposal = Scheduler.generate(store.data) }
@@ -136,6 +139,36 @@ struct CalendarView: View {
             if let plan = item.plan { Text("计划吃：\(plan.dish)") }
         }
         .sheet(item: $planning) { MealPlanEditor(item: $0) }
+    }
+
+    private var dayView: some View {
+        VStack(spacing: 0) {
+            weekStrip
+            Divider()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    TimelineView(.periodic(from: .now, by: 60)) { context in
+                        grid(now: context.date)
+                    }
+                    .padding(.bottom, 24)
+                }
+                // Wait one layout pass, or there is nothing to scroll to yet.
+                .task(id: day) {
+                    try? await Task.sleep(for: .milliseconds(80))
+                    withAnimation { proxy.scrollTo(scrollHour, anchor: .top) }
+                }
+            }
+        }
+    }
+
+    /// Whether `day` is already in the current day, week or month for the view shown.
+    private var isCurrent: Bool {
+        switch mode {
+        case .day: calendar.isDateInToday(day)
+        case .week: calendar.isDate(day, equalTo: .now, toGranularity: .weekOfYear)
+        case .month: calendar.isDate(day, equalTo: .now, toGranularity: .month)
+        case .goals: true
+        }
     }
 
     // MARK: Week strip
@@ -400,5 +433,160 @@ struct MealPlanEditor: View {
 
     private func save(dish: String) {
         if store.change({ $0.setMealPlan(item.slot.id, day: item.day, dish: dish, note: note) }) { dismiss() }
+    }
+}
+
+/// Week plan, month plan, or this year's and 3–5 year goals: a few one-line items each, written by hand.
+/// The week view also shows the month's plan, and the month view the year's goals, for reference.
+struct PlansView: View {
+    @EnvironmentObject private var store: ParcelStore
+    let scopes: [PlanScope]
+    @Binding var day: Date
+    @State private var drafts: [String: String] = [:]
+    @State private var editing: PlanItem?
+    @State private var editText = ""
+    @FocusState private var adding: String?
+
+    /// One section of the page: a scope in one period.
+    struct Slot: Identifiable {
+        let scope: PlanScope
+        let date: Date
+        var id: String { "\(scope.rawValue)-\(date.timeIntervalSince1970)" }
+    }
+
+    /// The 年 page: this year and the next two, then 3–5 years. Week and month follow the arrows.
+    private var slots: [Slot] {
+        guard scopes.count > 1 else { return [Slot(scope: main, date: day)] }
+        let years = (0..<3).compactMap { calendar.date(byAdding: .year, value: $0, to: .now) }
+        return years.map { Slot(scope: .year, date: $0) } + [Slot(scope: .longTerm, date: .now)]
+    }
+
+    private var calendar: Calendar { .current }
+    private var main: PlanScope { scopes[0] }
+    /// The longer plan shown above, read-only, so the short one can be checked against it.
+    private var above: PlanScope? { main == .week ? .month : main == .month ? .year : nil }
+
+    var body: some View {
+        List {
+            if main.component != .year, main != .longTerm, scopes.count == 1 {
+                Section { periodSwitcher }
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
+            }
+            if let above, !store.data.planItems(above, at: day).isEmpty {
+                Section(above == .month ? "这个月" : "今年") {
+                    ForEach(store.data.planItems(above, at: day)) { item in
+                        Label(item.text, systemImage: item.done ? "checkmark.circle.fill" : "circle")
+                            .font(.subheadline)
+                            .foregroundStyle(item.done ? .secondary : Orbital.ink)
+                    }
+                }
+            }
+            ForEach(slots) { slot in
+                section(slot)
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollDismissesKeyboard(.interactively)
+        .alert("改一下", isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } }), presenting: editing) { item in
+            TextField("内容", text: $editText)
+            Button("保存") { _ = store.change { $0.editPlanItem(item.id, text: editText) } }
+            Button("删除", role: .destructive) { _ = store.change { $0.removePlanItem(item.id) } }
+            Button("取消", role: .cancel) {}
+        }
+    }
+
+    private var periodSwitcher: some View {
+        HStack {
+            Button { move(-1) } label: { Image(systemName: "chevron.left").padding(10) }
+                .accessibilityLabel(main == .week ? "上一周" : "上个月")
+            Spacer()
+            Text(periodLabel(main)).font(.headline)
+            Spacer()
+            Button { move(1) } label: { Image(systemName: "chevron.right").padding(10) }
+                .accessibilityLabel(main == .week ? "下一周" : "下个月")
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Orbital.ink)
+    }
+
+    private func section(_ slot: Slot) -> some View {
+        let scope = slot.scope
+        let items = store.data.planItems(scope, at: slot.date)
+        let room = scope.limit - items.count
+        return Section {
+            ForEach(items) { item in
+                HStack(spacing: 12) {
+                    Button { _ = store.change { $0.togglePlanItem(item.id) } } label: {
+                        Image(systemName: item.done ? "checkmark.circle.fill" : "circle")
+                            .font(.title3)
+                            .foregroundStyle(item.done ? Orbital.mint : .secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(item.done ? "标为没完成" : "标为完成")
+                    Text(item.text)
+                        .strikethrough(item.done)
+                        .foregroundStyle(item.done ? .secondary : Orbital.ink)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .onTapGesture { editText = item.text; editing = item }
+                }
+                .swipeActions {
+                    Button("删除", role: .destructive) { _ = store.change { $0.removePlanItem(item.id) } }
+                }
+            }
+            if room > 0 {
+                HStack(spacing: 12) {
+                    Image(systemName: "plus").foregroundStyle(.secondary).frame(width: 22)
+                    TextField(placeholder(slot), text: Binding(get: { drafts[slot.id] ?? "" }, set: { drafts[slot.id] = $0 }))
+                        .focused($adding, equals: slot.id)
+                        .submitLabel(.done)
+                        .onSubmit { add(slot) }
+                }
+            }
+        } header: {
+            Text(scopes.count > 1 ? headerLabel(slot) : scope.label)
+        } footer: {
+            Text(room > 0 ? "一条一行，还能加 \(room) 条。点一条可以改，左滑删除。" : "已经 \(scope.limit) 条了，挑最重要的就好。")
+        }
+    }
+
+    private func add(_ slot: Slot) {
+        let text = drafts[slot.id] ?? ""
+        var added = false
+        _ = store.change { added = $0.addPlanItem(text, scope: slot.scope, at: slot.date) }
+        guard added else { return }
+        drafts[slot.id] = ""
+        // Keep the field open for the next line while there is room.
+        if store.data.planItems(slot.scope, at: slot.date).count < slot.scope.limit { adding = slot.id }
+    }
+
+    private func move(_ amount: Int) {
+        guard let component = main.component,
+              let moved = calendar.date(byAdding: component, value: amount, to: day) else { return }
+        withAnimation { day = calendar.startOfDay(for: moved) }
+    }
+
+    private func placeholder(_ slot: Slot) -> String {
+        switch slot.scope {
+        case .week: "这周想做成的一件事"
+        case .month: "这个月想做成的一件事"
+        case .year: calendar.isDate(slot.date, equalTo: .now, toGranularity: .year)
+            ? "今年的目标，比如 拿到某个 offer" : "这一年想做成的事"
+        case .longTerm: "三到五年后想成为什么样"
+        }
+    }
+
+    private func headerLabel(_ slot: Slot) -> String {
+        slot.scope == .year ? "\(calendar.component(.year, from: slot.date)) 年目标" : "三到五年"
+    }
+
+    /// "12月14日 – 12月20日" or "2026年12月".
+    private func periodLabel(_ scope: PlanScope) -> String {
+        guard let component = scope.component, let interval = calendar.dateInterval(of: component, for: day) else { return "" }
+        if scope == .month { return "\(calendar.component(.year, from: day))年\(calendar.component(.month, from: day))月" }
+        let last = interval.end.addingTimeInterval(-1)
+        func short(_ date: Date) -> String { "\(calendar.component(.month, from: date))月\(calendar.component(.day, from: date))日" }
+        return "\(short(interval.start)) – \(short(last))"
     }
 }

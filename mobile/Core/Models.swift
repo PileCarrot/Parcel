@@ -159,7 +159,7 @@ struct Settings: Codable, Equatable {
     var longRest = 15
     var breakMinutes = 5
     var availableFrom = 9 * 60
-    var availableUntil = 21 * 60
+    var availableUntil = 22 * 60
     var preferredEnergy = Energy.medium
 
     /// Daily windows. Empty means the single range availableFrom–availableUntil.
@@ -293,6 +293,8 @@ struct ParcelData: Codable, Equatable {
     var sleepDeferral: SleepDeferral?
     /// 我的说明书: the user's own notes on what helps them, at most `manualLimit` characters.
     var manual: String?
+    /// Week and month plans, this year's goals and 3–5 year goals. Nil in backups made before plans existed.
+    var planItems: [PlanItem]?
 
     static let manualLimit = 800
 
@@ -698,6 +700,10 @@ struct ParcelData: Codable, Equatable {
         guard Set(plans.map { "\($0.slotID)|\($0.day.timeIntervalSince1970)" }).count == plans.count,
               plans.allSatisfy({ (1...MealPlan.dishLimit).contains($0.dish.count) && ($0.note?.count ?? 0) <= MealPlan.noteLimit })
         else { throw DataError.invalid("饮食计划重复或太长") }
+        let items = planItems ?? []
+        guard Set(items.map(\.id)).count == items.count,
+              items.allSatisfy({ (1...PlanItem.textLimit).contains($0.text.count) })
+        else { throw DataError.invalid("计划条目重复或太长") }
         let nightDays = (nights ?? []).map(\.day), wakeDays = (wakes ?? []).map(\.day)
         guard Set(nightDays).count == nightDays.count, Set(wakeDays).count == wakeDays.count else {
             throw DataError.invalid("睡眠记录重复")
@@ -984,5 +990,121 @@ extension ParcelData {
         logs.removeAll { $0.day == day || at.timeIntervalSince($0.day) > 400 * 86400 }
         logs.append(WakeLog(day: day, at: at))
         wakes = logs
+    }
+}
+
+/// How far a plan item looks ahead. Week and month items belong to one week or month; a year goal to one
+/// year; a 3–5 year goal to no period at all.
+enum PlanScope: String, Codable, CaseIterable, Identifiable {
+    case week, month, year, longTerm
+    var id: Self { self }
+
+    var label: String {
+        switch self {
+        case .week: "周计划"
+        case .month: "月计划"
+        case .year: "年度目标"
+        case .longTerm: "三到五年"
+        }
+    }
+
+    /// Most items one week, month or year can hold. Plans are a few lines each, not a task list.
+    var limit: Int {
+        switch self {
+        case .week, .month: 10
+        case .year, .longTerm: 5
+        }
+    }
+
+    var component: Calendar.Component? {
+        switch self {
+        case .week: .weekOfYear
+        case .month: .month
+        case .year: .year
+        case .longTerm: nil
+        }
+    }
+}
+
+/// One line of a plan or goal, written by the user (or, later, added by the assistant after confirmation).
+struct PlanItem: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var scope: PlanScope
+    /// Any moment in the item's week, month or year (stored as its start). Nil for a 3–5 year goal.
+    var period: Date?
+    var text: String
+    var done = false
+    var created = Date()
+
+    static let textLimit = 60
+}
+
+/// Plans and goals in a compact form for the assistant: what the user is working toward, longest first.
+/// Finished items are left out. See docs/DEVLOG.md for how the assistant should use it.
+struct GoalContext: Codable, Equatable {
+    var longTerm: [String] = []
+    var year: [String] = []
+    var month: [String] = []
+    var week: [String] = []
+    var isEmpty: Bool { longTerm.isEmpty && year.isEmpty && month.isEmpty && week.isEmpty }
+}
+
+extension ParcelData {
+    /// The start of the week, month or year `date` falls in; nil for 3–5 year goals.
+    static func period(_ scope: PlanScope, of date: Date, calendar: Calendar = .current) -> Date? {
+        scope.component.flatMap { calendar.dateInterval(of: $0, for: date)?.start }
+    }
+
+    /// Items of one scope in the period around `date`, oldest first. Matched by period, not by the
+    /// stored moment, so a change of time zone does not hide them.
+    func planItems(_ scope: PlanScope, at date: Date, calendar: Calendar = .current) -> [PlanItem] {
+        (planItems ?? []).filter { item in
+            guard item.scope == scope else { return false }
+            guard let component = scope.component else { return true }
+            return item.period.map { calendar.isDate($0, equalTo: date, toGranularity: component) } ?? false
+        }
+        .sorted { $0.created < $1.created }
+    }
+
+    /// Adds one line. Returns false when it is empty or the period is full; long text is cut to the limit.
+    @discardableResult
+    mutating func addPlanItem(_ text: String, scope: PlanScope, at date: Date, now: Date = .now,
+                              calendar: Calendar = .current) -> Bool {
+        let line = Self.planLine(text)
+        guard !line.isEmpty, planItems(scope, at: date, calendar: calendar).count < scope.limit else { return false }
+        var items = planItems ?? []
+        items.append(PlanItem(scope: scope, period: Self.period(scope, of: date, calendar: calendar), text: line, created: now))
+        planItems = items
+        return true
+    }
+
+    /// Rewrites a line; an empty text removes it.
+    mutating func editPlanItem(_ id: UUID, text: String) {
+        let line = Self.planLine(text)
+        guard let index = planItems?.firstIndex(where: { $0.id == id }) else { return }
+        if line.isEmpty { planItems?.remove(at: index) } else { planItems?[index].text = line }
+    }
+
+    mutating func togglePlanItem(_ id: UUID) {
+        guard let index = planItems?.firstIndex(where: { $0.id == id }) else { return }
+        planItems?[index].done.toggle()
+    }
+
+    mutating func removePlanItem(_ id: UUID) {
+        planItems?.removeAll { $0.id == id }
+    }
+
+    /// One line: line breaks become spaces, surrounding space is dropped, the rest is cut to the limit.
+    static func planLine(_ text: String) -> String {
+        String(text.components(separatedBy: .newlines).joined(separator: " ")
+            .trimmingCharacters(in: .whitespaces).prefix(PlanItem.textLimit))
+    }
+
+    /// What the user is working toward right now, for the assistant's replies and suggestions.
+    func goalContext(now: Date = .now, calendar: Calendar = .current) -> GoalContext {
+        func open(_ scope: PlanScope) -> [String] {
+            planItems(scope, at: now, calendar: calendar).filter { !$0.done }.map(\.text)
+        }
+        return GoalContext(longTerm: open(.longTerm), year: open(.year), month: open(.month), week: open(.week))
     }
 }

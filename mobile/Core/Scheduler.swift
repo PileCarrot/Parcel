@@ -17,8 +17,8 @@ enum Scheduler {
     // - daily windows, clipped to the wind-down time
     // - a daily focus budget: the smaller of the pomodoro cap and fillRatio of the day's free time,
     //   minus focus already done or planned that day; today's cap shrinks after a late night
-    // - each day is filled in three passes: work due by the end of the day (in time order), then the
-    //   peak hours, then the rest of the day, so the budget goes to the peak first
+    // - each day is filled in two passes, both in time order: work due by the end of the day, then
+    //   everything else, so work starts as early as the windows allow
     // - in the peak, demanding tasks (high energy or output) go first; elsewhere light ones do. This only
     //   reorders tasks of the same urgency tier (due within a week / any deadline / none)
     // - chores (kind .chore) don't use the focus budget and get no estimate buffer
@@ -102,8 +102,6 @@ enum Scheduler {
             let categoryLimit = max(settings.work, budget / 2)
             var categoryUsed: [String: Int] = [:]
             let key = { (task: WorkTask) in task.category ?? task.id.uuidString }
-            let peakStart = boundary(settings.peakFrom, on: day, calendar: calendar) ?? day
-            let peakEnd = boundary(settings.peakUntil, on: day, calendar: calendar) ?? day
             // Wish window: optional tasks only, each block as long as the window allows.
             var wishWindow: DateInterval?
             if wishesAllowed, let from = boundary(settings.wishFrom, on: day, calendar: calendar),
@@ -139,8 +137,7 @@ enum Scheduler {
             }
             let passes: [(ranges: [DateInterval], dueToday: Bool)] = [
                 ([DateInterval(start: day, end: dayEnd)], true),
-                ([DateInterval(start: peakStart, end: max(peakStart, peakEnd))], false),
-                ([DateInterval(start: day, end: max(day, peakStart)), DateInterval(start: min(peakEnd, dayEnd), end: dayEnd)], false),
+                ([DateInterval(start: day, end: dayEnd)], false),
             ]
             for pass in passes {
                 let blocked = occupied + [wishWindow].compactMap { $0 } +
