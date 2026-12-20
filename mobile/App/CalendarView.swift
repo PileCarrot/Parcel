@@ -81,7 +81,6 @@ struct CalendarView: View {
     @State private var block: PlanBlock?
     @State private var meal: Meals.Item?
     @State private var planning: Meals.Item?
-    @State private var proposal: SchedulePreview?
     @State private var mode = Mode.day
     let start: (WorkTask) -> Void
 
@@ -117,7 +116,7 @@ struct CalendarView: View {
                 .opacity(mode == .goals ? 0 : 1)
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button("自动重排", systemImage: "sparkle") { proposal = Scheduler.generate(store.data) }
+                Button("自动重排", systemImage: "sparkle") { store.reschedule() }
                 Menu("添加", systemImage: "plus") {
                     Button("任务") { task = WorkTask() }
                     Button("固定事件") { event = FixedEvent(start: hourOnDay(9), end: hourOnDay(10)) }
@@ -129,9 +128,6 @@ struct CalendarView: View {
         .sheet(item: $event) { EventEditor(event: $0) }
         .sheet(isPresented: $importing) { ImportView() }
         .sheet(item: $block) { PlanEditor(block: $0) }
-        .sheet(isPresented: Binding(get: { proposal != nil }, set: { if !$0 { proposal = nil } })) {
-            if let proposal { PreviewView(preview: proposal, original: store.data.plan) }
-        }
         .confirmationDialog(meal?.slot.name ?? "", isPresented: Binding(get: { meal != nil }, set: { if !$0 { meal = nil } }),
                             titleVisibility: .visible, presenting: meal) { item in
             Button(MealStatus.eaten.rawValue) { store.markMeal(item, .eaten) }

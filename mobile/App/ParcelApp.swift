@@ -58,6 +58,7 @@ struct ParcelApp: App {
             }
             .allowsHitTesting(!asksWake)
             .accessibilityHidden(asksWake)
+            .overlay(alignment: .bottom) { NoticeBanner(store: store) }
             // The first open of each day asks for the wake-up time before anything else.
             .overlay {
                 if asksWake { WakeView().transition(.opacity) }
@@ -232,5 +233,31 @@ final class CloudLogin: ObservableObject {
         current = nil
         notice = ""
         signedIn = false
+    }
+}
+
+/// `ParcelStore.notice` as a small capsule above the tab bar for two seconds. It needs no tap.
+private struct NoticeBanner: View {
+    @ObservedObject var store: ParcelStore
+
+    var body: some View {
+        ZStack {
+            if let notice = store.notice {
+                Label(notice, systemImage: "checkmark.circle.fill")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 18).padding(.vertical, 11)
+                    .background(Orbital.ink.opacity(0.9), in: Capsule())
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .task(id: notice) {
+                        UIAccessibility.post(notification: .announcement, argument: notice)
+                        try? await Task.sleep(for: .seconds(2))
+                        withAnimation { store.notice = nil }
+                    }
+            }
+        }
+        .animation(.spring(duration: 0.3), value: store.notice)
+        .padding(.bottom, 110)
+        .allowsHitTesting(false)
     }
 }

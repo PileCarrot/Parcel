@@ -5,7 +5,6 @@ struct TodayView: View {
     @State private var task: WorkTask?
     @State private var event: FixedEvent?
     @State private var importing = false
-    @State private var proposal: SchedulePreview?
     @State private var planningMeal: Meals.Item?
     let start: (WorkTask) -> Void
     let resumeFocus: () -> Void
@@ -85,7 +84,7 @@ struct TodayView: View {
                     .padding(.top, 12)
                 }
                 Spacer(minLength: 24)
-                Button { proposal = Scheduler.generate(store.data) } label: {
+                Button { store.reschedule() } label: {
                     Label("自动重排", systemImage: "sparkle")
                         .font(.body.weight(.medium))
                         .frame(maxWidth: .infinity, minHeight: 50)
@@ -117,9 +116,6 @@ struct TodayView: View {
         .sheet(item: $event) { EventEditor(event: $0) }
         .sheet(isPresented: $importing) { ImportView() }
         .sheet(item: $planningMeal) { MealPlanEditor(item: $0) }
-        .sheet(isPresented: Binding(get: { proposal != nil }, set: { if !$0 { proposal = nil } })) {
-            if let proposal { PreviewView(preview: proposal, original: store.data.plan) }
-        }
     }
 
     /// Card color by how tight the schedule is: mint when deadlines are comfortable,
