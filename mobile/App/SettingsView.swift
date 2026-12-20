@@ -24,6 +24,19 @@ struct SettingsView: View {
     @AppStorage("syncLifeRecords") private var syncLife = false
     @AppStorage(AutoSync.key) private var syncAutomatically = true
     @State private var settings = Settings()
+    @State private var loaded = false
+    @State private var askSave = false
+    @Environment(\.dismiss) private var dismiss
+
+    private var unsaved: Bool { loaded && settings != store.data.settings }
+    private static let saveBlue = Color(red: 0.0, green: 0.45, blue: 0.95)
+
+    @discardableResult
+    private func save() -> Bool {
+        guard store.change({ $0.settings = settings }) else { return false }
+        store.notice = "设置已保存"
+        return true
+    }
 
     private var categories: [String] { Set(store.data.tasks.compactMap(\.category)).sorted() }
     @State private var exporting = false
@@ -124,8 +137,14 @@ struct SettingsView: View {
                 Text("到睡觉时间，今日页会显示睡觉卡片，点「晚安」记下入睡时间。所有截止日期前还留有预估时间 \(settings.sleepSafetyFactor.formatted()) 倍的余量时才会提醒睡觉。")
             }
             Section {
-                Button("保存设置") { store.change { $0.settings = settings } }
-                    .disabled(settings == store.data.settings || !settings.isValid)
+                Button { save() } label: {
+                    Text(unsaved ? "保存设置" : "设置已保存").font(.body.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 32)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Self.saveBlue)
+                .disabled(!unsaved || !settings.isValid)
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
             }
             Section {
                 Toggle("向 AI 提供饭点和饮食计划", isOn: $shareMeals)
@@ -150,7 +169,24 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("设置")
-        .onAppear { settings = store.data.settings }
+        // Load once: coming back from a sub-page must not wipe edits not saved yet.
+        .onAppear { if !loaded { settings = store.data.settings; loaded = true } }
+        .navigationBarBackButtonHidden(unsaved)
+        .toolbar {
+            if unsaved {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { askSave = true } label: { Label("返回", systemImage: "chevron.backward") }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("保存") { save() }.fontWeight(.semibold).tint(Self.saveBlue).disabled(!settings.isValid)
+                }
+            }
+        }
+        .confirmationDialog("设置改了还没保存", isPresented: $askSave, titleVisibility: .visible) {
+            Button("保存并返回") { if save() { dismiss() } }.disabled(!settings.isValid)
+            Button("不保存", role: .destructive) { settings = store.data.settings; dismiss() }
+            Button("继续修改", role: .cancel) {}
+        }
         .fileExporter(isPresented: $exporting, document: document, contentType: .json, defaultFilename: "Parcel-Mobile") {
             if case .failure(let error) = $0 { store.error = error.localizedDescription }
         }

@@ -6,6 +6,8 @@ final class ParcelStore: ObservableObject {
     @Published private(set) var data = ParcelData()
     @Published var error: String?
     @Published private(set) var canEdit = true
+    /// A short message shown at the bottom for a moment, then gone on its own.
+    @Published var notice: String?
     /// The data as the last sync left it, so automatic sync can skip the save that sync itself made.
     private(set) var lastSynced: ParcelData?
     private var newerFile = false
@@ -36,6 +38,12 @@ final class ParcelStore: ObservableObject {
             canEdit = false
             self.error = "本地数据读取失败。原文件已保留，可通过备份恢复。"
         }
+    }
+
+    /// Plans again from now and applies it at once; the old plan stays as `previousPlan`.
+    func reschedule() {
+        let preview = Scheduler.generate(data)
+        if change({ $0.previousPlan = $0.plan; $0.plan = preview.blocks }) { notice = "已自动重排" }
     }
 
     @discardableResult
