@@ -202,26 +202,17 @@ struct HistoryView: View {
         let all = store.data.records
         let calendar = Calendar.current
         let today = all.filter { calendar.isDateInToday($0.date) }
+        let week = all.filter { calendar.isDate($0.date, equalTo: .now, toGranularity: .weekOfYear) }
         let records = all.filter { $0.date >= range.start && $0.date < range.end }.sorted { $0.date > $1.date }
-        let total = seconds(all)
-        let first = all.map(\.date).min() ?? .now
-        let days = max(1, (calendar.dateComponents([.day], from: calendar.startOfDay(for: first),
-                                                  to: calendar.startOfDay(for: .now)).day ?? 0) + 1)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
-                card("累计专注") {
-                    HStack(alignment: .top) {
-                        metric("次数", "\(all.count)")
-                        metric("时长", duration(total))
-                        metric("日均时长", duration(total / days))
-                    }
+                HStack(alignment: .top, spacing: 0) {
+                    summary("今日专注", today)
+                    Divider().padding(.vertical, 4)
+                    summary("本周专注", week)
                 }
-                card("今日专注") {
-                    HStack(alignment: .top) {
-                        metric("次数", "\(today.count)")
-                        metric("时长", duration(seconds(today)))
-                    }
-                }
+                .padding(.vertical, 16)
+                .background(.white, in: RoundedRectangle(cornerRadius: 18))
                 card("专注时长分布") {
                     Picker("范围", selection: $period) {
                         ForEach(Period.allCases, id: \.self) { Text($0.rawValue) }
@@ -371,6 +362,18 @@ struct HistoryView: View {
         let minutes = seconds / 60
         if minutes < 60 { return "\(minutes)分" }
         return "\(minutes / 60)小时\(minutes % 60)分"
+    }
+
+    /// Half of the top card: a title, then how many sessions and how long.
+    private func summary(_ title: String, _ records: [FocusRecord]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title).font(.headline).padding(.horizontal, 16)
+            HStack(alignment: .top, spacing: 0) {
+                metric("次数", "\(records.count)")
+                metric("时长", duration(seconds(records)))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func metric(_ label: String, _ value: String) -> some View {

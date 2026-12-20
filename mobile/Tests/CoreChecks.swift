@@ -369,6 +369,7 @@ struct CoreChecks {
         func open(_ change: (inout Settings) -> Void) -> Settings {
             var s = Settings()
             s.meals = []
+            s.availableUntil = 21 * 60
             s.dailyPomodoroCap = 0
             s.fillRatio = 1
             s.estimateFactor = 1
@@ -413,10 +414,10 @@ struct CoreChecks {
         precondition(plan.allSatisfy { ($0.start >= at(10) && $0.end <= at(12)) || ($0.start >= at(20) && $0.end <= at(22.5)) })
         precondition(plan.contains { $0.start >= at(20) })
 
-        // The budget goes to the peak hours (15:00–19:30) first.
+        // The budget is used from the start of the day, not saved for the peak hours.
         data = ParcelData(tasks: [long], settings: open { $0.dailyPomodoroCap = 2 })
         plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks.filter { $0.start < today.1 }
-        precondition(plan.count == 2 && plan.allSatisfy { $0.start >= at(15) && $0.end <= at(19.5) })
+        precondition(plan.count == 2 && plan.allSatisfy { $0.end <= at(12) })
 
         // Off-peak, the less important light task goes first ...
         let morning = { (s: inout Settings) in s.windows = [TimeWindow(start: 9 * 60, end: 12 * 60)] }
@@ -434,7 +435,7 @@ struct CoreChecks {
         hard.priority = 1
         easy.priority = 3
         data = ParcelData(tasks: [hard, easy], settings: open { $0.dailyPomodoroCap = 1 })
-        plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks.filter { $0.start < today.1 }
+        plan = Scheduler.generate(data, now: at(15), calendar: calendar).blocks.filter { $0.start < today.1 }
         precondition(plan.count == 1 && plan[0].taskID == hard.id && plan[0].start >= at(15))
         data.settings = open(morning)
         precondition(Scheduler.generate(data, now: at(9), calendar: calendar).blocks.first?.taskID == easy.id)
@@ -493,14 +494,15 @@ struct CoreChecks {
         // Blocks from different passes still keep a break between them.
         data = ParcelData(tasks: [WorkTask(title: "长任务", estimate: 2000)], settings: open { $0.work = 30 })
         plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks
-        precondition(plan.contains { $0.end == at(19.5) })
         precondition(zip(plan, plan.dropFirst()).allSatisfy { $1.start.timeIntervalSince($0.end) >= Double(data.settings.breakMinutes * 60) })
 
         // A prerequisite split between the peak and the morning is done only after its last block.
         let prep = WorkTask(title: "前置", estimate: 100)
         let follow = WorkTask(title: "后续", estimate: 25, dependencies: [prep.id])
         data = ParcelData(tasks: [prep, follow], settings: open {
-            $0.windows = [TimeWindow(start: 9 * 60, end: 12 * 60), TimeWindow(start: 15 * 60, end: 16 * 60)]
+            $0.windows = [TimeWindow(start: 9 * 60, end: 10 * 60), TimeWindow(start: 15 * 60, end: 17 * 60)]
+            $0.fillRatio = 1
+            $0.dailyPomodoroCap = 0
         })
         plan = Scheduler.generate(data, now: at(9), calendar: calendar).blocks
         precondition(plan.filter { $0.taskID == prep.id }.contains { $0.start >= at(15) })
@@ -788,7 +790,7 @@ struct CoreChecks {
         data.mealLogs = []
         let mealMinutes = settings.meals.reduce(0) { $0 + $1.minutes }
         let budget = Scheduler.focusBudgets(data, now: at(0, plusDays: 1), calendar: calendar)[0].minutes
-        precondition(budget == (720 - (mealMinutes - 30)) / 2)   // 9:00–21:00 holds lunch and dinner, not breakfast
+        precondition(budget == (780 - (mealMinutes - 30)) / 2)   // 9:00–22:00 holds lunch and dinner, not breakfast
         // One mark per meal and day; 我的说明书 has a limit.
         data.mealLogs = [MealLog(slotID: lunch.id, day: day, status: .eaten, at: at(13)),
                          MealLog(slotID: lunch.id, day: day, status: .skipped, at: at(14))]

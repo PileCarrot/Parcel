@@ -159,7 +159,7 @@ struct Settings: Codable, Equatable {
     var longRest = 15
     var breakMinutes = 5
     var availableFrom = 9 * 60
-    var availableUntil = 21 * 60
+    var availableUntil = 22 * 60
     var preferredEnergy = Energy.medium
 
     /// Daily windows. Empty means the single range availableFrom–availableUntil.
