@@ -128,7 +128,7 @@ struct TasksView: View {
                         stepRow(step, done: step.status == .done)
                             .padding(.leading, 16)
                             .overlay(alignment: .leading) {
-                                Rectangle().fill(Orbital.mint).frame(width: 3).padding(.vertical, 2)
+                                Rectangle().fill(colour(of: task).accent).frame(width: 3).padding(.vertical, 2)
                             }
                             .modifier(Finished(done: step.status == .done))
                             .swipeActions(edge: .leading) { doneButton(step, done: step.status == .done) }
@@ -163,6 +163,10 @@ struct TasksView: View {
         return "每天 \(Self.clock(settings.wishFrom))–\(Self.clock(settings.wishUntil)) 排进日程；必须做的截止时间紧张时先让给必须做。" + expiry
     }
 
+    private func colour(of task: WorkTask) -> CategoryColor {
+        store.data.settings.color(for: store.data.category(of: task))
+    }
+
     static func clock(_ minutes: Int) -> String { String(format: "%02d:%02d", minutes / 60 % 24, minutes % 60) }
 
     private func doneButton(_ task: WorkTask, done: Bool) -> some View {
@@ -190,7 +194,7 @@ struct TasksView: View {
                 GeometryReader { geometry in
                     Capsule().fill(Orbital.ink.opacity(0.13))
                         .overlay(alignment: .leading) {
-                            Capsule().fill(Orbital.mint).frame(width: geometry.size.width * progress)
+                            Capsule().fill(colour(of: task).accent).frame(width: geometry.size.width * progress)
                         }
                 }
                     .frame(height: 8)
@@ -232,7 +236,7 @@ struct TasksView: View {
                 ZStack {
                     Circle().stroke(Orbital.ink.opacity(0.12), lineWidth: 4)
                     Circle().trim(from: 0, to: progress)
-                        .stroke(Orbital.mint, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                        .stroke(colour(of: step).accent, style: StrokeStyle(lineWidth: 4, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                     if done { Image(systemName: "checkmark").font(.caption2.weight(.bold)) }
                 }
