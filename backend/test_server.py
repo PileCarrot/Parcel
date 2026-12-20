@@ -5,6 +5,40 @@ from unittest.mock import patch, MagicMock
 from server import parse
 
 class ParserTest(unittest.TestCase):
+    def test_goal_protocol(self):
+        goals = {"week": ["🌱"*60]*10, "month": ["阅读"]*10, "year": ["学习"]*5, "longTerm": ["设计"]*5}
+        plans = [{"scope": "year", "text": "写作"}]
+        payload = dict(text="计划", now="2026-12-17T12:00:00Z", focusMinutes=25,
+                       taskVersion=4, pendingPlans=plans, goalContext=goals)
+        output = dict(tasks=[], plans=plans, reply="确认")
+        with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "test"}), patch("urllib.request.urlopen") as call:
+            call.return_value.__enter__.return_value.read.side_effect = lambda: json.dumps({
+                "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(output)}}]})
+            def sent():
+                return json.loads(json.loads(call.call_args.args[0].data)["messages"][1]["content"])
+            result = parse(payload)
+            self.assertEqual(result["taskVersion"], 4)
+            self.assertEqual(result["plans"], plans)
+            self.assertEqual(sent()["goalContext"], goals)
+            self.assertEqual(sent()["pendingPlans"], plans)
+            parse(dict(payload, goalContext={"week": []}, utcOffsetMinutes=480))
+            self.assertEqual(sent()["localTime"], "2026-12-17T20:00:00+08:00")
+            with self.assertRaises(ValueError):
+                parse(dict(payload, utcOffsetMinutes=841))
+            self.assertNotIn("goalContext", sent())
+            for invalid in [None, [], {"x": []}, {"week": [" "]}, {"month": ["x"*61]},
+                            dict(goals, year=["x"]*6)]:
+                with self.assertRaises(ValueError):
+                    parse(dict(payload, goalContext=invalid))
+            self.assertNotIn("plans", parse(dict(payload, taskVersion=3)))
+            self.assertNotIn("pendingPlans", sent())
+            output["plans"] = [{"scope": "tomorrow", "text": "x"}]
+            with self.assertRaises(RuntimeError):
+                parse(payload)
+            with self.assertRaises(ValueError):
+                parse(dict(payload, pendingPlans=output["plans"]))
+
+
     def test_valid_response_and_secret_boundary(self):
         envelope = {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps({"tasks": [], "reply": "Confirm"})}}]}
         with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "test-only"}), patch("urllib.request.urlopen") as call:

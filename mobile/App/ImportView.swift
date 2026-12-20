@@ -135,7 +135,7 @@ struct ImportView: View {
 
     private func apply(_ result: TaskImport) {
         var dropped = 0
-        if store.change({ dropped = $0.apply(result) }) {
+        if store.change(source: .import, { dropped = $0.apply(result) }) {
             if dropped > 0 { store.error = "有 \(dropped) 条计划因为那段时间已经满了，没有加进去。" }
             dismiss()
         }

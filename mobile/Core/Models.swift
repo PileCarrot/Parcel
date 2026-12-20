@@ -34,8 +34,12 @@ enum TaskCategory {
     static let defaults = [coursework, software, work, selfManagement]
 }
 
-struct WorkTask: Codable, Identifiable, Equatable {
-    var id = UUID()
+struct WorkTask: ParcelRecord {
+    var createdAt = Date()
+    var updatedAt = Date()
+    var deletedAt: Date?
+    var source = RecordSource.user
+    private(set) var id = UUID()
     var title = ""
     var category: String?
     var parentTaskID: UUID?
@@ -87,8 +91,12 @@ struct WorkTask: Codable, Identifiable, Equatable {
     var sortedTags: [TaskTag] { TaskTag.allCases.filter(has) }
 }
 
-struct BranchNode: Codable, Identifiable, Equatable {
-    var id = UUID()
+struct BranchNode: ParcelRecord {
+    var createdAt = Date()
+    var updatedAt = Date()
+    var deletedAt: Date?
+    var source = RecordSource.user
+    private(set) var id = UUID()
     var title = ""
     var parentID: UUID?
     var taskID: UUID?
@@ -97,8 +105,12 @@ struct BranchNode: Codable, Identifiable, Equatable {
     var collapsed = false
 }
 
-struct FixedEvent: Codable, Identifiable, Equatable {
-    var id = UUID()
+struct FixedEvent: ParcelRecord {
+    var createdAt = Date()
+    var updatedAt = Date()
+    var deletedAt: Date?
+    var source = RecordSource.user
+    private(set) var id = UUID()
     var title = ""
     var start = Date()
     var end = Date().addingTimeInterval(3600)
@@ -136,8 +148,12 @@ struct FocusSession: Codable, Identifiable, Equatable {
     }
 }
 
-struct FocusRecord: Codable, Identifiable, Equatable {
-    var id = UUID()
+struct FocusRecord: ParcelRecord {
+    var createdAt = Date()
+    var updatedAt = Date()
+    var deletedAt: Date?
+    var source = RecordSource.user
+    private(set) var id = UUID()
     var taskID: UUID?
     var projectID: UUID?
     var title = "自由专注"
@@ -272,7 +288,8 @@ extension Settings {
 }
 
 struct ParcelData: Codable, Equatable {
-    var version = 1
+    var version = 2
+    var deletions: [Deletion]?
     var tasks: [WorkTask] = []
     var nodes: [BranchNode] = []
     var events: [FixedEvent] = []
@@ -530,8 +547,9 @@ struct ParcelData: Codable, Equatable {
     /// Marks a meal eaten or skipped for its day; nil clears the mark.
     mutating func setMeal(_ slotID: UUID, day: Date, _ status: MealStatus?, at now: Date = .now) {
         var logs = mealLogs ?? []
+        let existingID = logs.first { $0.slotID == slotID && $0.day == day }?.id
         logs.removeAll { $0.slotID == slotID && $0.day == day }
-        if let status { logs.append(MealLog(slotID: slotID, day: day, status: status, at: now)) }
+        if let status { logs.append(MealLog(id: existingID ?? UUID(), slotID: slotID, day: day, status: status, at: now)) }
         // Only the last few weeks matter.
         logs.removeAll { now.timeIntervalSince($0.day) > 60 * 86400 }
         mealLogs = logs
@@ -562,11 +580,12 @@ struct ParcelData: Codable, Equatable {
     /// Plans what to eat at a meal; an empty dish removes the plan.
     mutating func setMealPlan(_ slotID: UUID, day: Date, dish: String, note: String? = nil, at now: Date = .now) {
         var plans = mealPlans ?? []
+        let existingID = plans.first { $0.slotID == slotID && $0.day == day }?.id
         plans.removeAll { ($0.slotID == slotID && $0.day == day) || now.timeIntervalSince($0.day) > 60 * 86400 }
         let dish = dish.trimmingCharacters(in: .whitespacesAndNewlines)
         let note = note?.trimmingCharacters(in: .whitespacesAndNewlines)
         if !dish.isEmpty {
-            plans.append(MealPlan(slotID: slotID, day: day, dish: dish, note: note?.isEmpty == false ? note : nil))
+            plans.append(MealPlan(id: existingID ?? UUID(), slotID: slotID, day: day, dish: dish, note: note?.isEmpty == false ? note : nil))
         }
         mealPlans = plans
     }
@@ -594,8 +613,11 @@ struct ParcelData: Codable, Equatable {
         return fraction == 0 ? "\(whole)" : "\(whole).\(fraction)"
     }
 
-    static func decode(_ data: Data) throws -> Self {
-        var state = try JSONDecoder().decode(Self.self, from: data)
+    static func decode(_ data: Data, zone: TimeZone = .current) throws -> Self {
+        let header = try JSONDecoder().decode(VersionHeader.self, from: data)
+        guard (1...2).contains(header.version) else { throw DataError.invalid("数据版本不受支持，请更新 Parcel。") }
+        var state = try ParcelCodec.decoder(zone: zone).decode(Self.self, from: header.version == 1 ? migrateV1(data) : data)
+        try state.partitionDeleted()
         for index in state.tasks.indices {
             let category = state.tasks[index].category?.trimmingCharacters(in: .whitespacesAndNewlines)
             state.tasks[index].category = category.flatMap { $0.isEmpty ? nil : $0 } ?? TaskCategory.selfManagement
@@ -604,7 +626,10 @@ struct ParcelData: Codable, Equatable {
         for index in state.settings.meals.indices where state.settings.meals[index].name.count > MealSlot.nameLimit {
             state.settings.meals[index].name = String(state.settings.meals[index].name.prefix(MealSlot.nameLimit))
         }
-        state.mergeProjects()
+        if header.version == 1 {
+            state.mergeProjects()
+            state.version = 2
+        }
         try state.validate()
         return state
     }
@@ -619,8 +644,12 @@ struct ParcelData: Codable, Equatable {
             let movable = members.filter { tasks[$0].parentTaskID == nil && subtasks(of: tasks[$0]).isEmpty }
             guard !movable.isEmpty else { continue }
             let categories = Dictionary(grouping: movable.compactMap { tasks[$0].category }, by: { $0 })
-            var project = WorkTask(title: node.title,
-                                   category: categories.max { $0.value.count < $1.value.count }?.key ?? TaskCategory.unsorted)
+            let category = categories.keys.sorted().max { categories[$0]!.count < categories[$1]!.count }
+            // Keep the conversion stable when the same v1 backup is opened on two devices.
+            var bytes = node.id.uuid
+            bytes.0 ^= 0x80
+            var project = WorkTask(createdAt: node.createdAt, updatedAt: node.updatedAt, source: .system,
+                               id: UUID(uuid: bytes), title: node.title, category: category ?? TaskCategory.unsorted)
             project.estimate = min(10100, movable.reduce(0) { $0 + tasks[$1].estimate })
             project.isOptional = movable.allSatisfy { tasks[$0].isOptional == true } ? true : nil
             if movable.allSatisfy({ tasks[$0].status == .done }) {
@@ -650,14 +679,15 @@ struct ParcelData: Codable, Equatable {
         }
     }
 
-    func encoded() throws -> Data {
-        let encoder = JSONEncoder()
+    func encoded(zone: TimeZone = .current) throws -> Data {
+        let encoder = ParcelCodec.encoder(zone: zone)
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         return try encoder.encode(self)
     }
 
     func validate() throws {
-        guard version == 1 else { throw DataError.invalid("备份版本不受支持") }
+        try validateIdentities()
+        guard version == 2 else { throw DataError.invalid("备份版本不受支持") }
         let groups = [tasks.map(\.id), nodes.map(\.id), events.map(\.id), records.map(\.id),
                       plan.map(\.id), previousPlan?.map(\.id) ?? []]
         guard groups.allSatisfy({ Set($0).count == $0.count }) else { throw DataError.invalid("存在重复编号") }
@@ -768,18 +798,26 @@ struct MealSlot: Codable, Identifiable, Equatable {
 enum MealStatus: String, Codable { case eaten = "吃完了", skipped = "跳过" }
 
 /// 吃什么: a dish planned for a meal, with an optional short reason (「海鲜今天要吃掉」).
-struct MealPlan: Codable, Identifiable, Equatable {
+struct MealPlan: ParcelRecord {
     static let dishLimit = 60
     static let noteLimit = 100
-    var id = UUID()
+    var createdAt = Date()
+    var updatedAt = Date()
+    var deletedAt: Date?
+    var source = RecordSource.user
+    private(set) var id = UUID()
     var slotID: UUID
     var day: Date
     var dish: String
     var note: String?
 }
 
-struct MealLog: Codable, Identifiable, Equatable {
-    var id = UUID()
+struct MealLog: ParcelRecord {
+    var createdAt = Date()
+    var updatedAt = Date()
+    var deletedAt: Date?
+    var source = RecordSource.user
+    private(set) var id = UUID()
     var slotID: UUID
     /// The day the meal belongs to (see `Meals.day(of:calendar:)`).
     var day: Date
@@ -817,7 +855,9 @@ enum Meals {
 
     /// The start of the day a moment belongs to, counting days from 04:00 as midnight.
     static func day(of date: Date, calendar: Calendar) -> Date {
-        calendar.startOfDay(for: date.addingTimeInterval(-Double(dayStart * 60)))
+        let midnight = calendar.startOfDay(for: date)
+        return calendar.component(.hour, from: date) < dayStart / 60
+            ? calendar.date(byAdding: .day, value: -1, to: midnight) ?? midnight : midnight
     }
 
     /// Every meal of the day that starts at `day` (a calendar midnight). A meal set before 04:00 is that night's.
@@ -855,14 +895,22 @@ enum Meals {
     }
 }
 
-struct NightLog: Codable, Identifiable, Equatable {
-    var id = UUID()
+struct NightLog: ParcelRecord {
+    var createdAt = Date()
+    var updatedAt = Date()
+    var deletedAt: Date?
+    var source = RecordSource.user
+    private(set) var id = UUID()
     var day: Date
     var bedtime: Date
 }
 
-struct WakeLog: Codable, Identifiable, Equatable {
-    var id = UUID()
+struct WakeLog: ParcelRecord {
+    var createdAt = Date()
+    var updatedAt = Date()
+    var deletedAt: Date?
+    var source = RecordSource.user
+    private(set) var id = UUID()
     var day: Date
     var at: Date
 }
@@ -952,8 +1000,9 @@ extension ParcelData {
     mutating func sayGoodnight(at now: Date, calendar: Calendar = .current) {
         let day = Meals.day(of: now, calendar: calendar)
         var logs = nights ?? []
+        let existingID = logs.first { $0.day == day }?.id
         logs.removeAll { $0.day == day || now.timeIntervalSince($0.day) > 400 * 86400 }
-        logs.append(NightLog(day: day, bedtime: Sleep.roundedUp(now, calendar: calendar)))
+        logs.append(NightLog(id: existingID ?? UUID(), day: day, bedtime: Sleep.roundedUp(now, calendar: calendar)))
         nights = logs
         sleepDeferral = nil
     }
@@ -987,8 +1036,9 @@ extension ParcelData {
     /// The wake-up time asked on the first open of a day.
     mutating func recordWake(_ at: Date, day: Date) {
         var logs = wakes ?? []
+        let existingID = logs.first { $0.day == day }?.id
         logs.removeAll { $0.day == day || at.timeIntervalSince($0.day) > 400 * 86400 }
-        logs.append(WakeLog(day: day, at: at))
+        logs.append(WakeLog(id: existingID ?? UUID(), day: day, at: at))
         wakes = logs
     }
 }
@@ -1027,8 +1077,12 @@ enum PlanScope: String, Codable, CaseIterable, Identifiable {
 }
 
 /// One line of a plan or goal, written by the user (or, later, added by the assistant after confirmation).
-struct PlanItem: Codable, Identifiable, Equatable {
-    var id = UUID()
+struct PlanItem: ParcelRecord {
+    var createdAt = Date()
+    var updatedAt = Date()
+    var deletedAt: Date?
+    var source = RecordSource.user
+    private(set) var id = UUID()
     var scope: PlanScope
     /// Any moment in the item's week, month or year (stored as its start). Nil for a 3–5 year goal.
     var period: Date?
@@ -1103,7 +1157,9 @@ extension ParcelData {
     /// What the user is working toward right now, for the assistant's replies and suggestions.
     func goalContext(now: Date = .now, calendar: Calendar = .current) -> GoalContext {
         func open(_ scope: PlanScope) -> [String] {
-            planItems(scope, at: now, calendar: calendar).filter { !$0.done }.map(\.text)
+            planItems(scope, at: now, calendar: calendar).filter { !$0.done }.prefix(scope.limit).map {
+                String($0.text.unicodeScalars.prefix(PlanItem.textLimit))
+            }
         }
         return GoalContext(longTerm: open(.longTerm), year: open(.year), month: open(.month), week: open(.week))
     }

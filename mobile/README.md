@@ -35,3 +35,7 @@ Apple 的免费 Personal Team 配置描述文件从签发起有效 7 天。续�
 ## AI 助手（开发分支）
 
 本地模拟器接入方式见 [AI 网关说明](../backend/README.md)。
+
+## 本地数据与手动同步
+
+字段、备份迁移、隐私开关与同步冲突处理见 [数据规范 v2](../docs/DATA_MODEL.md)。更新格式时一并维护规范和 CoreChecks。

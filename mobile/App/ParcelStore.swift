@@ -6,6 +6,7 @@ final class ParcelStore: ObservableObject {
     @Published private(set) var data = ParcelData()
     @Published var error: String?
     @Published private(set) var canEdit = true
+    private var newerFile = false
     private let file = URL.applicationSupportDirectory.appending(path: "ParcelMobile/state.json")
     private let center = UNUserNotificationCenter.current()
     private var notificationTask: Task<Void, Never>?
@@ -13,7 +14,20 @@ final class ParcelStore: ObservableObject {
 
     init() {
         do {
-            data = try ParcelData.decode(Data(contentsOf: file))
+            let bytes = try Data(contentsOf: file)
+            let header = try JSONDecoder().decode(VersionHeader.self, from: bytes)
+            if header.version > 2 {
+                newerFile = true
+                canEdit = false
+                error = "本机数据来自新版 Parcel，请更新后再打开。原文件已保留。"
+                return
+            }
+            data = try ParcelData.decode(bytes)
+            if header.version == 1 {
+                let recovery = file.deletingLastPathComponent().appending(path: "before-v2-\(UUID()).json")
+                try FileManager.default.copyItem(at: file, to: recovery)
+                try data.encoded().write(to: file, options: .atomic)
+            }
         } catch let failure as CocoaError where failure.code == .fileReadNoSuchFile {
             return
         } catch {
@@ -25,8 +39,16 @@ final class ParcelStore: ObservableObject {
     @discardableResult
     func change(_ edit: (inout ParcelData) -> Void) -> Bool {
         guard canEdit else { error = "请先从备份恢复数据"; return false }
+        return change(source: .user, edit)
+    }
+
+    @discardableResult
+    func change(source: RecordSource, _ edit: (inout ParcelData) -> Void) -> Bool {
+        guard canEdit else { return false }
         var copy = data
         edit(&copy)
+        do { try copy.recordChanges(from: data, source: source) }
+        catch { self.error = error.localizedDescription; return false }
         return save(copy)
     }
 
@@ -55,6 +77,7 @@ final class ParcelStore: ObservableObject {
     }
 
     func restore(_ backup: ParcelData) {
+        guard !newerFile else { return }
         do {
             if FileManager.default.fileExists(atPath: file.path) {
                 let recovery = file.deletingLastPathComponent().appending(path: "before-restore-\(UUID()).json")
@@ -86,8 +109,8 @@ final class ParcelStore: ObservableObject {
     /// Daily upkeep: deletes 想做 past their expiry and refreshes meal reminders.
     func tidy(now: Date = .now) {
         let expired = data.expiredWishes(now: now)
-        if canEdit, !expired.isEmpty {
-            change { data in for id in expired { data.removeTask(id, withSubtasks: true) } }
+        if canEdit, !expired.isEmpty || data.deletions?.contains(where: { $0.archived != nil && now.timeIntervalSince($0.deletedAt) >= 30 * 86400 }) == true {
+            change(source: .system) { data in for id in expired { data.removeTask(id, withSubtasks: true) } }
         } else {
             updateMealNotifications()
         }
@@ -176,11 +199,11 @@ final class ParcelStore: ObservableObject {
         }
     }
 
-    func finish() {
+    func finish(source: RecordSource = .user) {
         guard let session = data.active else { return }
         let now = Date()
         let seconds = Int(session.elapsed(at: now))
-        change {
+        change(source: source) {
             $0.active = nil
             if session.mode == .work && seconds >= 60 {
                 let end = min(now, session.deadline ?? now)
@@ -232,5 +255,54 @@ final class ParcelNotifications: NSObject, UIApplicationDelegate, UNUserNotifica
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         [.banner, .sound]
+    }
+}
+
+extension ParcelStore {
+    private struct SyncRequest: Encodable {
+        let include_life: Bool
+        var expected: Int?
+        var payload: ParcelSnapshot?
+    }
+    private struct SyncReply: Decodable {
+        let revision: Int
+        let payload: ParcelSnapshot
+    }
+
+    func sync(token: String, includeLife: Bool) async throws {
+        guard canEdit else { throw DataError.invalid("请先检查本机数据。") }
+        func rpc(_ body: SyncRequest) async throws -> SyncReply? {
+            var request = URLRequest(url: URL(string: ParcelAuth.base + "/rest/v1/rpc/parcel_sync_v2")!)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue(ParcelAuth.publishable, forHTTPHeaderField: "apikey")
+            request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+            request.httpBody = try ParcelCodec.encoder().encode(body)
+            let (bytes,response) = try await URLSession.shared.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode
+            if status == 426 { throw DataError.invalid("请更新 Parcel 后再同步。") }
+            if status == 409 { return nil }
+            guard status == 200 else { throw DataError.invalid("云同步失败，请检查登录、版本或快照大小。") }
+            struct Header: Decodable { let payload: VersionHeader }
+            guard try JSONDecoder().decode(Header.self, from: bytes).payload.version == 2 else {
+                throw DataError.invalid("请更新 Parcel 后再同步。")
+            }
+            return try ParcelCodec.decoder().decode(SyncReply.self, from: bytes)
+        }
+        for _ in 0..<3 {
+            guard let remote = try await rpc(SyncRequest(include_life: includeLife)) else { continue }
+            guard !includeLife || UserDefaults.standard.bool(forKey: "syncLifeRecords") else { throw CancellationError() }
+            let baseline = data
+            let merged = try data.merging(remote.payload.state(includeLife: includeLife))
+            let write = SyncRequest(include_life: includeLife, expected: remote.revision,
+                                    payload: ParcelSnapshot(merged, includeLife: includeLife))
+            guard let saved = try await rpc(write) else { continue }
+            guard baseline == data else { continue }
+            guard !includeLife || UserDefaults.standard.bool(forKey: "syncLifeRecords") else { throw CancellationError() }
+            let result = try data.merging(saved.payload.state(includeLife: includeLife))
+            guard save(result) else { throw DataError.invalid("本机保存失败，请重试同步。") }
+            return
+        }
+        throw DataError.invalid("同步期间数据发生变化，请稍后重试。")
     }
 }

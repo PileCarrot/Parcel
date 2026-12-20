@@ -268,11 +268,16 @@ struct CoreChecks {
         let context = data.goalContext(now: sunday, calendar: calendar)
         precondition(context.week.count == PlanScope.week.limit - 1 && context.week.first == "改过的")
         precondition(context.longTerm == ["拿到设计岗 offer"] && context.year.isEmpty && !context.isEmpty)
+        let proposal = TaskParseResponse(plans: [.init(scope: .week, text: "写作"), .init(scope: .year, text: "学习")],
+                                         tasks: [], reply: "确认")
+        let preview = try proposal.availablePlans(in: data, at: sunday, calendar: calendar)
+        precondition(preview.items.map { $0.scope } == [.year] && preview.notice.contains("周计划已满"))
+        precondition(data.planItems(.year, at: sunday, calendar: calendar).isEmpty)
         data.editPlanItem(first.id, text: "")
         precondition(data.planItems(.week, at: monday, calendar: calendar).count == PlanScope.week.limit - 1)
 
         try data.validate()
-        let reopened = try ParcelData.decode(data.encoded())
+        let reopened = try ParcelData.decode(data.encoded(zone: calendar.timeZone), zone: calendar.timeZone)
         precondition(reopened.planItems == data.planItems)
         // Old backups have no plans.
         precondition(ParcelData().goalContext().isEmpty)
@@ -314,7 +319,79 @@ struct CoreChecks {
         precondition(reopened.active?.projectID == project.id)
     }
 
+    static func checkDataV2() throws {
+        let t = Date(timeIntervalSinceReferenceDate: 800000000.125)
+        let day = Calendar.current.startOfDay(for: t)
+        var old = ParcelData()
+        old.addTask(WorkTask(title: "sample", due: t))
+        old.addPlanItem("goal", scope: .month, at: day)
+        old.setMealPlan(old.settings.meals[0].id, day: day, dish: "private", at: t)
+        old.recordWake(t, day: day)
+        old.sayGoodnight(at: t)
+        old.setMeal(old.settings.meals[0].id, day: day, .eaten, at: t)
+        old.events = [FixedEvent(title: "fixed", start: t, end: t.addingTimeInterval(60))]
+        old.records = [FocusRecord(date: t)]
+        var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(old)) as! [String:Any]
+        json["version"] = 1
+        for group in RecordGroup.allCases {
+            var rows = json[group.rawValue] as! [[String:Any]]
+            for key in ["createdAt","updatedAt","source"] { rows[0].removeValue(forKey: key) }
+            json[group.rawValue] = rows
+        }
+        let a = try ParcelData.decode(JSONSerialization.data(withJSONObject: json))
+        precondition(a.version == 2 && a.tasks[0].id == old.tasks[0].id && a.tasks[0].due == t)
+        precondition(a.tasks[0].source == .user && a.tasks[0].createdAt.timeIntervalSinceReferenceDate == 0)
+        let bytes = try a.encoded()
+        let b = try ParcelData.decode(bytes)
+        precondition(a == b)
+        let fields = try JSONSerialization.jsonObject(with: bytes) as! [String:Any]
+        precondition(((fields["tasks"] as! [[String:Any]])[0]["due"] as! String).hasSuffix("Z"))
+        precondition(((fields["wakes"] as! [[String:Any]])[0]["day"] as! String).count == 10)
+        let shared = try ParcelCodec.encoder().encode(ParcelSnapshot(a))
+        let sharedText = String(decoding: shared, as: UTF8.self)
+        precondition(!sharedText.contains("private") && !sharedText.contains("mealLogs") && !sharedText.contains("wakes"))
+        let opted = try ParcelSnapshot(a, includeLife: true).state(includeLife: true)
+        precondition(opted.mealPlans == a.mealPlans && opted.nights == a.nights)
+        var edit = a
+        edit.tasks[0].notes = "changed"
+        edit.setMealPlan(a.settings.meals[0].id, day: day, dish: "other", at: t)
+        try edit.recordChanges(from: a, source: .ai, now: t)
+        precondition(edit.mealPlans![0].id == a.mealPlans![0].id && edit.tasks[0].source == .ai)
+        precondition(edit.events == a.events && edit.tasks[0].createdAt == a.tasks[0].createdAt)
+        let newest = try a.merging(edit)
+        precondition(newest.tasks == edit.tasks)
+        var deleted = edit
+        deleted.removeTask(edit.tasks[0].id)
+        deleted.removePlanItem(edit.planItems![0].id)
+        try deleted.recordChanges(from: edit, source: .user, now: t.addingTimeInterval(1))
+        precondition(deleted.deletions?.count == 3 && deleted.deletions?.first?.archived != nil)
+        let upload = try ParcelCodec.encoder().encode(ParcelSnapshot(deleted))
+        precondition(!String(decoding: upload, as: UTF8.self).contains("archived"))
+        for merged in [try deleted.merging(edit), try edit.merging(deleted), try ParcelData.decode(deleted.encoded())] {
+            precondition(merged.tasks.isEmpty && merged.nodes.isEmpty && merged.goalContext(now: day).isEmpty)
+            precondition(Scheduler.generate(merged, now: t).blocks.isEmpty)
+        }
+        var purged = deleted
+        try purged.recordChanges(from: deleted, source: .system, now: t.addingTimeInterval(31*86400))
+        precondition(purged.deletions!.allSatisfy { $0.archived == nil })
+        let stale = try purged.merging(a)
+        precondition(stale.tasks.isEmpty)
+        var london = Calendar(identifier: .gregorian)
+        london.timeZone = TimeZone(identifier: "Europe/London")!
+        for month in [3,10] {
+            let date = london.date(from: DateComponents(year: 2026, month: month, day: month == 3 ? 29 : 25, hour: 4))!
+            precondition(Meals.day(of: date, calendar: london) == london.startOfDay(for: date))
+            precondition(Meals.day(of: date.addingTimeInterval(-1), calendar: london) < london.startOfDay(for: date))
+        }
+        let abroad = try ParcelData.decode(bytes, zone: TimeZone(identifier:"Asia/Shanghai")!)
+        var shanghai = london
+        shanghai.timeZone = TimeZone(identifier:"Asia/Shanghai")!
+        precondition(shanghai.component(.day, from: abroad.wakes![0].day) == Calendar.current.component(.day, from: day))
+        precondition(abroad.wakes![0].at == t)
+    }
+
     static func main() throws {
+        try checkDataV2()
         try checkAssistantFields()
         try checkNextStep()
         try checkPlans()
@@ -406,7 +483,7 @@ struct CoreChecks {
             preconditionFailure("循环依赖应被拒绝")
         } catch DataError.invalid { }
         data = restored
-        data.version = 2
+        data.version = 3
         do {
             _ = try ParcelData.decode(data.encoded())
             preconditionFailure("未知备份版本应被拒绝")
