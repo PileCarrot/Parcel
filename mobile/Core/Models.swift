@@ -34,6 +34,31 @@ enum TaskCategory {
     static let defaults = [coursework, software, work, selfManagement]
 }
 
+/// A category's colour in the calendar and task list. Blue and yellow are left to sleep and meals.
+enum CategoryColor: String, Codable, CaseIterable {
+    case orange, green, mint, purple, gray
+
+    var label: String {
+        switch self {
+        case .orange: "橙色"
+        case .green: "浅绿"
+        case .mint: "薄荷绿"
+        case .purple: "紫色"
+        case .gray: "灰色"
+        }
+    }
+
+    private static let work = ["学业", "科研", "课", "作业", "复习", "考试", "论文", "项目", "职业", "求职", "实习", "工作", "软件", "学习"]
+    private static let leisure = ["社交", "旅行", "旅游", "文化", "玩", "娱乐", "朋友", "聚会", "约", "兴趣", "爱好"]
+
+    /// Until the user picks one: study, projects and career in orange; going out, friends and travel in light green.
+    static func suggested(for category: String) -> CategoryColor {
+        if work.contains(where: { category.contains($0) }) { return .orange }
+        if leisure.contains(where: { category.contains($0) }) { return .green }
+        return .mint
+    }
+}
+
 struct WorkTask: ParcelRecord {
     var createdAt = Date()
     var updatedAt = Date()
@@ -184,6 +209,8 @@ struct Settings: Codable, Equatable {
     var dailyPomodoroCap = 6
     /// Share of the free time in a day that may be planned; the rest is buffer.
     var fillRatio = 0.6
+    /// Colours the user picked, by category name. Others follow `CategoryColor.suggested`.
+    var categoryColors: [String: CategoryColor] = [:]
     /// Hours when demanding tasks (high energy or output) are preferred.
     var peakFrom = 15 * 60
     var peakUntil = 19 * 60 + 30
@@ -232,6 +259,11 @@ struct Settings: Codable, Equatable {
         }
     }
 
+    func color(for category: String?) -> CategoryColor {
+        guard let category else { return .mint }
+        return categoryColors[category] ?? CategoryColor.suggested(for: category)
+    }
+
     func isPeak(minute: Int) -> Bool { (peakFrom..<peakUntil).contains(minute) }
 
     var isValid: Bool {
@@ -251,7 +283,7 @@ struct Settings: Codable, Equatable {
             (0..<1440).contains(wishFrom) && (1...1440).contains(wishUntil) && wishFrom < wishUntil &&
             (1...6).contains(wishSafetyFactor) && (-1...30).contains(wishExpiryDays) &&
             (0..<1440).contains(sleepFrom) && (0..<1440).contains(sleepUntil) && sleepFrom != sleepUntil &&
-            (1...4).contains(sleepSafetyFactor)
+            (1...4).contains(sleepSafetyFactor) && categoryColors.count <= 100
     }
 }
 
@@ -270,6 +302,7 @@ extension Settings {
         windows = try c.decodeIfPresent([TimeWindow].self, forKey: .windows) ?? d.windows
         dailyPomodoroCap = try c.decodeIfPresent(Int.self, forKey: .dailyPomodoroCap) ?? d.dailyPomodoroCap
         fillRatio = try c.decodeIfPresent(Double.self, forKey: .fillRatio) ?? d.fillRatio
+        categoryColors = try c.decodeIfPresent([String: CategoryColor].self, forKey: .categoryColors) ?? d.categoryColors
         peakFrom = try c.decodeIfPresent(Int.self, forKey: .peakFrom) ?? d.peakFrom
         peakUntil = try c.decodeIfPresent(Int.self, forKey: .peakUntil) ?? d.peakUntil
         windDown = try c.decodeIfPresent(Int.self, forKey: .windDown) ?? d.windDown
@@ -322,6 +355,11 @@ struct ParcelData: Codable, Equatable {
     /// For the task list's tag filter: the task itself or one of its subtasks has the tag.
     func matches(_ task: WorkTask, tag: TaskTag) -> Bool {
         task.has(tag) || subtasks(of: task).contains { $0.has(tag) }
+    }
+
+    /// A step without its own category takes its parent's.
+    func category(of task: WorkTask) -> String? {
+        task.category ?? task.parentTaskID.flatMap { id in tasks.first { $0.id == id }?.category }
     }
 
     /// A subtask without its own deadline works to its parent's.

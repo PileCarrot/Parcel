@@ -24,6 +24,8 @@ struct SettingsView: View {
     @AppStorage("syncLifeRecords") private var syncLife = false
     @AppStorage(AutoSync.key) private var syncAutomatically = true
     @State private var settings = Settings()
+
+    private var categories: [String] { Set(store.data.tasks.compactMap(\.category)).sorted() }
     @State private var exporting = false
     @State private var importing = false
     @State private var document: BackupDocument?
@@ -47,12 +49,38 @@ struct SettingsView: View {
                 Stepper("短休 \(settings.rest) 分钟", value: $settings.rest, in: 1...180)
                 Stepper("长休 \(settings.longRest) 分钟", value: $settings.longRest, in: 1...180)
             }
-            Section("排程") {
+            Section {
                 DatePicker("每天开始", selection: time($settings.availableFrom), displayedComponents: .hourAndMinute)
                 DatePicker("每天结束", selection: time($settings.availableUntil), displayedComponents: .hourAndMinute)
                 Stepper("休息间隔 \(settings.breakMinutes) 分钟", value: $settings.breakMinutes, in: 0...120)
+                Stepper(settings.dailyPomodoroCap == 0 ? "每天番茄不设上限" : "每天最多 \(settings.dailyPomodoroCap) 个番茄",
+                        value: $settings.dailyPomodoroCap, in: 0...40)
+                Stepper("最多排满空闲时间的 \(Int((settings.fillRatio * 100).rounded()))%",
+                        value: Binding(get: { Int((settings.fillRatio * 100).rounded()) },
+                                       set: { settings.fillRatio = Double($0) / 100 }),
+                        in: 10...100, step: 5)
                 Picker("优先匹配精力", selection: $settings.preferredEnergy) {
                     ForEach(Energy.allCases, id: \.self) { Text($0.rawValue) }
+                }
+            } header: { Text("排程") } footer: {
+                Text("两个上限取较小的那个。没做完的会自动往后排。")
+            }
+            if !categories.isEmpty {
+                Section {
+                    ForEach(categories, id: \.self) { category in
+                        Picker(category, selection: Binding(
+                            get: { settings.color(for: category) },
+                            set: { settings.categoryColors[category] = $0 })) {
+                            ForEach(CategoryColor.allCases, id: \.self) { colour in
+                                Label { Text(colour.label) } icon: {
+                                    Image(systemName: "circle.fill").foregroundStyle(colour.accent)
+                                }
+                                .tag(colour)
+                            }
+                        }
+                    }
+                } header: { Text("大类颜色") } footer: {
+                    Text("日历和任务列表里按大类上色。饭点是黄色，睡觉是蓝色。")
                 }
             }
             Section {

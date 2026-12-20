@@ -447,7 +447,29 @@ struct CoreChecks {
         precondition(again.mealLogs?.count == 1)
     }
 
+    static func checkCategoryColors() throws {
+        for name in ["个人项目", "学业与科研", "职业发展", "课内作业和复习", "软件和基础知识学习"] {
+            precondition(CategoryColor.suggested(for: name) == .orange, name)
+        }
+        for name in ["社交", "旅行与文化"] { precondition(CategoryColor.suggested(for: name) == .green, name) }
+        precondition(CategoryColor.suggested(for: "生活与健康") == .mint)
+        var settings = Settings()
+        precondition(settings.color(for: nil) == .mint)
+        settings.categoryColors["生活与健康"] = .purple
+        precondition(settings.color(for: "生活与健康") == .purple && settings.isValid)
+        var data = ParcelData()
+        data.settings = settings
+        let back = try ParcelData.decode(data.encoded())
+        precondition(back.settings.categoryColors == ["生活与健康": .purple])
+        let parent = WorkTask(title: "求职", category: "职业发展")
+        var step = WorkTask(title: "改简历")
+        step.parentTaskID = parent.id
+        data.tasks = [parent, step]
+        precondition(data.category(of: step) == "职业发展")
+    }
+
     static func main() throws {
+        try checkCategoryColors()
         try checkDataV2()
         try checkMergeRepairs()
         try checkAssistantFields()
