@@ -12,7 +12,7 @@
 
 ### 只读 MCP（readonly-mcp）
 
-基于 main dd7f08f。新目录 `mcp/`：本机运行的 MCP 服务器，四个只读工具（任务、某一天、计划和目标、专注记录），读云端 v2 快照（`parcel_sync_v2` 只读调用，不含饮食睡眠），或用 `PARCEL_FILE` 读本地备份。登录用邮件链接 + PKCE，回调 `http://127.0.0.1:8765/callback`，**需要在 Supabase 的 Redirect URLs 里加上这个地址，还没加，云端登录没有实测**。本地文件模式和协议已测。云端不存排程结果，所以没有「几点做什么」。下一步：写入工具（加任务、改任务、标完成、删除，标 source = ai，可撤销），之后远程 MCP + OAuth。说明见 `mcp/README.md`。
+基于 main dd7f08f。新目录 `mcp/`：本机运行的 MCP 服务器，四个只读工具（任务、某一天、计划和目标、专注记录），读云端 v2 快照（`parcel_sync_v2` 只读调用，不含饮食睡眠），或用 `PARCEL_FILE` 读本地备份。登录用邮件链接 + PKCE，回调 `http://127.0.0.1:8765/callback`，**2026-12-20 已加入 Supabase Redirect URLs，邮件链接 + PKCE 登录尚未实测**。本地文件模式和协议已测。云端不存排程结果，所以没有「几点做什么」。下一步：写入工具（加任务、改任务、标完成、删除，标 source = ai，可撤销），之后远程 MCP + OAuth。说明见 `mcp/README.md`。
 
 ### 数据规范和手动同步（parcel-data-v2）
 
@@ -159,6 +159,11 @@ Supabase 已部署任务与 Branch 节点同步、每日额度和 parse v2 协�
 ---
 
 ## 日志
+
+### 2026-12-20｜只读 MCP 登录回调
+
+- 在 Supabase Auth 控制台追加 `http://127.0.0.1:8765/callback`。保存后核对允许列表从 1 条增至 2 条，原 iOS 回调和 Site URL 未变。未改数据库或部署函数。
+- 待用邮件链接验证本机 PKCE 登录。
 
 ### 2026-12-20｜Claude Code：只读 MCP（分支 `readonly-mcp`）
 
