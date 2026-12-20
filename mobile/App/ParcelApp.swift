@@ -12,6 +12,7 @@ struct ParcelApp: App {
     @UIApplicationDelegateAdaptor(ParcelNotifications.self) private var notifications
     @StateObject private var login = CloudLogin()
     @StateObject private var store = ParcelStore()
+    @StateObject private var autoSync = AutoSync()
     @Environment(\.scenePhase) private var scenePhase
     @State private var showingFocus = false
     @State private var tab = Tab.today
@@ -72,7 +73,9 @@ struct ParcelApp: App {
             }
             .environmentObject(store)
             .environmentObject(login)
+            .environmentObject(autoSync)
             .onChange(of: scenePhase, initial: true) { if scenePhase == .active { store.tidy() } }
+            .modifier(SyncTriggers(store: store, login: login, autoSync: autoSync, phase: scenePhase))
             .onChange(of: store.data.active, initial: true) { FocusAudio.shared.sync(store.data.active, sound: focusSound) }
             .onChange(of: focusSound) { FocusAudio.shared.sync(store.data.active, sound: focusSound) }
             .task(id: scenePhase == .active ? store.data.active?.deadline : nil) {
@@ -103,6 +106,21 @@ struct ParcelApp: App {
         if store.data.active == nil || store.data.active?.mode != .work { store.start(.work, task: target) }
         if store.data.active?.taskID == target.id { showingFocus = true }
         else if store.data.active != nil { store.error = "已有任务正在计时，请从今日页返回倒计时" }
+    }
+}
+
+/// When automatic sync runs: opening or leaving the app, signing in, and a few seconds after a change.
+private struct SyncTriggers: ViewModifier {
+    @ObservedObject var store: ParcelStore
+    @ObservedObject var login: CloudLogin
+    let autoSync: AutoSync
+    let phase: ScenePhase
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: phase, initial: true) { if phase != .inactive { autoSync.request(store, login) } }
+            .onChange(of: store.data) { if store.data != store.lastSynced { autoSync.request(store, login, after: .seconds(5)) } }
+            .onChange(of: login.signedIn) { autoSync.request(store, login) }
     }
 }
 

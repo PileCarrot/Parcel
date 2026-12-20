@@ -20,9 +20,9 @@ struct SettingsView: View {
     @EnvironmentObject private var store: ParcelStore
     @EnvironmentObject private var login: CloudLogin
     @AppStorage("shareMealPlansAI") private var shareMeals = false
+    @EnvironmentObject private var autoSync: AutoSync
     @AppStorage("syncLifeRecords") private var syncLife = false
-    @State private var syncing = false
-    @State private var syncMessage = ""
+    @AppStorage(AutoSync.key) private var syncAutomatically = true
     @State private var settings = Settings()
     @State private var exporting = false
     @State private var importing = false
@@ -102,21 +102,14 @@ struct SettingsView: View {
             Section {
                 Toggle("向 AI 提供饭点和饮食计划", isOn: $shareMeals)
                 Toggle("同步饮食与睡眠记录", isOn: $syncLife)
-                Button(syncing ? "同步中…" : "与当前账号同步") {
-                    syncing = true
-                    syncMessage = ""
-                    Task {
-                        defer { syncing = false }
-                        do {
-                            let token = try await login.access()
-                            try await store.sync(token: token, includeLife: syncLife)
-                            syncMessage = "同步完成"
-                        } catch { syncMessage = error.localizedDescription }
-                    }
-                }.disabled(syncing || !store.canEdit || !login.signedIn)
-                if !syncMessage.isEmpty { Text(syncMessage).font(.caption) }
-            } header: { Text("隐私与手动同步") } footer: {
-                Text("在助手中登录后，手动合并任务、分支、事件、专注记录和目标。关闭生活记录同步不会清除已上传的副本。聊天中主动输入的内容仍会发送给 AI。")
+                Toggle("自动同步", isOn: $syncAutomatically)
+                Button(autoSync.running ? "同步中…" : "立即同步") { autoSync.request(store, login, manual: true) }
+                    .disabled(autoSync.running || !store.canEdit || !login.signedIn)
+                if !autoSync.status.isEmpty { Text(autoSync.status).font(.caption) }
+            } header: { Text("隐私与同步") } footer: {
+                Text(login.signedIn
+                     ? "登录后，打开 App、离开 App 和修改后几秒会自动合并任务、分支、事件、专注记录和目标。关闭生活记录同步不会清除已上传的副本。聊天中主动输入的内容仍会发送给 AI。"
+                     : "在助手中登录后才能同步。聊天中主动输入的内容仍会发送给 AI。")
             }
             Section("备份") {
                 Button("导出备份") {

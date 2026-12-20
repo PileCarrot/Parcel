@@ -189,20 +189,103 @@ extension ParcelData {
         if mealPlans != nil || other.mealPlans != nil { mealPlans = try resolve(mealPlans ?? [], other.mealPlans ?? [], .mealPlans) }
         if nights != nil || other.nights != nil { nights = try resolve(nights ?? [], other.nights ?? [], .nights) }
         if wakes != nil || other.wakes != nil { wakes = try resolve(wakes ?? [], other.wakes ?? [], .wakes) }
+        // Two devices can each write the one row a meal or a night allows. The newest stays; the other
+        // becomes a deletion, so the server still sees every row it holds accounted for.
+        func single<T: ParcelRecord>(_ rows: [T]?, _ group: RecordGroup, _ key: (T) -> String) throws -> [T]? {
+            guard let rows else { return nil }
+            var best: [String: T] = [:]
+            for row in rows {
+                if let kept = best[key(row)], (kept.updatedAt, kept.id.uuidString) >= (row.updatedAt, row.id.uuidString) { continue }
+                best[key(row)] = row
+            }
+            return try rows.filter { row in
+                guard best[key(row)]?.id != row.id else { return true }
+                var copy = row
+                copy.deletedAt = row.updatedAt
+                marks[row.id] = Deletion(group: group, id: row.id, createdAt: row.createdAt, updatedAt: row.updatedAt,
+                                         deletedAt: row.updatedAt, source: .system, archived: try ParcelCodec.encoder().encode(copy))
+                return false
+            }
+        }
+        mealLogs = try single(mealLogs, .mealLogs) { "\($0.slotID)|\($0.day.timeIntervalSince1970)" }
+        mealPlans = try single(mealPlans, .mealPlans) { "\($0.slotID)|\($0.day.timeIntervalSince1970)" }
+        nights = try single(nights, .nights) { "\($0.day.timeIntervalSince1970)" }
+        wakes = try single(wakes, .wakes) { "\($0.day.timeIntervalSince1970)" }
         deletions = marks.isEmpty ? nil : marks.values.sorted { $0.id.uuidString < $1.id.uuidString }.map {
             var mark = $0
             if now.timeIntervalSince(mark.deletedAt) >= 30 * 86400 { mark.archived = nil }
             return mark
         }
-        let removed = Set(marks.values.filter { $0.group == .tasks }.map(\.id))
-        if !removed.isEmpty {
-            plan.removeAll { removed.contains($0.taskID) }
-            previousPlan?.removeAll { removed.contains($0.taskID) }
-            for i in tasks.indices {
-                tasks[i].dependencies.subtract(removed)
-                if let id = tasks[i].parentTaskID, removed.contains(id) { tasks[i].parentTaskID = nil }
+        repairReferences()
+    }
+
+    /// Edits that are each valid can clash once merged: a node moved on one phone while its task was deleted
+    /// on the other, a step added under a task that became a step elsewhere, two dependencies that now loop.
+    /// Every device makes the same repair from the same rows, without new timestamps, so they converge
+    /// instead of refusing every later sync.
+    mutating func repairReferences() {
+        let taskIDs = Set(tasks.map(\.id))
+        var parent = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0.parentTaskID) })
+        for (id, up) in parent where up == id || up.map(taskIDs.contains) == false { parent[id] = .some(nil) }
+        // Two levels only: a step hangs from the top of its chain. A loop loses its smallest link.
+        func top(_ id: UUID) -> UUID? {
+            var seen = [id], current = id
+            while let up = parent[current] ?? nil {
+                if let start = seen.firstIndex(of: up) {
+                    let loop = seen[start...].min { $0.uuidString < $1.uuidString }!
+                    parent[loop] = .some(nil)
+                    return top(id)
+                }
+                seen.append(up)
+                current = up
+            }
+            return current == id ? nil : current
+        }
+        for id in parent.keys.sorted(by: { $0.uuidString < $1.uuidString }) { _ = top(id) }
+        let resolved = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, top($0.id)) })
+        let groups = Set(resolved.values.compactMap { $0 })
+        for i in tasks.indices {
+            tasks[i].parentTaskID = resolved[tasks[i].id] ?? nil
+            tasks[i].dependencies = tasks[i].dependencies.filter { $0 != tasks[i].id && taskIDs.contains($0) && !groups.contains($0) }
+        }
+        var edges = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0.dependencies) })
+        while let (from, to) = Self.cycleEdge(edges) { edges[from]?.remove(to) }
+        for i in tasks.indices { tasks[i].dependencies = edges[tasks[i].id] ?? [] }
+
+        let nodeIDs = Set(nodes.map(\.id))
+        var linked = Set<UUID>()
+        for i in nodes.indices.sorted(by: { nodes[$0].id.uuidString < nodes[$1].id.uuidString }) {
+            if nodes[i].parentID == nodes[i].id || nodes[i].parentID.map(nodeIDs.contains) == false { nodes[i].parentID = nil }
+            if let task = nodes[i].taskID, !taskIDs.contains(task) || !linked.insert(task).inserted { nodes[i].taskID = nil }
+        }
+        var ups = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, Set([$0.parentID].compactMap { $0 })) })
+        while let (from, to) = Self.cycleEdge(ups) {
+            ups[from]?.remove(to)
+            if let i = nodes.firstIndex(where: { $0.id == from }) { nodes[i].parentID = nil }
+        }
+
+        plan.removeAll { !taskIDs.contains($0.taskID) }
+        previousPlan?.removeAll { !taskIDs.contains($0.taskID) }
+        if let id = active?.taskID, !taskIDs.contains(id) { active?.taskID = nil }
+    }
+
+    /// The first edge, by ID order, that lies on a cycle; nil when the graph has none.
+    static func cycleEdge(_ graph: [UUID: Set<UUID>]) -> (UUID, UUID)? {
+        func reaches(_ start: UUID, _ goal: UUID) -> Bool {
+            var stack = [start], seen = Set<UUID>()
+            while let id = stack.popLast() {
+                if id == goal { return true }
+                guard seen.insert(id).inserted else { continue }
+                stack += graph[id] ?? []
+            }
+            return false
+        }
+        for id in graph.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+            for edge in (graph[id] ?? []).sorted(by: { $0.uuidString < $1.uuidString }) where reaches(edge, id) {
+                return (id, edge)
             }
         }
+        return nil
     }
 
     func merging(_ other: ParcelData) throws -> ParcelData {
@@ -243,6 +326,17 @@ struct ParcelSnapshot: Codable {
             mark.archived = nil
             return mark
         }
+    }
+
+    /// Same rows and deletions, in any order: syncing then has nothing to upload.
+    func holdsSameRecords(as other: ParcelSnapshot) -> Bool {
+        func same<T: ParcelRecord>(_ a: [T]?, _ b: [T]?) -> Bool {
+            a.map { $0.sorted { $0.id.uuidString < $1.id.uuidString } } == b.map { $0.sorted { $0.id.uuidString < $1.id.uuidString } }
+        }
+        let marks = { (d: [Deletion]) in d.sorted { $0.id.uuidString < $1.id.uuidString } }
+        return version == other.version && same(tasks, other.tasks) && same(nodes, other.nodes) && same(events, other.events)
+            && same(records, other.records) && same(planItems, other.planItems) && marks(deletions) == marks(other.deletions)
+            && same(mealLogs, other.mealLogs) && same(mealPlans, other.mealPlans) && same(nights, other.nights) && same(wakes, other.wakes)
     }
 
     func state(includeLife: Bool = false) throws -> ParcelData {
