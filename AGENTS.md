@@ -12,6 +12,7 @@ Parcel 是一个面向容易放弃时间管理的人（包括 ADHD 用户）的*
 |---|---|---|
 | `desktop/` | Windows / Python（Tkinter）桌面版：番茄钟、自动排程、Notion 同步。设计见 `desktop/DESIGN.md` | `cd desktop && python -m unittest discover -s tests`（需要 Python 3.11+） |
 | `mobile/` | SwiftUI 原生 iPhone 版，iOS 18+，说明见 `mobile/README.md` | 见下方 |
+| `mcp/` | 只读 MCP 服务器（Node，无依赖）：让 AI 读任务、某一天、目标和专注记录。说明见 `mcp/README.md` | `node --test mcp/*.test.mjs` |
 | `docs/DEVLOG.md` | 开发日志：当前状态、待办、每次工作的记录 | — |
 
 另有一个 Expo / React Native 原型，没有放进这个仓库。

@@ -10,6 +10,10 @@
 
 ## 当前状态（2026-12-20）
 
+### 只读 MCP（readonly-mcp）
+
+基于 main dd7f08f。新目录 `mcp/`：本机运行的 MCP 服务器，四个只读工具（任务、某一天、计划和目标、专注记录），读云端 v2 快照（`parcel_sync_v2` 只读调用，不含饮食睡眠），或用 `PARCEL_FILE` 读本地备份。登录用邮件链接 + PKCE，回调 `http://127.0.0.1:8765/callback`，**需要在 Supabase 的 Redirect URLs 里加上这个地址，还没加，云端登录没有实测**。本地文件模式和协议已测。云端不存排程结果，所以没有「几点做什么」。下一步：写入工具（加任务、改任务、标完成、删除，标 source = ai，可撤销），之后远程 MCP + OAuth。说明见 `mcp/README.md`。
+
 ### 数据规范和手动同步（parcel-data-v2）
 
 从 main cd25f94 新建，包含 ai-plan-goals 的 23941e2。详见 [数据规范](DATA_MODEL.md)。本地 v2 自动备份再迁移，设置页可手动同步。饮食睡眠同步、向 AI 提供饮食计划两个开关默认关闭。PR #15 对应的 parse 修订版 5 和 20261220000300_snapshot_v2.sql 已上线。独立的 life_events 迁移仍未部署。新版客户端待登录联调。
@@ -155,6 +159,13 @@ Supabase 已部署任务与 Branch 节点同步、每日额度和 parse v2 协�
 ---
 
 ## 日志
+
+### 2026-12-20｜Claude Code：只读 MCP（分支 `readonly-mcp`）
+
+- 新增 `mcp/parcel-mcp.mjs`（stdio 服务器、登录、读数据）和 `mcp/data.mjs`（把快照整理成回答：按截止排序的任务和步骤、凌晨 4 点换日的某一天、当前周月年的计划、专注合计）。Node 无依赖，手写 JSON-RPC，支持 2024-11-05 到 2025-06-18 的协议版本，工具都标 readOnlyHint。
+- 登录：`login 邮箱` 发邮件链接（PKCE），本机起一个只监听 127.0.0.1 的回调；令牌存在仓库外的 `~/Library/Application Support/ParcelMCP/session.json`（0600），刷新令牌轮换后立即保存。
+- 验证：`node --test mcp/*.test.mjs` 5 项通过（日期和换日、任务筛选、某一天、目标、专注、协议握手和错误码）；用假数据通过 stdio 实际跑了一次。云端登录和读取没有实测（缺回调地址白名单）。
+- AGENTS.md 的仓库结构表加了 `mcp/`。
 
 ### 2026-12-20｜本地备份与云快照 v2（parcel-data-v2）
 
