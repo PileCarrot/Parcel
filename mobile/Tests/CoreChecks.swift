@@ -177,8 +177,45 @@ struct CoreChecks {
         precondition(migrated.projectID(of: a.id) == project.id && migrated.projectID(of: big.id) == big.id)
     }
 
+    static func checkNextStep() throws {
+        var data = ParcelData()
+        let project = WorkTask(title: "作品集", category: "设计")
+        let step = WorkTask(title: "moodboard", category: "设计", parentTaskID: project.id)
+        data.addTask(project); data.addTask(step)
+        let t0 = ISO8601DateFormatter().date(from: "2027-01-15T10:00:00Z")!
+        // The note lives on the project and is found from any of its steps.
+        data.setNextStep("  先看 Notion，再问 Claude 做到哪了  ", project: project.id, at: t0)
+        precondition(data.nextStep(for: step.id)?.text == "先看 Notion，再问 Claude 做到哪了")
+        precondition(data.nextStep(for: step.id)?.at == t0 && data.nextStep(project: project.id) != nil)
+        // Same text keeps its time; empty clears; long text is cut to the limit.
+        data.setNextStep("先看 Notion，再问 Claude 做到哪了", project: project.id, at: t0.addingTimeInterval(60))
+        precondition(data.nextStep(for: project.id)?.at == t0)
+        data.setNextStep(String(repeating: "字", count: 400), project: project.id, at: t0)
+        precondition(data.tasks[0].nextStep?.count == WorkTask.nextStepLimit)
+        try data.validate()
+        data.setNextStep("   ", project: project.id, at: t0)
+        precondition(data.tasks[0].nextStep == nil && data.tasks[0].nextStepAt == nil && data.nextStep(for: step.id) == nil)
+        // A rest follows the work: short, long after every fourth pomodoro today, none once it would be over.
+        let work = FocusSession(taskID: step.id, projectID: project.id, title: "moodboard", mode: .work,
+                                created: t0, total: 1500, runningSince: t0)
+        let end = t0.addingTimeInterval(1500)
+        data.records = [FocusRecord(taskID: step.id, date: t0, seconds: 1500)]
+        let rest = data.rest(after: work, endedAt: end, now: end)!
+        precondition(rest.mode == .rest && rest.total == data.settings.rest * 60 && rest.taskID == nil)
+        precondition(rest.projectID == project.id && rest.runningSince == end)
+        data.records += (1...3).map { FocusRecord(date: t0.addingTimeInterval(Double(-$0 * 3600)), seconds: 1500) }
+        precondition(data.rest(after: work, endedAt: end, now: end)?.mode == .longRest)
+        precondition(data.rest(after: work, endedAt: end, now: end.addingTimeInterval(3600)) == nil)
+        data.active = rest
+        try data.validate()
+        // Reopening the app keeps the rest's project.
+        let reopened = try ParcelData.decode(data.encoded())
+        precondition(reopened.active?.projectID == project.id)
+    }
+
     static func main() throws {
         try checkAssistantFields()
+        try checkNextStep()
         try checkProjectMerge()
         try checkTags()
         let sampleLink = ParcelAuth.base + "/auth/v1/verify?token=test&type=magiclink&redirect_to=com.pilecarrot.parcel.mobile%3A%2F%2Fauth%2Fcallback"

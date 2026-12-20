@@ -27,7 +27,7 @@ final class FocusAudio {
     func sync(_ session: FocusSession?, sound: FocusSound) {
         endTask?.cancel()
         generation += 1
-        guard sound != .off, let deadline = session?.deadline, deadline > .now else { fadeOut(); return }
+        guard sound != .off, session?.mode == .work, let deadline = session?.deadline, deadline > .now else { fadeOut(); return }
         if loaded != sound || player == nil {
             player?.stop()
             player = nil

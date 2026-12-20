@@ -63,6 +63,11 @@ struct WorkTask: Codable, Identifiable, Equatable {
     var notes = ""
     /// Missing from older backups; nil when there are none.
     var tags: Set<TaskTag>?
+    /// 给下一次的自己: where to pick up next time, written during a rest. Kept on first-level tasks.
+    var nextStep: String?
+    var nextStepAt: Date?
+
+    static let nextStepLimit = 300
 
     func has(_ tag: TaskTag) -> Bool { tags?.contains(tag) ?? false }
 
@@ -437,6 +442,38 @@ struct ParcelData: Codable, Equatable {
         return Double(2 * x.intersection(y).count) / Double(x.count + y.count) >= 0.5
     }
 
+    /// The note left for the next session on this task's project, if any.
+    func nextStep(for taskID: UUID?) -> (text: String, at: Date?)? { nextStep(project: projectID(of: taskID)) }
+
+    func nextStep(project id: UUID?) -> (text: String, at: Date?)? {
+        guard let project = tasks.first(where: { $0.id == id }),
+              let text = project.nextStep else { return nil }
+        return (text, project.nextStepAt)
+    }
+
+    /// Saves (or, when empty, clears) the note for the next session on a first-level task.
+    mutating func setNextStep(_ text: String, project id: UUID, at now: Date = .now) {
+        guard let index = tasks.firstIndex(where: { $0.id == id }) else { return }
+        let text = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(WorkTask.nextStepLimit))
+        guard text != (tasks[index].nextStep ?? "") else { return }
+        tasks[index].nextStep = text.isEmpty ? nil : text
+        tasks[index].nextStepAt = text.isEmpty ? nil : now
+    }
+
+    /// Pomodoros per long rest.
+    static let longRestEvery = 4
+
+    /// The rest after a work session that ended at `end`: a long one after every fourth pomodoro of the day.
+    /// It belongs to the session's project (taskID stays nil, so the task is free to edit). Nil once it would be over.
+    func rest(after session: FocusSession, endedAt end: Date, now: Date = .now, calendar: Calendar = .current) -> FocusSession? {
+        let today = records.filter { $0.seconds >= 60 && calendar.isDate($0.date, inSameDayAs: end) }.count
+        let mode: FocusMode = today > 0 && today % Self.longRestEvery == 0 ? .longRest : .rest
+        let total = settings.minutes(for: mode) * 60
+        guard end.addingTimeInterval(Double(total)) > now else { return nil }
+        return FocusSession(projectID: session.projectID ?? projectID(of: session.taskID), title: mode.rawValue,
+                            mode: mode, created: end, total: total, runningSince: end)
+    }
+
     /// The task a focus record or session counts toward: its first-level task.
     func projectID(of taskID: UUID?) -> UUID? {
         guard let task = tasks.first(where: { $0.id == taskID }) else { return nil }
@@ -605,7 +642,8 @@ struct ParcelData: Codable, Equatable {
             else if let id = projectID(of: records[index].taskID) { records[index].projectID = id }
         }
         if var session = active {
-            session.projectID = session.projectID.flatMap { converted[$0] } ?? projectID(of: session.taskID)
+            if let old = session.projectID, let id = converted[old] { session.projectID = id }
+            else if let id = projectID(of: session.taskID) { session.projectID = id }
             active = session
         }
     }
@@ -636,6 +674,7 @@ struct ParcelData: Codable, Equatable {
                   !task.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
                   (1...10100).contains(task.estimate) && (1...180).contains(task.segment) &&
                   (1...3).contains(task.priority) && task.dependencies.isSubset(of: taskIDs) &&
+                  (task.nextStep?.count ?? 0) <= WorkTask.nextStepLimit &&
                   (task.earliest == nil || task.due == nil || task.earliest! < task.due!)
               }),
               Set(nodeByTask).count == nodeByTask.count,

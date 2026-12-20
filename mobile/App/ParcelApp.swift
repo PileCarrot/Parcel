@@ -99,7 +99,7 @@ struct ParcelApp: App {
             }
             target = step
         }
-        if store.data.active == nil { store.start(.work, task: target) }
+        if store.data.active == nil || store.data.active?.mode != .work { store.start(.work, task: target) }
         if store.data.active?.taskID == target.id { showingFocus = true }
         else if store.data.active != nil { store.error = "已有任务正在计时，请从今日页返回倒计时" }
     }
