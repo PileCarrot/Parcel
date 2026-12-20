@@ -177,6 +177,49 @@ struct CoreChecks {
         precondition(migrated.projectID(of: a.id) == project.id && migrated.projectID(of: big.id) == big.id)
     }
 
+    static func checkPlans() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        calendar.firstWeekday = 2
+        let monday = calendar.date(from: DateComponents(year: 2026, month: 12, day: 14, hour: 9))!
+        let sunday = calendar.date(from: DateComponents(year: 2026, month: 12, day: 20, hour: 22))!
+        let nextMonday = calendar.date(byAdding: .day, value: 7, to: monday)!
+        var data = ParcelData()
+
+        precondition(data.addPlanItem("  交作品集\n初稿 ", scope: .week, at: monday, calendar: calendar))
+        precondition(!data.addPlanItem("   ", scope: .week, at: monday, calendar: calendar))
+        // Same week from another day, none in the next week.
+        precondition(data.planItems(.week, at: sunday, calendar: calendar).map(\.text) == ["交作品集 初稿"])
+        precondition(data.planItems(.week, at: nextMonday, calendar: calendar).isEmpty)
+        // A full week takes no more.
+        for index in 1..<PlanScope.week.limit {
+            precondition(data.addPlanItem("事情 \(index)", scope: .week, at: monday, calendar: calendar))
+        }
+        precondition(!data.addPlanItem("多一条", scope: .week, at: sunday, calendar: calendar))
+        precondition(data.addPlanItem("多一条", scope: .week, at: nextMonday, calendar: calendar))
+        // Long text is cut.
+        precondition(data.addPlanItem(String(repeating: "长", count: 100), scope: .month, at: monday, calendar: calendar))
+        precondition(data.planItems(.month, at: sunday, calendar: calendar).first?.text.count == PlanItem.textLimit)
+        // 3–5 year goals ignore the date.
+        precondition(data.addPlanItem("拿到设计岗 offer", scope: .longTerm, at: monday, calendar: calendar))
+        precondition(data.planItems(.longTerm, at: nextMonday, calendar: calendar).count == 1)
+
+        let first = data.planItems(.week, at: monday, calendar: calendar)[0]
+        data.togglePlanItem(first.id)
+        data.editPlanItem(data.planItems(.week, at: monday, calendar: calendar)[1].id, text: "改过的")
+        let context = data.goalContext(now: sunday, calendar: calendar)
+        precondition(context.week.count == PlanScope.week.limit - 1 && context.week.first == "改过的")
+        precondition(context.longTerm == ["拿到设计岗 offer"] && context.year.isEmpty && !context.isEmpty)
+        data.editPlanItem(first.id, text: "")
+        precondition(data.planItems(.week, at: monday, calendar: calendar).count == PlanScope.week.limit - 1)
+
+        try data.validate()
+        let reopened = try ParcelData.decode(data.encoded())
+        precondition(reopened.planItems == data.planItems)
+        // Old backups have no plans.
+        precondition(ParcelData().goalContext().isEmpty)
+    }
+
     static func checkNextStep() throws {
         var data = ParcelData()
         let project = WorkTask(title: "作品集", category: "设计")
@@ -216,6 +259,7 @@ struct CoreChecks {
     static func main() throws {
         try checkAssistantFields()
         try checkNextStep()
+        try checkPlans()
         try checkProjectMerge()
         try checkTags()
         let sampleLink = ParcelAuth.base + "/auth/v1/verify?token=test&type=magiclink&redirect_to=com.pilecarrot.parcel.mobile%3A%2F%2Fauth%2Fcallback"
