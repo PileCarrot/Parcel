@@ -4,6 +4,7 @@ struct TodayView: View {
     @EnvironmentObject private var store: ParcelStore
     @State private var task: WorkTask?
     @State private var event: FixedEvent?
+    @State private var importing = false
     @State private var proposal: SchedulePreview?
     @State private var planningMeal: Meals.Item?
     let start: (WorkTask) -> Void
@@ -108,11 +109,13 @@ struct TodayView: View {
                 Menu("添加", systemImage: "plus") {
                     Button("任务") { task = WorkTask() }
                     Button("固定事件") { event = FixedEvent() }
+                    Button("导入", systemImage: "square.and.arrow.down") { importing = true }
                 }
             }
         }
         .sheet(item: $task) { TaskEditor(task: $0) }
         .sheet(item: $event) { EventEditor(event: $0) }
+        .sheet(isPresented: $importing) { ImportView() }
         .sheet(item: $planningMeal) { MealPlanEditor(item: $0) }
         .sheet(isPresented: Binding(get: { proposal != nil }, set: { if !$0 { proposal = nil } })) {
             if let proposal { PreviewView(preview: proposal, original: store.data.plan) }

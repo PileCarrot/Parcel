@@ -1,0 +1,149 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// + › 导入: pick a JSON or CSV file, see what it holds, then add it. The format guide can be copied or
+/// saved, to hand to the user's own AI.
+struct ImportView: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var store: ParcelStore
+    @State private var picking = false
+    @State private var fileName = ""
+    @State private var result: TaskImport?
+    @State private var failure: String?
+    @State private var copied = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let result {
+                    preview(result)
+                } else {
+                    Section {
+                        Button("选择文件（JSON 或 CSV）", systemImage: "doc.badge.plus") { picking = true }
+                    } footer: {
+                        Text("导入只会新增，不会删改已有内容。已经有的同名任务会跳过，同一个文件导入两次不会重复。")
+                    }
+                    if let failure {
+                        Section("没能导入「\(fileName)」") {
+                            Text(failure).foregroundStyle(Orbital.orange)
+                        }
+                    }
+                    Section {
+                        Button(copied ? "已复制" : "复制格式说明", systemImage: copied ? "checkmark" : "doc.on.doc") {
+                            UIPasteboard.general.string = TaskImport.guide
+                            copied = true
+                        }
+                        if let guide = Self.file("Parcel 导入格式.md", TaskImport.guide) {
+                            ShareLink(item: guide) { Label("保存或发送格式说明", systemImage: "square.and.arrow.up") }
+                        }
+                        if let sample = Self.file("Parcel 示例.json", TaskImport.sample) {
+                            ShareLink(item: sample) { Label("保存示例文件", systemImage: "curlybraces") }
+                        }
+                    } header: {
+                        Text("让你的 AI 帮你生成")
+                    } footer: {
+                        Text("把格式说明发给 Claude、ChatGPT 等，再跟它说说你的待办、课表和目标，让它生成 JSON 文件，存到「文件」里再回来导入。")
+                    }
+                }
+            }
+            .navigationTitle("导入").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                if let result, !result.isEmpty {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("导入") { apply(result) }
+                    }
+                }
+            }
+            .fileImporter(isPresented: $picking, allowedContentTypes: [.json, .commaSeparatedText, .plainText]) { picked in
+                switch picked {
+                case .success(let url): read(url)
+                case .failure(let error): failure = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func preview(_ result: TaskImport) -> some View {
+        Section {
+            LabeledContent("任务", value: "\(result.tasks.count) 个")
+            LabeledContent("固定事件", value: "\(result.events.count) 个")
+            LabeledContent("计划和目标", value: "\(result.plans.count) 条")
+        } header: {
+            Text(fileName).textCase(nil)
+        } footer: {
+            if result.isEmpty { Text("文件里的内容 App 里都已经有了，没有要新增的。") }
+            else { Text("确认没问题，点右上角「导入」。") }
+        }
+        if !result.tasks.isEmpty {
+            Section("任务") {
+                ForEach(result.tasks) { task in
+                    let isStep = task.parentTaskID != nil
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(task.title).font(isStep ? .subheadline : .body)
+                        Text(detail(task)).font(.caption).foregroundStyle(.secondary)
+                    }
+                    .padding(.leading, isStep ? 20 : 0)
+                }
+            }
+        }
+        if !result.events.isEmpty {
+            Section("固定事件") {
+                ForEach(result.events) { event in
+                    LabeledContent(event.title, value: PlanEntry.dayTime(event.start))
+                }
+            }
+        }
+        if !result.plans.isEmpty {
+            Section("计划和目标") {
+                ForEach(Array(result.plans.enumerated()), id: \.offset) { _, plan in
+                    LabeledContent(plan.text, value: plan.scope.label)
+                }
+            }
+        }
+        if !result.skipped.isEmpty {
+            Section("已经有了，跳过") {
+                Text(result.skipped.joined(separator: "、")).font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+        Section {
+            Button("换一个文件") { self.result = nil; picking = true }
+        }
+    }
+
+    private func detail(_ task: WorkTask) -> String {
+        var parts = [task.category ?? TaskCategory.unsorted, "\(task.plannedPomodoros(work: store.data.settings.work)) 个番茄"]
+        if let due = task.due { parts.append("截止 " + due.formatted(.dateTime.month().day())) }
+        if task.isOptional == true { parts.append("想做") }
+        return parts.joined(separator: " · ")
+    }
+
+    private func read(_ url: URL) {
+        fileName = url.lastPathComponent
+        failure = nil
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let bytes = try Data(contentsOf: url)
+            result = try TaskImport.read(bytes, name: url.lastPathComponent, into: store.data)
+        } catch {
+            result = nil
+            failure = error.localizedDescription
+        }
+    }
+
+    private func apply(_ result: TaskImport) {
+        var dropped = 0
+        if store.change({ dropped = $0.apply(result) }) {
+            if dropped > 0 { store.error = "有 \(dropped) 条计划因为那段时间已经满了，没有加进去。" }
+            dismiss()
+        }
+    }
+
+    /// A text file in the temporary folder, for sharing.
+    static func file(_ name: String, _ text: String) -> URL? {
+        let url = URL.temporaryDirectory.appending(path: name)
+        do { try Data(text.utf8).write(to: url, options: .atomic); return url } catch { return nil }
+    }
+}

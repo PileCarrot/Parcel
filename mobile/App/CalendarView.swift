@@ -77,6 +77,7 @@ struct CalendarView: View {
     @State private var day = Calendar.current.startOfDay(for: .now)
     @State private var task: WorkTask?
     @State private var event: FixedEvent?
+    @State private var importing = false
     @State private var block: PlanBlock?
     @State private var meal: Meals.Item?
     @State private var planning: Meals.Item?
@@ -120,11 +121,13 @@ struct CalendarView: View {
                 Menu("添加", systemImage: "plus") {
                     Button("任务") { task = WorkTask() }
                     Button("固定事件") { event = FixedEvent(start: hourOnDay(9), end: hourOnDay(10)) }
+                    Button("导入", systemImage: "square.and.arrow.down") { importing = true }
                 }
             }
         }
         .sheet(item: $task) { TaskEditor(task: $0) }
         .sheet(item: $event) { EventEditor(event: $0) }
+        .sheet(isPresented: $importing) { ImportView() }
         .sheet(item: $block) { PlanEditor(block: $0) }
         .sheet(isPresented: Binding(get: { proposal != nil }, set: { if !$0 { proposal = nil } })) {
             if let proposal { PreviewView(preview: proposal, original: store.data.plan) }

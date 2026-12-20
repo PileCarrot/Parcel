@@ -13,3 +13,9 @@ project.xcworkspace/
 /supabase/.temp/
 /supabase/.branches/
 /cloud/node_modules/
+
+# Real personal data never goes into this public repository (see AGENTS.md).
+/private/
+/Parcel-private/
+*.private.json
+state.json
