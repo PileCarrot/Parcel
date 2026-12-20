@@ -6,6 +6,8 @@ final class ParcelStore: ObservableObject {
     @Published private(set) var data = ParcelData()
     @Published var error: String?
     @Published private(set) var canEdit = true
+    /// The data as the last sync left it, so automatic sync can skip the save that sync itself made.
+    private(set) var lastSynced: ParcelData?
     private var newerFile = false
     private let file = URL.applicationSupportDirectory.appending(path: "ParcelMobile/state.json")
     private let center = UNUserNotificationCenter.current()
@@ -294,6 +296,12 @@ extension ParcelStore {
             guard !includeLife || UserDefaults.standard.bool(forKey: "syncLifeRecords") else { throw CancellationError() }
             let baseline = data
             let merged = try data.merging(remote.payload.state(includeLife: includeLife))
+            // Nothing new for the cloud: keep its revision and only save what arrived.
+            if ParcelSnapshot(merged, includeLife: includeLife).holdsSameRecords(as: remote.payload) {
+                guard merged == data || save(merged) else { throw DataError.invalid("本机保存失败，请重试同步。") }
+                lastSynced = data
+                return
+            }
             let write = SyncRequest(include_life: includeLife, expected: remote.revision,
                                     payload: ParcelSnapshot(merged, includeLife: includeLife))
             guard let saved = try await rpc(write) else { continue }
@@ -301,8 +309,58 @@ extension ParcelStore {
             guard !includeLife || UserDefaults.standard.bool(forKey: "syncLifeRecords") else { throw CancellationError() }
             let result = try data.merging(saved.payload.state(includeLife: includeLife))
             guard save(result) else { throw DataError.invalid("本机保存失败，请重试同步。") }
+            lastSynced = data
             return
         }
         throw DataError.invalid("同步期间数据发生变化，请稍后重试。")
+    }
+}
+
+/// Syncs on its own while signed in: when the app opens or goes to the background, and a few seconds after a change.
+@MainActor
+final class AutoSync: ObservableObject {
+    static let key = "autoSync"
+    @Published private(set) var running = false
+    @Published private(set) var status = ""
+    private var pending: Task<Void, Never>?
+    private var again = false
+
+    static var enabled: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+
+    func request(_ store: ParcelStore, _ login: CloudLogin, after delay: Duration = .zero, manual: Bool = false) {
+        guard manual || Self.enabled, login.signedIn, store.canEdit else { return }
+        // A sync under way reads again afterwards instead of being cut off mid-write.
+        guard !running else { again = true; return }
+        pending?.cancel()
+        pending = Task { [weak self] in
+            if delay > .zero {
+                do { try await Task.sleep(for: delay) } catch { return }
+            }
+            await self?.run(store, login)
+        }
+    }
+
+    private func run(_ store: ParcelStore, _ login: CloudLogin) async {
+        guard !running else { again = true; return }
+        running = true
+        // Leaving the app gives the last upload time to finish.
+        let background = UIApplication.shared.beginBackgroundTask(withName: "Parcel sync")
+        do {
+            let token = try await login.access()
+            try await store.sync(token: token, includeLife: UserDefaults.standard.bool(forKey: "syncLifeRecords"))
+            status = "已同步 " + Date.now.formatted(date: .omitted, time: .shortened)
+        } catch AIError.login {
+            status = "登录已失效，请在助手里重新登录"
+        } catch is CancellationError {
+            status = ""
+        } catch {
+            status = error.localizedDescription
+        }
+        running = false
+        if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
+        if again {
+            again = false
+            request(store, login, after: .seconds(1))
+        }
     }
 }

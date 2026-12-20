@@ -390,8 +390,66 @@ struct CoreChecks {
         precondition(abroad.wakes![0].at == t)
     }
 
+    /// Edits that are fine alone but clash once merged must be repaired the same way on both phones, never refused.
+    static func checkMergeRepairs() throws {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        func branch(_ base: ParcelData, at seconds: Double, _ edit: (inout ParcelData) -> Void) throws -> ParcelData {
+            var copy = base
+            edit(&copy)
+            try copy.recordChanges(from: base, source: .user, now: t0.addingTimeInterval(seconds))
+            return copy
+        }
+        func both(_ a: ParcelData, _ b: ParcelData) throws -> ParcelData {
+            let ab = try a.merging(b), ba = try b.merging(a)
+            precondition(ab.tasks.sorted { $0.id.uuidString < $1.id.uuidString } == ba.tasks.sorted { $0.id.uuidString < $1.id.uuidString })
+            precondition(ab.nodes.sorted { $0.id.uuidString < $1.id.uuidString } == ba.nodes.sorted { $0.id.uuidString < $1.id.uuidString })
+            precondition(ab.deletions == ba.deletions)
+            return ab
+        }
+        let task = WorkTask(title: "写报告"), other = WorkTask(title: "查资料")
+        let parent = BranchNode(title: "父")
+        var seed = ParcelData()
+        seed.tasks = [task, other]
+        seed.nodes = [BranchNode(title: "写报告", taskID: task.id), parent, BranchNode(title: "子", parentID: parent.id)]
+        let base = try branch(ParcelData(), at: 0) { $0 = seed }
+
+        // A deletes the task and the parent node; B later drags the task's node and renames the child.
+        let a = try branch(base, at: 60) { d in
+            d.removeTask(task.id)
+            d.nodes.removeAll { $0.taskID == task.id || $0.id == parent.id }
+            d.nodes[0].parentID = nil
+        }
+        let b = try branch(base, at: 120) { d in d.nodes[0].x += 40; d.nodes[2].title = "子（改）" }
+        let merged = try both(a, b)
+        precondition(!merged.tasks.contains { $0.id == task.id })
+        precondition(merged.nodes.allSatisfy { $0.taskID != task.id && $0.parentID != parent.id })
+
+        // A makes 查资料 a step of 写报告; B makes 写报告 a step of 查资料: a loop of parents.
+        let loopA = try branch(base, at: 60) { $0.tasks[1].parentTaskID = task.id }
+        let loopB = try branch(base, at: 60) { $0.tasks[0].parentTaskID = other.id }
+        let loop = try both(loopA, loopB)
+        precondition(loop.tasks.contains { $0.parentTaskID == nil })
+        // A: 写报告 waits for 查资料; B: 查资料 waits for 写报告.
+        let depA = try branch(base, at: 60) { $0.tasks[0].dependencies = [other.id] }
+        let depB = try branch(base, at: 60) { $0.tasks[1].dependencies = [task.id] }
+        let waits = try both(depA, depB)
+        precondition(waits.tasks.map(\.dependencies.count).reduce(0, +) == 1)
+
+        // Both phones mark lunch and say goodnight for the same day; the later one stays.
+        let lunch = base.settings.meals[1].id
+        let day = Meals.day(of: t0, calendar: .current)
+        let mealA = try branch(base, at: 60) { $0.setMeal(lunch, day: day, .eaten, at: t0); $0.sayGoodnight(at: t0) }
+        let mealB = try branch(base, at: 90) { $0.setMeal(lunch, day: day, .skipped, at: t0); $0.sayGoodnight(at: t0) }
+        let meals = try both(mealA, mealB)
+        precondition(meals.mealLogs?.count == 1 && meals.mealLogs?.first?.status == .skipped && meals.nights?.count == 1)
+        precondition(meals.deletions?.count == 2)
+        let again = try ParcelSnapshot(meals, includeLife: true).state(includeLife: true).merging(meals)
+        precondition(again.mealLogs?.count == 1)
+    }
+
     static func main() throws {
         try checkDataV2()
+        try checkMergeRepairs()
         try checkAssistantFields()
         try checkNextStep()
         try checkPlans()
