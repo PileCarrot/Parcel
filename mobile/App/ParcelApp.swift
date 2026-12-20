@@ -71,6 +71,7 @@ struct ParcelApp: App {
                 NavigationStack { FocusView() }
             }
             .environmentObject(store)
+            .environmentObject(login)
             .onChange(of: scenePhase, initial: true) { if scenePhase == .active { store.tidy() } }
             .onChange(of: store.data.active, initial: true) { FocusAudio.shared.sync(store.data.active, sound: focusSound) }
             .onChange(of: focusSound) { FocusAudio.shared.sync(store.data.active, sound: focusSound) }
@@ -79,7 +80,7 @@ struct ParcelApp: App {
                 do { try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow))) }
                 catch { return }
                 guard !Task.isCancelled, store.data.active == session else { return }
-                store.finish()
+                store.finish(source: .system)
             }
             .tint(Orbital.ink)
             .preferredColorScheme(.light)

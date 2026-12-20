@@ -14,6 +14,7 @@ test('migration: isolation, CAS, validation, grants and quota',async t=>{
     create function auth.uid() returns uuid language sql as $$ select current_setting('test.uid')::uuid $$;
     insert into auth.users values ('${a}'),('${b}');`);
   await db.exec(readFileSync('../supabase/migrations/20261218000100_parcel.sql','utf8'));
+  await db.exec(readFileSync('../supabase/migrations/20261220000300_snapshot_v2.sql','utf8'));
   await db.exec(`insert into parcel_private.accounts(uid,daily_limit) values ('${a}',1),('${b}',0);
     set role anon; set test.uid='${a}';`);
   const scalar=async expr=>(await db.query('select '+expr+' as value')).rows[0].value;
@@ -37,6 +38,30 @@ test('migration: isolation, CAS, validation, grants and quota',async t=>{
   await db.exec(`set test.uid='${a}'`);
   await write(1,{tasks:[],nodes:[]});
   assert.equal((await read()).payload.tasks.length,0);
+  const sync = async (life=false, rev=null, body=null) =>
+    (await db.query('select parcel_sync_v2($1,$2,$3) as v',[life,rev,body])).rows[0].v;
+  const empty = (await sync()).payload;
+  assert.equal(empty.version,2);
+  const stamp = '2026-12-20T14:00:00Z';
+  const row = {id:a,createdAt:stamp,updatedAt:stamp,source:'user'};
+  const task = {...row,title:'sample'};
+  const batch = {...empty,tasks:[task]};
+  await assert.rejects(sync(false,0,{...batch,version:3}));
+  await assert.rejects(sync(false,0,{...batch,mealLogs:[]}));
+  await assert.rejects(sync(false,0,{...batch,tasks:[task,task]}));
+  await sync(true,0,{...batch,mealLogs:[],mealPlans:[],nights:[],wakes:[{...row,id:b}]});
+  assert.deepEqual((await sync()).payload,batch);
+  await assert.rejects(sync(false,0,batch),{code:'PT409'});
+  await assert.rejects(sync(false,1,empty),{code:'PT409'});
+  const deleted = {...empty,deletions:[{...row,group:'tasks',deletedAt:stamp}]};
+  await sync(false,1,deleted);
+  await assert.rejects(sync(false,2,batch),{code:'PT409'});
+  assert.equal((await sync(true)).payload.wakes.length,1);
+  assert.deepEqual((await sync()).payload,deleted);
+  await db.exec(`set test.uid='${b}'`);
+  assert.deepEqual((await sync()).payload,empty);
+  await db.exec('set role anon');
+  await assert.rejects(sync(),/permission denied/);
 });
 
 const env=k=>({SUPABASE_URL:'https://example.invalid',SUPABASE_ANON_KEY:'public',DEEPSEEK_API_KEY:'synthetic'})[k];
@@ -182,7 +207,9 @@ test('v4 goals, follow-ups, limits and legacy isolation', async () => {
   assert.deepEqual(result.plans,plans);
   assert.deepEqual(sent.goalContext,goals);
   assert.deepEqual(sent.pendingPlans,plans);
-  await run({goalContext:{week:[]}});
+  await run({goalContext:{week:[]},utcOffsetMinutes:480});
+  assert.equal(sent.localTime,'2026-12-18T08:00:00+08:00');
+  assert.equal((await run({utcOffsetMinutes:841})).status,400);
   assert.ok(!('goalContext' in sent));
   for (const goalContext of [null,[],{x:[]},{year:[' ']},{month:['x'.repeat(61)]},
     {...goals,year:[...goals.year,'extra']}]) {

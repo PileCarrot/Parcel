@@ -100,9 +100,16 @@ function planContext(goals = {}, pending = []) {
   return {pendingPlans:planDrafts(pending), ...(count ? {goalContext} : {})};
 }
 
-function context({taskVersion,goalContext,pendingPlans,text, now, focusMinutes, recentConversation = [], pendingTasks = [], mealContext: meals = null, pendingMeals = []}) {
+function context({taskVersion,utcOffsetMinutes,goalContext,pendingPlans,text, now, focusMinutes, recentConversation = [], pendingTasks = [], mealContext: meals = null, pendingMeals = []}) {
   if (!string(text,2000) || !text.trim() || !date(now) || !between(focusMinutes,180) ||
       !Array.isArray(recentConversation) || recentConversation.length > 12) throw Error();
+  if (taskVersion === 4 && utcOffsetMinutes !== undefined) {
+    const n = Math.abs(utcOffsetMinutes);
+    if (!Number.isInteger(utcOffsetMinutes) || n > 840 || !now.endsWith("Z")) throw Error();
+    const pad = value => String(value).padStart(2,"0");
+    const offset = (utcOffsetMinutes < 0 ? "-" : "+") + pad(Math.floor(n/60)) + ":" + pad(n%60);
+    now = new Date(Date.parse(now) + utcOffsetMinutes*60000).toISOString().slice(0,19) + offset;
+  }
   let remaining = 6000;
   const history = recentConversation.map(({role,text}) => {
     if (!["user","assistant"].includes(role) || !string(text,2000) || (remaining -= [...text].length) < 0) throw Error();
@@ -167,7 +174,15 @@ export async function handle(req, env, send = fetch) {
     if (choice.finish_reason !== "stop") return failure(502,stage);
     const {tasks,meals=[],plans=[],reply:message,needsClarification=false} = JSON.parse(choice.message.content);
     if (!string(message,2000) || typeof needsClarification !== "boolean") return failure(502,stage);
-    return reply(200,{...(version===4 ? {plans:planDrafts(plans)} : {}),...(extended ? {taskVersion:version} : {}),tasks:extended ? taskDrafts(tasks) : drafts(tasks),meals:mealDrafts(meals ?? [],8),reply:message,needsClarification,contextVersion:2});
+    const validated = extended ? taskDrafts(tasks) : drafts(tasks);
+    if (version === 4) {
+      for (const task of validated) {
+        for (const key of ["earliest","due"]) {
+          if (task[key] != null) task[key] = new Date(task[key]).toISOString();
+        }
+      }
+    }
+    return reply(200,{...(version===4 ? {plans:planDrafts(plans)} : {}),...(extended ? {taskVersion:version} : {}),tasks:validated,meals:mealDrafts(meals ?? [],8),reply:message,needsClarification,contextVersion:2});
   } catch (error) {
     if (error?.name==="TimeoutError") return failure(504,"timeout");
     return failure(stage==="quota" ? 503 : 502,stage);

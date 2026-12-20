@@ -21,7 +21,10 @@ class ParserTest(unittest.TestCase):
             self.assertEqual(result["plans"], plans)
             self.assertEqual(sent()["goalContext"], goals)
             self.assertEqual(sent()["pendingPlans"], plans)
-            parse(dict(payload, goalContext={"week": []}))
+            parse(dict(payload, goalContext={"week": []}, utcOffsetMinutes=480))
+            self.assertEqual(sent()["localTime"], "2026-12-17T20:00:00+08:00")
+            with self.assertRaises(ValueError):
+                parse(dict(payload, utcOffsetMinutes=841))
             self.assertNotIn("goalContext", sent())
             for invalid in [None, [], {"x": []}, {"week": [" "]}, {"month": ["x"*61]},
                             dict(goals, year=["x"]*6)]:

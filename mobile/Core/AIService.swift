@@ -293,6 +293,7 @@ struct GatewayAIService: AIService {
     private struct Request: Encodable {
         let text: String
         let taskVersion = 4
+        let utcOffsetMinutes: Int
         let goalContext: GoalContext?
         let pendingPlans: [TaskParseResponse.PlanDraft]
         let focusMinutes: Int
@@ -311,7 +312,7 @@ struct GatewayAIService: AIService {
                meals: MealContext? = nil, pendingMeals: [TaskParseResponse.MealDraft] = []) async throws -> TaskParseResponse {
         guard text.unicodeScalars.count <= 2000 else { throw AIError.tooLong }
         let format = ISO8601DateFormatter()
-        format.timeZone = .current
+        format.timeZone = TimeZone(secondsFromGMT: 0)
         var request: URLRequest
         if let accessToken {
             request = URLRequest(url: URL(string: ParcelAuth.base + "/functions/v1/parse")!)
@@ -327,7 +328,7 @@ struct GatewayAIService: AIService {
         request.httpMethod = "POST"
         request.timeoutInterval = 55
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(Request(text: text, goalContext: goals.isEmpty ? nil : goals, pendingPlans: pendingPlans, focusMinutes: focusMinutes, now: format.string(from: now), recentConversation: ConversationTurn.recent(history), pendingTasks: pending, mealContext: meals, pendingMeals: pendingMeals, tone: tone))
+        request.httpBody = try JSONEncoder().encode(Request(text: text, utcOffsetMinutes: TimeZone.current.secondsFromGMT(for: now) / 60, goalContext: goals.isEmpty ? nil : goals, pendingPlans: pendingPlans, focusMinutes: focusMinutes, now: format.string(from: now), recentConversation: ConversationTurn.recent(history), pendingTasks: pending, mealContext: meals, pendingMeals: pendingMeals, tone: tone))
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw AIError.unavailable }
         if http.statusCode == 401 { throw AIError.login }

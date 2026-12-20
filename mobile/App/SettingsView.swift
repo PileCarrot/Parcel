@@ -18,6 +18,11 @@ struct BackupDocument: FileDocument {
 
 struct SettingsView: View {
     @EnvironmentObject private var store: ParcelStore
+    @EnvironmentObject private var login: CloudLogin
+    @AppStorage("shareMealPlansAI") private var shareMeals = false
+    @AppStorage("syncLifeRecords") private var syncLife = false
+    @State private var syncing = false
+    @State private var syncMessage = ""
     @State private var settings = Settings()
     @State private var exporting = false
     @State private var importing = false
@@ -93,6 +98,25 @@ struct SettingsView: View {
             Section {
                 Button("保存设置") { store.change { $0.settings = settings } }
                     .disabled(settings == store.data.settings || !settings.isValid)
+            }
+            Section {
+                Toggle("向 AI 提供饭点和饮食计划", isOn: $shareMeals)
+                Toggle("同步饮食与睡眠记录", isOn: $syncLife)
+                Button(syncing ? "同步中…" : "与当前账号同步") {
+                    syncing = true
+                    syncMessage = ""
+                    Task {
+                        defer { syncing = false }
+                        do {
+                            let token = try await login.access()
+                            try await store.sync(token: token, includeLife: syncLife)
+                            syncMessage = "同步完成"
+                        } catch { syncMessage = error.localizedDescription }
+                    }
+                }.disabled(syncing || !store.canEdit || !login.signedIn)
+                if !syncMessage.isEmpty { Text(syncMessage).font(.caption) }
+            } header: { Text("隐私与手动同步") } footer: {
+                Text("在助手中登录后，手动合并任务、分支、事件、专注记录和目标。关闭生活记录同步不会清除已上传的副本。聊天中主动输入的内容仍会发送给 AI。")
             }
             Section("备份") {
                 Button("导出备份") {

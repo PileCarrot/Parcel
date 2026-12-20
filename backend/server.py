@@ -156,6 +156,12 @@ def parse(payload):
     pending_meals = meal_drafts(payload.get("pendingMeals", []), 8)
     version = payload.get("taskVersion")
     plans = plan_context(payload) if version == 4 else {}
+    if version == 4 and "utcOffsetMinutes" in payload:
+        offset = payload["utcOffsetMinutes"]
+        if type(offset) is not int or abs(offset) > 840 or not now.endswith("Z"):
+            raise ValueError("Invalid UTC offset")
+        zone = datetime.timezone(datetime.timedelta(minutes=offset))
+        now = datetime.datetime.fromisoformat(now.replace("Z", "+00:00")).astimezone(zone).isoformat()
     key = os.environ.get("DEEPSEEK_API_KEY")
     if not key:
         raise RuntimeError("Missing API key")
@@ -186,9 +192,22 @@ def parse(payload):
         drafts = parsed.pop("plans", [])
         if version == 4:
             parsed["plans"] = plan_drafts(drafts)
+            for task in parsed["tasks"]:
+                if not isinstance(task, dict):
+                    raise ValueError("Invalid task")
+                for key in ("earliest", "due"):
+                    value = task.get(key)
+                    if value is None:
+                        continue
+                    if not isinstance(value, str):
+                        raise ValueError("Invalid date")
+                    date = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+                    if date.tzinfo is None:
+                        raise ValueError("Missing timezone")
+                    task[key] = date.astimezone(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
         parsed["meals"] = meal_drafts(parsed.get("meals") or [], 8)
     except ValueError:
-        raise RuntimeError("Invalid meal or plan drafts")
+        raise RuntimeError("Invalid drafts")
     parsed.pop("taskVersion", None)
     if extended:
         parsed["taskVersion"] = version

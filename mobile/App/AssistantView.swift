@@ -4,6 +4,7 @@ import SwiftUI
 struct AssistantView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var store: ParcelStore
+    @AppStorage("shareMealPlansAI") private var shareMeals = false
     @State private var busy = false
     @State private var pending: [WorkTask] = []
     @State private var originalTasks: [WorkTask] = []
@@ -132,7 +133,7 @@ struct AssistantView: View {
                                 }
                             }
                             .padding(.top, 4)
-                            Text("当前对话的最近消息、饭点名称和接下来的饮食计划会交给 AI 解析；不会发送你的日程或其他记录。")
+                            Text("AI 会收到最近对话、待确认草稿和未完成的当前计划与目标。已保存的饮食计划仅在设置中授权后分享。")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -276,7 +277,7 @@ struct AssistantView: View {
                 }
                 let plans = pendingPlans
                 var skipped: [String] = []
-                if store.change({ data in
+                if store.change(source: .ai, { data in
                     for plan in plans where !data.addPlanItem(plan.text, scope: plan.scope, at: planDate) {
                         skipped.append("\(plan.scope.label)已满，未加入「\(plan.text)」。")
                     }
@@ -358,8 +359,8 @@ struct AssistantView: View {
                 let calendar = Calendar.current
                 let result = try await service.parse(text, focusMinutes: store.data.settings.work, now: now,
                                                      history: history, pending: pendingDrafts,
-                                                     meals: MealChange.context(store.data, now: .now, calendar: calendar),
-                                                     pendingMeals: pendingMeals.map { $0.draft(calendar: calendar) })
+                                                     meals: shareMeals ? MealChange.context(store.data, now: now, calendar: calendar) : nil,
+                                                     pendingMeals: shareMeals ? pendingMeals.map { $0.draft(calendar: calendar) } : [])
                 let updatedTasks = try result.validatedTasks(in: store.data)
                 let updatedMeals = try result.validatedMeals(store.data.settings, calendar: calendar)
                 // A clarification must not silently replace a previously visible draft.
