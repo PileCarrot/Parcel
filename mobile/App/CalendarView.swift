@@ -261,7 +261,8 @@ struct CalendarView: View {
         let isSleep = entry.sleep != nil
         // A meal still waiting to be marked stays bright, however late; a night not slept yet is faint.
         let past = (entry.end <= now && !(isMeal && entry.meal?.status == nil)) || entry.sleep?.recorded == false
-        let tint = isEvent ? Color.gray : isMeal ? Self.mealTint : isSleep ? Self.sleepTint : Orbital.mint
+        let colour = store.data.settings.color(for: entry.task.flatMap(store.data.category(of:)))
+        let tint = isEvent ? Color.gray : isMeal ? Self.mealTint : isSleep ? Self.sleepTint : colour.tint
         return Button {
             if let fixed = entry.event { event = fixed } else if let item = entry.meal { meal = item } else { block = entry.block }
         } label: {
@@ -286,7 +287,7 @@ struct CalendarView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(tint.opacity(isEvent ? 0.25 : 0.55), in: RoundedRectangle(cornerRadius: 5))
             .overlay(alignment: .leading) {
-                Rectangle().fill(isEvent ? Color.gray : isMeal ? Self.mealAccent : isSleep ? Self.sleepAccent : Orbital.orange)
+                Rectangle().fill(isEvent ? Color.gray : isMeal ? Self.mealAccent : isSleep ? Self.sleepAccent : colour.accent)
                     .frame(width: 3)
                     .clipShape(RoundedRectangle(cornerRadius: 1.5))
             }
@@ -476,17 +477,23 @@ struct PlansView: View {
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets())
             }
-            if let above, !store.data.planItems(above, at: day).isEmpty {
-                Section(above == .month ? "这个月" : "今年") {
-                    ForEach(store.data.planItems(above, at: day)) { item in
-                        Label(item.text, systemImage: item.done ? "checkmark.circle.fill" : "circle")
-                            .font(.subheadline)
-                            .foregroundStyle(item.done ? .secondary : Orbital.ink)
-                    }
-                }
-            }
             ForEach(slots) { slot in
                 section(slot)
+            }
+            // The level above, for reference only: plain grey lines under this period's own plans.
+            if let above, case let items = store.data.planItems(above, at: day), !items.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(above == .month ? "本月计划" : "今年的目标").font(.caption.weight(.semibold))
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                        Text("\(index + 1). \(item.text)").strikethrough(item.done)
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 4, trailing: 20))
+                .accessibilityElement(children: .combine)
             }
         }
         .listStyle(.insetGrouped)
@@ -591,5 +598,29 @@ struct PlansView: View {
         let last = interval.end.addingTimeInterval(-1)
         func short(_ date: Date) -> String { "\(calendar.component(.month, from: date))月\(calendar.component(.day, from: date))日" }
         return "\(short(interval.start)) – \(short(last))"
+    }
+}
+
+extension CategoryColor {
+    /// Block fill in the calendar.
+    var tint: Color {
+        switch self {
+        case .orange: Color(red: 1.00, green: 0.78, blue: 0.62)
+        case .green: Color(red: 0.74, green: 0.91, blue: 0.70)
+        case .mint: Orbital.mint
+        case .purple: Color(red: 0.85, green: 0.79, blue: 0.96)
+        case .gray: Color(white: 0.84)
+        }
+    }
+
+    /// Edge stripes and progress bars.
+    var accent: Color {
+        switch self {
+        case .orange: Orbital.orange
+        case .green: Color(red: 0.36, green: 0.68, blue: 0.38)
+        case .mint: Color(red: 0.27, green: 0.64, blue: 0.57)
+        case .purple: Color(red: 0.55, green: 0.42, blue: 0.78)
+        case .gray: Color(white: 0.55)
+        }
     }
 }
