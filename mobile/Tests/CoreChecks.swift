@@ -177,6 +177,64 @@ struct CoreChecks {
         precondition(migrated.projectID(of: a.id) == project.id && migrated.projectID(of: big.id) == big.id)
     }
 
+    static func checkImport() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 20, hour: 21))!
+        var data = ParcelData()
+
+        // The sample in the guide reads.
+        let sample = try TaskImport.read(Data(TaskImport.sample.utf8), into: data, now: now, calendar: calendar)
+        precondition(sample.tasks.count == 3 && sample.plans.count == 1)
+        let guideJSON = TaskImport.guide.components(separatedBy: "```json\n")[1].components(separatedBy: "```")[0]
+        let full = try TaskImport.read(Data(guideJSON.utf8), into: data, now: now, calendar: calendar)
+        precondition(full.tasks.count == 4 && full.events.count == 1 && full.plans.count == 3)
+        let project = full.tasks[0]
+        precondition(project.estimate == 4 * data.settings.work && project.priority == 3 && project.energy == .high)
+        precondition(project.kind == .output && project.has(.home) && project.notes == "先排三个项目")
+        precondition(calendar.component(.hour, from: project.due!) == 23)
+        precondition(full.tasks[1].parentTaskID == project.id && full.tasks[1].category == "作品集")
+        precondition(full.tasks[3].isOptional == true && full.tasks[3].kind == .chore)
+        precondition(calendar.component(.hour, from: full.events[0].start) == 14)
+
+        // Applying adds tasks with nodes, events and plans; a second import of the same file adds nothing.
+        data.apply(full, now: now, calendar: calendar)
+        try data.validate()
+        precondition(data.tasks.count == 4 && data.nodes.count == 4 && data.events.count == 1)
+        precondition(data.planItems(.year, at: now, calendar: calendar).map(\.text) == ["拿到设计岗 offer"])
+        let again = try TaskImport.read(Data(guideJSON.utf8), into: data, now: now, calendar: calendar)
+        precondition(again.tasks.isEmpty && again.events.isEmpty && again.skipped.count == 5)
+        data.apply(again, now: now, calendar: calendar)
+        precondition(data.planItems(.week, at: now, calendar: calendar).count == 1)
+
+        // A new step under a project already in the app goes under it.
+        let more = #"{"tasks":[{"title":"作品集排版","category":"作品集","steps":[{"title":"写项目说明","pomodoros":2}]}]}"#
+        let added = try TaskImport.read(Data(more.utf8), into: data, now: now, calendar: calendar)
+        precondition(added.tasks.count == 1 && added.tasks[0].parentTaskID == project.id)
+
+        // CSV: Chinese headers, quotes, a step by project name, a BOM.
+        let csv = "\u{FEFF}标题,大类,项目,番茄,截止,想做,标签\n\"读论文, 第二章\",课内作业,,2,2026-12-25 18:00,否,通勤可做;Token 消耗大\n摘要,课内作业,\"读论文, 第二章\",1,,,\n"
+        let rows = try TaskImport.read(Data(csv.utf8), name: "tasks.csv", into: ParcelData(), now: now, calendar: calendar)
+        precondition(rows.tasks.map(\.title) == ["读论文, 第二章", "摘要"])
+        precondition(rows.tasks[1].parentTaskID == rows.tasks[0].id && rows.tasks[0].has(.commute) && rows.tasks[0].has(.tokenHeavy))
+        precondition(calendar.component(.hour, from: rows.tasks[0].due!) == 18 && rows.tasks[0].isOptional == nil)
+
+        // Mistakes come back as a message, and nothing is half-imported.
+        func fails(_ text: String, _ name: String = "x.json") -> Bool {
+            do { _ = try TaskImport.read(Data(text.utf8), name: name, into: ParcelData(), now: now, calendar: calendar); return false }
+            catch is ImportError { return true }
+            catch { return false }
+        }
+        precondition(fails(#"{"tasks":[{"pomodoros":2}]}"#))
+        precondition(fails(#"{"tasks":[{"title":"a","due":"明天"}]}"#))
+        precondition(fails(#"{"tasks":[{"title":"a","kind":"学习"}]}"#))
+        precondition(fails(#"{"tasks":[{"title":"a","steps":[{"title":"b","steps":[{"title":"c"}]}]}]}"#))
+        precondition(fails(#"{"events":[{"title":"a","start":"2026-12-22 15:00","end":"2026-12-22 14:00"}]}"#))
+        precondition(fails("大类,番茄\n作品集,2\n", "x.csv"))
+        precondition(fails("标题,项目\n摘要,不存在的项目\n", "x.csv"))
+        precondition(fails("not json at all {", "x.json"))
+    }
+
     static func checkPlans() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
@@ -260,6 +318,7 @@ struct CoreChecks {
         try checkAssistantFields()
         try checkNextStep()
         try checkPlans()
+        try checkImport()
         try checkProjectMerge()
         try checkTags()
         let sampleLink = ParcelAuth.base + "/auth/v1/verify?token=test&type=magiclink&redirect_to=com.pilecarrot.parcel.mobile%3A%2F%2Fauth%2Fcallback"
