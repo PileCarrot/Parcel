@@ -11,6 +11,9 @@ struct TodayView: View {
     /// Hands the card's namespace up, so the timer can grow out of the card.
     var zoomSource: (Namespace.ID) -> Void = { _ in }
     @Namespace private var zoom
+    /// The card is pulled up, showing what comes next.
+    @State private var peeking = false
+    @GestureState(resetTransaction: Transaction(animation: .snappy)) private var pulled: CGFloat = 0
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -47,7 +50,7 @@ struct TodayView: View {
                 Spacer(minLength: 24)
                 // One stable frame around whichever card shows: starting a task swaps the card for
                 // 返回倒计时 at the very moment the timer opens, and the timer grows out of this frame.
-                ZStack {
+                Group {
                 if let active = store.data.active {
                     let task = store.data.tasks.first { $0.id == active.taskID }
                     featuredCard(at: context.date, task: task,
@@ -79,20 +82,11 @@ struct TodayView: View {
                 }
                 }
                 .matchedTransitionSource(id: FocusZoom.id, in: zoom) { $0.clipShape(RoundedRectangle(cornerRadius: 26)) }
-                if let after {
-                    HStack(spacing: 10) {
-                        Text("接下来").font(.footnote).foregroundStyle(.secondary)
-                        Text(PlanEntry.dayTime(after.start, now: context.date)).font(.subheadline.monospacedDigit())
-                        if after.event != nil { Image(systemName: "lock").font(.caption).foregroundStyle(.secondary) }
-                        if after.meal != nil { Image(systemName: "fork.knife").font(.caption).foregroundStyle(.secondary) }
-                        Text(after.title).font(.subheadline).lineLimit(1)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 14)
-                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
-                    .padding(.top, 12)
-                }
+                .zIndex(1)
+                // Before the card's own taps, so a pull that starts on a button doesn't press it.
+                .highPriorityGesture(pull, including: after == nil ? .subviews : .all)
+                // Only an edge of the next thing shows, tucked under the card; pull the card up to read it.
+                if let after { nextStrip(after, now: context.date) }
                 // How today feels: sliding it re-plans the day to match.
                 MoodBar(level: store.data.mood(now: context.date)) { store.setMood($0) }
                     .padding(.top, 12)
@@ -121,6 +115,45 @@ struct TodayView: View {
         .sheet(item: $event) { EventEditor(event: $0) }
         .sheet(isPresented: $importing) { ImportView() }
         .sheet(item: $planningMeal) { MealPlanEditor(item: $0) }
+    }
+
+    private static let peekEdge: CGFloat = 12, peekOpen: CGFloat = 50
+
+    private var pull: some Gesture {
+        DragGesture(minimumDistance: 12)
+            .updating($pulled) { value, state, _ in state = -value.translation.height }
+            .onEnded { value in
+                let up = -value.translation.height
+                guard abs(up) > 20, abs(up) > abs(value.translation.width) else { return }
+                withAnimation(.snappy) { peeking = up > 0 }
+            }
+    }
+
+    private func nextStrip(_ entry: PlanEntry, now: Date) -> some View {
+        let shown = min(Self.peekOpen, max(Self.peekEdge, (peeking ? Self.peekOpen : Self.peekEdge) + pulled))
+        let open = (shown - Self.peekEdge) / (Self.peekOpen - Self.peekEdge)
+        return HStack(spacing: 8) {
+            Text(PlanEntry.dayTime(entry.start, now: now)).monospacedDigit().foregroundStyle(.secondary)
+            if entry.event != nil { Image(systemName: "lock").font(.caption).foregroundStyle(.secondary) }
+            if entry.meal != nil { Image(systemName: "fork.knife").font(.caption).foregroundStyle(.secondary) }
+            Text(entry.title).lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .font(.subheadline)
+        .opacity(open)
+        .padding(.horizontal, 18)
+        .frame(height: Self.peekOpen)
+        // Starts behind the card, so its square top never shows.
+        .padding(.top, 30)
+        .frame(height: shown + 30, alignment: .top)
+        .background(Color(.secondarySystemGroupedBackground))
+        .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 20, bottomTrailingRadius: 20))
+        .padding(.horizontal, 14 * (1 - open))
+        .padding(.top, -30)
+        .contentShape(Rectangle())
+        .onTapGesture { withAnimation(.snappy) { peeking.toggle() } }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("接下来 \(PlanEntry.dayTime(entry.start, now: now)) \(entry.title)")
     }
 
     /// Card color by how tight the schedule is: mint when deadlines are comfortable,
