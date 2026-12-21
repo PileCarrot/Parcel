@@ -85,10 +85,9 @@ struct SettingsView: View {
                             get: { settings.color(for: category) },
                             set: { settings.categoryColors[category] = $0 })) {
                             ForEach(CategoryColor.allCases, id: \.self) { colour in
-                                Label { Text(colour.label) } icon: {
-                                    Image(systemName: "circle.fill").foregroundStyle(colour.accent)
-                                }
-                                .tag(colour)
+                                // A plain symbol would be drawn in the menu's one colour; the swatch keeps its own.
+                                Label { Text(colour.label) } icon: { Image(uiImage: colour.swatch) }
+                                    .tag(colour)
                             }
                         }
                     }

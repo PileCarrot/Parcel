@@ -598,6 +598,11 @@ struct PlansView: View {
 }
 
 extension CategoryColor {
+    /// A filled circle that keeps its colour inside menus, which otherwise tint every symbol alike.
+    var swatch: UIImage {
+        UIImage(systemName: "circle.fill")?.withTintColor(UIColor(tint), renderingMode: .alwaysOriginal) ?? UIImage()
+    }
+
     /// Block fill in the calendar.
     var tint: Color {
         switch self {
