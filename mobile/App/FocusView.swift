@@ -189,7 +189,7 @@ struct FocusView: View {
         // Floats over the bottom and rides up with the keyboard; the timer underneath stays where it is.
         .overlay(alignment: .bottom) {
             if let session = store.data.active, session.mode == .work, !capturing {
-                FocusBuddy(session: session).padding(.bottom, 70)
+                FocusBuddy(session: session).padding(.bottom, 62)
             }
         }
         // Open, a tap anywhere else puts the note bar away (anything typed stays for next time).
