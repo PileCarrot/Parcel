@@ -14,6 +14,12 @@ final class Dictation: ObservableObject {
     private var engine: AVAudioEngine?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
+    /// Sentences already done. After a pause the recognizer starts the next one from empty, so each is kept here.
+    private var said = ""
+    private var heard = ""
+    private var limit: Task<Void, Never>?
+    /// One go is at most this long; it stops by itself after that.
+    static let longest: Duration = .seconds(30)
 
     func toggle() async {
         if listening { stop() } else { await start() }
@@ -22,6 +28,8 @@ final class Dictation: ObservableObject {
     func start() async {
         problem = nil
         text = ""
+        said = ""
+        heard = ""
         guard let recognizer, recognizer.isAvailable else { problem = "这台设备现在用不了中文语音识别。"; return }
         let speech = await withCheckedContinuation { done in SFSpeechRecognizer.requestAuthorization { done.resume(returning: $0) } }
         guard speech == .authorized else { problem = "要在「设置 › Parcel」里允许语音识别。"; return }
@@ -39,12 +47,19 @@ final class Dictation: ObservableObject {
             self.engine = engine
             self.request = request
             listening = true
+            limit = Task { [weak self] in
+                try? await Task.sleep(for: Self.longest)
+                guard !Task.isCancelled else { return }
+                self?.stop()
+            }
             task = recognizer.recognitionTask(with: request) { [weak self] result, error in
                 let words = result?.bestTranscription.formattedString
+                // Metadata comes with the last result of a sentence, before the recognizer starts the next.
+                let sentenceDone = result?.speechRecognitionMetadata != nil
                 let finished = error != nil || result?.isFinal == true
                 Task { @MainActor in
                     guard let self else { return }
-                    if let words { self.text = words }
+                    if let words { self.hear(words, sentenceDone: sentenceDone) }
                     if finished { self.stop() }
                 }
             }
@@ -54,7 +69,29 @@ final class Dictation: ObservableObject {
         }
     }
 
+    /// Keeps the sentences before a pause: a result that is not a continuation of the last one starts a new sentence.
+    private func hear(_ words: String, sentenceDone: Bool) {
+        if !heard.isEmpty, !words.hasPrefix(String(heard.prefix(2))), words.count < heard.count {
+            said = Self.join(said, heard)
+        }
+        heard = words
+        if sentenceDone {
+            said = Self.join(said, heard)
+            heard = ""
+        }
+        text = Self.join(said, heard)
+    }
+
+    private static func join(_ a: String, _ b: String) -> String {
+        if a.isEmpty { return b }
+        if b.isEmpty { return a }
+        let ends = "。！？，,.!?"
+        return a + (ends.contains(a.last!) ? "" : "，") + b
+    }
+
     func stop() {
+        limit?.cancel()
+        limit = nil
         guard engine != nil || task != nil else { return }
         engine?.stop()
         engine?.inputNode.removeTap(onBus: 0)

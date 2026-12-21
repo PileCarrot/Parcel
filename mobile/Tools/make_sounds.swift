@@ -357,6 +357,14 @@ func chimeCheer() -> [Double] {
     return mixed.map { $0 / peak * 0.6 }
 }
 
+/// One soft marimba note for ticking off a 启动清单 item; the app raises its pitch item by item.
+func tick() -> [Double] {
+    let note = strikes([(0, midi(76), 1)], partials: [(1, 1, 0.35), (3.93, 0.3, 0.06), (9.2, 0.06, 0.02)],
+                       seconds: 0.7, attack: 0.001, room: 0.2)
+    let peak = note.map(abs).max() ?? 1
+    return note.map { $0 / peak * 0.55 }
+}
+
 func writeWAV(_ channels: [[Double]], to url: URL) throws {
     let frames = channels[0].count, count = channels.count
     var data = Data()
@@ -382,4 +390,5 @@ try writeWAV([chimeBells()], to: dir.appendingPathComponent("chime-bells.wav"))
 try writeWAV([chimeWind()], to: dir.appendingPathComponent("chime-wind.wav"))
 try writeWAV([chimeMarimba()], to: dir.appendingPathComponent("chime-marimba.wav"))
 try writeWAV([chimeCheer()], to: dir.appendingPathComponent("chime-cheer.wav"))
+try writeWAV([tick()], to: dir.appendingPathComponent("tick.wav"))
 print("Wrote bamboo.wav, calm.wav, focus-end.wav and the chime-*.wav files to \(dir.path)")
