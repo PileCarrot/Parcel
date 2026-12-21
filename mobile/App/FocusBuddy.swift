@@ -157,7 +157,7 @@ final class CatSim {
     private var targetLookX: CGFloat = 0.25, targetLookY: CGFloat = 0
     private var curiousLook: Double = 1.5
 
-    private enum Face { case normal, happy, wink, oof, surprised, sleepy }
+    enum Face { case normal, happy, wink, oof, surprised, sleepy }
     private var face = Face.normal
     private var faceTimer: Double = 0
     private var blinkTimer: Double = 2.8, blinkPhase: Double = 0, doubleBlink = false
@@ -441,7 +441,7 @@ final class CatSim {
 
     // MARK: Drawing
 
-    private static let body: Path = {
+    static let body: Path = {
         var p = Path()
         p.move(to: CGPoint(x: 60, y: 22))
         p.addCurve(to: CGPoint(x: 84, y: 11), control1: CGPoint(x: 67, y: 22), control2: CGPoint(x: 74, y: 10))
@@ -457,9 +457,9 @@ final class CatSim {
         return p
     }()
 
-    private static let ink = Color(red: 0.078, green: 0.078, blue: 0.086)
+    static let ink = Color(red: 0.078, green: 0.078, blue: 0.086)
 
-    private func eye(_ left: Bool) -> (Path, CGFloat) {
+    private static func eye(_ face: Face, left: Bool) -> (Path, CGFloat) {
         var p = Path()
         func line(_ a: CGPoint, _ b: CGPoint) { p.move(to: a); p.addLine(to: b) }
         func arc(_ a: CGPoint, _ c: CGPoint, _ b: CGPoint) { p.move(to: a); p.addQuadCurve(to: b, control: c) }
@@ -486,7 +486,6 @@ final class CatSim {
 
     func draw(in canvas: inout GraphicsContext) {
         guard x >= 0 else { return }
-        let white = GraphicsContext.Shading.color(.white)
 
         // Shadow on the floor, smaller and fainter the higher it is.
         var under = ground
@@ -503,22 +502,22 @@ final class CatSim {
         c.scaleBy(x: scaleX * k, y: scaleY * k)
         c.translateBy(x: -60, y: -104)
 
-        // Head turn, as in the prototype: eyes slide and the headset swings round, always drawn in front.
-        let t = (lookX + 1) / 2
         var blink: CGFloat = 1
         if blinkPhase > 0 { blink = max(0.08, 1 - CGFloat(sin(blinkPhase))) }
+        Self.figure(&c, lookX: lookX, lookY: lookY, blink: blink, face: face)
+    }
+
+    /// The cat itself, in the prototype's 120×108 box: body, eyes and headset.
+    /// Head turn, as in the prototype: eyes slide and the headset swings round, always drawn in front.
+    static func figure(_ c: inout GraphicsContext, lookX: CGFloat, lookY: CGFloat, blink: CGFloat, face: Face) {
+        let white = GraphicsContext.Shading.color(.white)
+        let t = (lookX + 1) / 2
         let earX = 10.2 + t * 14.8
         let earY = 46.5 + lookY * 3.5 - abs(lookX) * 1.2
         let earRx = 4.2 + t * 3, earRy = 10.6 + t * 1.2
         let earRot = (18 - t * 10) * .pi / 180
-        func earpiece(_ g: inout GraphicsContext) {
-            var e = g
-            e.translateBy(x: earX, y: earY)
-            e.rotate(by: .radians(earRot))
-            e.fill(Path(ellipseIn: CGRect(x: -earRx, y: -earRy, width: earRx * 2, height: earRy * 2)), with: white)
-        }
 
-        c.fill(Self.body, with: .color(Self.ink))
+        c.fill(body, with: .color(ink))
 
         let center = 62 + lookX * 14.5
         let half = 15.5 * (1 - abs(lookX) * 0.14)
@@ -530,11 +529,14 @@ final class CatSim {
             let sx = 1 - max(0, left ? -lookX : lookX) * 0.18
             let sy = (blinksBoth || (left && face == .wink)) ? blink : 1
             e.scaleBy(x: sx, y: sy)
-            let (shape, width) = eye(left)
+            let (shape, width) = eye(face, left: left)
             e.stroke(shape, with: white, style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round))
         }
 
-        earpiece(&c)
+        var ear = c
+        ear.translateBy(x: earX, y: earY)
+        ear.rotate(by: .radians(earRot))
+        ear.fill(Path(ellipseIn: CGRect(x: -earRx, y: -earRy, width: earRx * 2, height: earRy * 2)), with: white)
         let startX = earX + (t > 0.3 ? 0.5 : 1.4), startY = earY + earRy * 0.72
         let micX = 24 + t * 36, micY = 82.5 + lookY * 3.2 + (1 - t) * 1.5
         var boom = Path()
@@ -547,6 +549,27 @@ final class CatSim {
         mic.rotate(by: .degrees(Double(12 - t * 8)))
         mic.scaleBy(x: micScale, y: 1)
         mic.fill(Path(roundedRect: CGRect(x: -6.5, y: -3.4, width: 13, height: 6.8), cornerRadius: 3.4), with: white)
+    }
+}
+
+/// 团子 as a round avatar, for the assistant's messages.
+struct CatAvatar: View {
+    var size: CGFloat = 36
+    var face: CatSim.Face = .normal
+
+    var body: some View {
+        Canvas { canvas, area in
+            var c = canvas
+            let scale = area.width * 0.74 / 120
+            c.translateBy(x: area.width / 2, y: area.height * 0.84)
+            c.scaleBy(x: scale, y: scale)
+            c.translateBy(x: -60, y: -104)
+            CatSim.figure(&c, lookX: 0.25, lookY: 0, blink: 1, face: face)
+        }
+        .frame(width: size, height: size)
+        .background(Orbital.mint, in: Circle())
+        .clipShape(Circle())
+        .accessibilityHidden(true)
     }
 }
 

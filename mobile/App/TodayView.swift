@@ -70,11 +70,11 @@ struct TodayView: View {
                 } else {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("现在没有要做的事").font(.title.bold())
-                        Text("可以休息一下，或者点下面的「自动重排」安排新的计划。")
+                        Text("可以休息一下，或者点下面的「自动安排」排出新的计划。")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
                     .padding(24)
-                    .frame(maxWidth: .infinity, minHeight: 260, alignment: .bottomLeading)
+                    .frame(maxWidth: .infinity, minHeight: 230, alignment: .bottomLeading)
                     .background(featuredColor, in: RoundedRectangle(cornerRadius: 24))
                 }
                 }
@@ -93,9 +93,12 @@ struct TodayView: View {
                     .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
                     .padding(.top, 12)
                 }
-                Spacer(minLength: 24)
+                // How today feels: sliding it re-plans the day to match.
+                MoodBar(level: store.data.mood(now: context.date)) { store.setMood($0) }
+                    .padding(.top, 12)
+                Spacer(minLength: 20)
                 Button { store.reschedule() } label: {
-                    Label("自动重排", systemImage: "sparkle")
+                    Label("自动安排", systemImage: "sparkle")
                         .font(.body.weight(.medium))
                         .frame(maxWidth: .infinity, minHeight: 50)
                         .background(Color(.secondarySystemGroupedBackground), in: Capsule())
@@ -199,7 +202,7 @@ struct TodayView: View {
             .padding(.top, 20)
         }
         .padding(22)
-        .frame(maxWidth: .infinity, minHeight: 300, maxHeight: 400, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: 250, maxHeight: 340, alignment: .topLeading)
         .background(featuredColor, in: RoundedRectangle(cornerRadius: 26))
         // The whole card starts it, not only the button.
         .contentShape(RoundedRectangle(cornerRadius: 26))
@@ -251,7 +254,7 @@ struct TodayView: View {
             .padding(.top, 20)
         }
         .padding(22)
-        .frame(maxWidth: .infinity, minHeight: 300, maxHeight: 400, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: 250, maxHeight: 340, alignment: .topLeading)
         .background(CalendarView.mealTint, in: RoundedRectangle(cornerRadius: 26))
     }
 
@@ -276,7 +279,7 @@ struct TodayView: View {
         }
         .foregroundStyle(.white)
         .padding(22)
-        .frame(maxWidth: .infinity, minHeight: 300, maxHeight: 400, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: 250, maxHeight: 340, alignment: .topLeading)
         .background(Color(red: 0.20, green: 0.22, blue: 0.42), in: RoundedRectangle(cornerRadius: 26))
     }
 
@@ -311,7 +314,7 @@ struct TodayView: View {
             .padding(.top, 20)
         }
         .padding(22)
-        .frame(maxWidth: .infinity, minHeight: 300, maxHeight: 400, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: 250, maxHeight: 340, alignment: .topLeading)
         .background(CalendarView.sleepTint, in: RoundedRectangle(cornerRadius: 26))
     }
 
@@ -527,4 +530,86 @@ extension Scheduler.Pressure {
 extension Orbital {
     /// The dark green of the card's 开始行动 button, used for controls drawn on a card colour.
     static let deep = Color(red: 0.09, green: 0.24, blue: 0.18)
+}
+
+/// 状态条: five steps from 非常不想做 to 把挑战给我. Drag or tap; letting go sets it.
+struct MoodBar: View {
+    let level: Int
+    let set: (Int) -> Void
+    @State private var dragging: Int?
+
+    private static let colors: [Color] = [
+        Color(red: 0.62, green: 0.66, blue: 0.78),   // 非常不想做: dusk blue
+        Color(red: 0.72, green: 0.80, blue: 0.86),   // 有点累
+        Orbital.mint,                                // 正常
+        Color(red: 0.98, green: 0.78, blue: 0.42),   // 想做事: warm
+        Orbital.orange,                              // 把挑战给我
+    ]
+
+    private var shown: Int { dragging ?? level }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("现在的状态").font(.footnote).foregroundStyle(.secondary)
+                Spacer()
+                Text(MoodLog.labels[shown] ?? "正常")
+                    .font(.subheadline.weight(.semibold))
+                    .contentTransition(.numericText())
+                    .animation(.snappy, value: shown)
+            }
+            GeometryReader { geometry in
+                let step = geometry.size.width / 5
+                ZStack(alignment: .leading) {
+                    HStack(spacing: 4) {
+                        ForEach(MoodLog.range, id: \.self) { value in
+                            Capsule()
+                                .fill(value <= shown ? Self.colors[shown + 2] : Color(.tertiarySystemFill))
+                                .frame(height: 10)
+                        }
+                    }
+                    Circle()
+                        .fill(.white)
+                        .overlay(Circle().stroke(Self.colors[shown + 2], lineWidth: 3))
+                        .shadow(color: .black.opacity(0.15), radius: 3, y: 1)
+                        .frame(width: 26, height: 26)
+                        .offset(x: step * (CGFloat(shown + 2) + 0.5) - 13)
+                        .animation(.snappy(duration: 0.25), value: shown)
+                }
+                .frame(height: 28)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        let new = min(4, max(0, Int(value.location.x / step))) - 2
+                        if new != dragging { dragging = new }
+                    }
+                    .onEnded { value in
+                        // A quick tap may end without a change event: go by where the finger lifted.
+                        let new = min(4, max(0, Int(value.location.x / step))) - 2
+                        if new != level { set(new) }
+                        dragging = nil
+                    })
+            }
+            .frame(height: 28)
+            HStack {
+                Text("不想做").font(.caption2).foregroundStyle(.secondary)
+                Spacer()
+                Text("给我挑战").font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 18).padding(.vertical, 14)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .sensoryFeedback(.selection, trigger: shown)
+        .accessibilityElement()
+        .accessibilityLabel("现在的状态")
+        .accessibilityValue(MoodLog.labels[level] ?? "正常")
+        .accessibilityHint("改了之后会自动重新安排今天")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: if level < 2 { set(level + 1) }
+            case .decrement: if level > -2 { set(level - 1) }
+            @unknown default: break
+            }
+        }
+    }
 }

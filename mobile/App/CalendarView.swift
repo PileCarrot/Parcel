@@ -116,7 +116,7 @@ struct CalendarView: View {
                 .opacity(mode == .goals ? 0 : 1)
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button("自动重排", systemImage: "sparkle") { store.reschedule() }
+                Button("自动安排", systemImage: "sparkle") { store.reschedule() }
                 Menu("添加", systemImage: "plus") {
                     Button("任务") { task = WorkTask() }
                     Button("固定事件") { event = FixedEvent(start: hourOnDay(9), end: hourOnDay(10)) }
