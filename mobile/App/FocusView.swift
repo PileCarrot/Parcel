@@ -16,6 +16,7 @@ struct FocusView: View {
     @State private var beforeDictation = ""
     @State private var flash: String?
     @StateObject private var dictation = Dictation()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var capturing: Bool
     @State private var showingInbox = false
     @State private var asking: AssistantAsk?
@@ -25,6 +26,12 @@ struct FocusView: View {
     @State private var captureOpen = false
     @AppStorage(FocusGoal.key) private var goal = ""
     @AppStorage(SeasonalSky.key) private var snow = true
+    /// Where the open note bar is, so 团子 can sit on it.
+    @State private var barFrame: CGRect?
+    /// Set for a moment before the bar goes down, so 团子 hops off first.
+    @State private var catLeaving = false
+    /// The work session paused because the timer was put away; going back resumes it.
+    @AppStorage("parcel.focus.pausedOnLeave") private var pausedOnLeave = ""
 
     private var inbox: [InboxNote] { InboxNote.decode(inboxData) }
     private var working: Bool { (store.data.active ?? lastSession)?.mode == .work }
@@ -35,8 +42,7 @@ struct FocusView: View {
         guard !text.isEmpty else { return }
         inboxData = InboxNote.encode(inbox + [InboxNote(text: String(text.prefix(500)))])
         capture = ""
-        capturing = false
-        captureOpen = false
+        putAway()
         flash = "记下了，休息时再处理"
         Task {
             try? await Task.sleep(for: .seconds(2.5))
@@ -46,8 +52,20 @@ struct FocusView: View {
 
     private func closeCapture() {
         dictation.stop()
-        capturing = false
-        captureOpen = false
+        putAway()
+    }
+
+    /// Puts the note bar away; when 团子 is sitting on it, it hops down first.
+    private func putAway() {
+        let catUp = captureOpen && !catLeaving && store.data.active?.mode == .work && !reduceMotion
+        guard catUp else { capturing = false; captureOpen = false; return }
+        catLeaving = true
+        Task {
+            try? await Task.sleep(for: .seconds(0.45))
+            capturing = false
+            captureOpen = false
+            catLeaving = false
+        }
     }
 
     private func askAssistant() {
@@ -186,16 +204,19 @@ struct FocusView: View {
                 Button("完成") { editingNote = false; capturing = false }
             }
         }
-        // Floats over the bottom and rides up with the keyboard; the timer underneath stays where it is.
-        .overlay(alignment: .bottom) {
-            if let session = store.data.active, session.mode == .work, !capturing {
-                FocusBuddy(session: session).padding(.bottom, 62)
-            }
-        }
         // Open, a tap anywhere else puts the note bar away (anything typed stays for next time).
         .overlay {
             if captureOpen || dictation.listening {
                 Color.black.opacity(0.001).ignoresSafeArea().onTapGesture(perform: closeCapture)
+            }
+        }
+        // 团子 lives along the bottom; when the note bar comes up it gets lifted onto it, and hops off before it goes.
+        .overlay {
+            if let session = store.data.active, session.mode == .work {
+                FocusBuddy(session: session,
+                           perch: captureOpen && !catLeaving ? barFrame : nil,
+                           onBlank: closeCapture)
+                    .ignoresSafeArea(.keyboard)
             }
         }
         .overlay(alignment: .bottom) {
@@ -215,7 +236,7 @@ struct FocusView: View {
             if !words.isEmpty { capture = beforeDictation + words }
         }
         .overlay(alignment: .topLeading) {
-            // The timer keeps running; the Today card offers 返回倒计时.
+            // A work timer pauses while put away; the Today card offers 返回倒计时, which picks it up again.
             if store.data.active != nil {
                 Button { dismiss() } label: {
                     Label("收起", systemImage: "chevron.down")
@@ -225,7 +246,7 @@ struct FocusView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Orbital.ink.opacity(0.7))
-                .accessibilityLabel("收起，计时继续")
+                .accessibilityLabel("收起，计时暂停")
                 .padding(.leading, 12)
             }
         }
@@ -270,6 +291,18 @@ struct FocusView: View {
         .onDisappear {
             saveNote()
             dictation.stop()
+            // Put away mid-work: the countdown waits until the timer is opened again.
+            if let session = store.data.active, session.mode == .work, session.runningSince != nil {
+                store.togglePause()
+                pausedOnLeave = session.id.uuidString
+            }
+        }
+        .onAppear {
+            if let session = store.data.active, session.runningSince == nil,
+               pausedOnLeave == session.id.uuidString {
+                store.togglePause()
+            }
+            pausedOnLeave = ""
         }
     }
 
@@ -370,6 +403,8 @@ struct FocusView: View {
             .padding(.leading, 10).padding(.trailing, 8).padding(.vertical, 8)
             .background(Color.white, in: Capsule())
             .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { barFrame = $0 }
+            .onDisappear { barFrame = nil }
         }
         .padding(.horizontal, 20)
         .padding(.bottom, 8)
