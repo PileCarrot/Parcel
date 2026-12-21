@@ -11,6 +11,8 @@ struct ImportView: View {
     @State private var result: TaskImport?
     @State private var failure: String?
     @State private var copied = false
+    @State private var clearing = false
+    @State private var cleared: String?
 
     var body: some View {
         NavigationStack {
@@ -27,6 +29,20 @@ struct ImportView: View {
                         Section("没能导入「\(fileName)」") {
                             Text(failure).foregroundStyle(Orbital.orange)
                         }
+                    }
+                    Section {
+                        let count = store.data.unstartedTasks().count
+                        Button("清空未开始的任务", systemImage: "trash", role: .destructive) { clearing = true }
+                            .disabled(count == 0 && (store.data.planItems ?? []).allSatisfy(\.done))
+                    } footer: {
+                        Text(cleared ?? "重新导入前用：删掉还没开始的任务（现在有 \(store.data.unstartedTasks().count) 个）。做过、计时过、留过言或已完成的任务会保留，项目里有一步做过，整个项目都保留。")
+                    }
+                    .confirmationDialog("清空未开始的任务？", isPresented: $clearing, titleVisibility: .visible) {
+                        Button("只清空任务", role: .destructive) { clear(plans: false) }
+                        Button("清空任务和没勾的计划、目标", role: .destructive) { clear(plans: true) }
+                        Button("取消", role: .cancel) {}
+                    } message: {
+                        Text("删掉后不能撤销。")
                     }
                     Section {
                         Button(copied ? "已复制" : "复制格式说明", systemImage: copied ? "checkmark" : "doc.on.doc") {
@@ -110,6 +126,12 @@ struct ImportView: View {
         Section {
             Button("换一个文件") { self.result = nil; picking = true }
         }
+    }
+
+    private func clear(plans: Bool) {
+        var removed = (tasks: 0, plans: 0)
+        guard store.change({ removed = $0.clearUnstarted(plans: plans) }) else { return }
+        cleared = plans ? "删掉了 \(removed.tasks) 个任务和 \(removed.plans) 条计划、目标。" : "删掉了 \(removed.tasks) 个任务。"
     }
 
     private func detail(_ task: WorkTask) -> String {
