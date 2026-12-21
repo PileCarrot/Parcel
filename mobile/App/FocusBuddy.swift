@@ -110,7 +110,7 @@ struct FocusBuddy: View {
 struct SeasonalSky: View {
     static let key = "parcel.focus.season"
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private let flakes: [Flake] = (0..<45).map { Flake(seed: $0) }
+    private let flakes: [Flake] = (0..<110).map { Flake(seed: $0) }
 
     static var winter: Bool { [12, 1, 2].contains(Calendar.current.component(.month, from: .now)) }
 

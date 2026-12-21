@@ -365,6 +365,27 @@ func tick() -> [Double] {
     return note.map { $0 / peak * 0.55 }
 }
 
+/// An alarm-clock ring: two bursts of quick bright beeps, about a second and a half.
+func alarm() -> [Double] {
+    let n = Int(1.5 * rate)
+    var out = [Double](repeating: 0, count: n)
+    let beep = 0.07, gap = 0.05
+    for burst in 0..<2 {
+        for k in 0..<4 {
+            let start = Double(burst) * 0.75 + Double(k) * (beep + gap)
+            let a = Int(start * rate), b = min(n, Int((start + beep) * rate))
+            for i in a..<b {
+                let t = Double(i - a) / rate
+                let env = min(1, t / 0.004) * min(1, (beep - t) / 0.01)
+                let f = 2093.0
+                out[i] += env * (sin(2 * .pi * f * t) + 0.35 * sin(2 * .pi * 2 * f * t) + 0.15 * sin(2 * .pi * 3 * f * t))
+            }
+        }
+    }
+    let peak = out.map(abs).max() ?? 1
+    return out.map { $0 / peak * 0.5 }
+}
+
 func writeWAV(_ channels: [[Double]], to url: URL) throws {
     let frames = channels[0].count, count = channels.count
     var data = Data()
@@ -391,4 +412,5 @@ try writeWAV([chimeWind()], to: dir.appendingPathComponent("chime-wind.wav"))
 try writeWAV([chimeMarimba()], to: dir.appendingPathComponent("chime-marimba.wav"))
 try writeWAV([chimeCheer()], to: dir.appendingPathComponent("chime-cheer.wav"))
 try writeWAV([tick()], to: dir.appendingPathComponent("tick.wav"))
+try writeWAV([alarm()], to: dir.appendingPathComponent("alarm.wav"))
 print("Wrote bamboo.wav, calm.wav, focus-end.wav and the chime-*.wav files to \(dir.path)")

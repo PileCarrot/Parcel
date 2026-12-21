@@ -1,8 +1,10 @@
 import SwiftUI
 import AVFoundation
+import AudioToolbox
 
-/// Getting started is the hard part: a short list to tick off before the timer runs, each tick
-/// answered with a sound, a burst of confetti and a tap on the hand. Everything here can be skipped.
+/// Getting started is the hard part: before the timer runs, small steps come one at a time, each with
+/// half a minute on the clock. Done is answered with a sound, confetti and a tap on the hand; a step still
+/// open when the half minute is up rings like an alarm until it is done. Everything here can be skipped.
 struct LaunchView: View {
     @EnvironmentObject private var store: ParcelStore
     let task: WorkTask
@@ -10,59 +12,37 @@ struct LaunchView: View {
     let cancel: () -> Void
 
     @AppStorage(FocusGoal.key) private var goal = ""
-    @State private var done: Set<Int> = []
+    /// The step on screen; `steps.count` is the last page, the small goal.
+    @State private var step = 0
+    @State private var checked = false
+    @State private var shownAt = Date()
     @State private var bursts: [Burst] = []
+    @State private var cardFrame = CGRect.zero
     @FocusState private var typingGoal: Bool
 
     static let enabledKey = "parcel.launch.enabled"
     static let steps = ["清一下桌面，只留要用的东西", "倒一杯温水", "手机调成勿扰", "打开要用的文档或网页"]
+    /// Each step gets this long before the alarm.
+    static let seconds = 30
 
-    private var allDone: Bool { done.count == Self.steps.count }
+    private var color: Color { Scheduler.pressure(store.data).cardColor }
 
     var body: some View {
-        ScrollViewReader { proxy in
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("开始前，先准备一下").font(.title2.bold())
-                Text(task.displayTitle).font(.subheadline).foregroundStyle(Orbital.ink.opacity(0.65))
-                    .padding(.bottom, 8)
-                ForEach(Array(Self.steps.enumerated()), id: \.offset) { index, step in
-                    row(index, step)
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("这 \(store.data.settings.work) 分钟的小目标").font(.subheadline.weight(.semibold))
-                    TextField("比如：写完第一段", text: $goal)
-                        .focused($typingGoal)
-                        .submitLabel(.go)
-                        .onSubmit(start)
-                        .padding(14)
-                        .background(Color.white.opacity(0.55), in: RoundedRectangle(cornerRadius: 16))
-                }
-                .padding(.top, 8)
-                .id("goal")
-                Button(action: start) {
-                    Text(allDone ? "都好了，开始！" : "开始").font(.headline).foregroundStyle(.white)
-                        .frame(maxWidth: .infinity, minHeight: 54)
-                        .background(Orbital.deep, in: RoundedRectangle(cornerRadius: 16))
-                }
-                .buttonStyle(.plain)
-                .padding(.top, 12)
-                .sensoryFeedback(.impact(weight: .medium), trigger: allDone)
-                Button("跳过清单，直接开始", action: start)
-                    .font(.footnote).foregroundStyle(Orbital.ink.opacity(0.55))
-                    .frame(maxWidth: .infinity).padding(.vertical, 8)
-                    .buttonStyle(.plain)
+        VStack(spacing: 0) {
+            Spacer(minLength: 20)
+            Group {
+                if step < Self.steps.count { stepCard } else { goalCard }
             }
-            .padding(24)
-            // The keyboard covers the bottom here: leave room so the goal can scroll above it.
-            .padding(.bottom, typingGoal ? 340 : 0)
+            .id(step)
+            .transition(.asymmetric(insertion: .move(edge: .trailing).combined(with: .opacity),
+                                    removal: .move(edge: .leading).combined(with: .opacity)))
+            Spacer(minLength: 20)
+            Button("跳过清单，直接开始", action: start)
+                .font(.footnote).foregroundStyle(Orbital.ink.opacity(0.55))
+                .padding(.vertical, 12)
+                .buttonStyle(.plain)
         }
-        .scrollDismissesKeyboard(.interactively)
-        .onChange(of: typingGoal) {
-            guard typingGoal else { return }
-            withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo("goal", anchor: .center) }
-        }
-        }
+        .padding(.horizontal, 24)
         .safeAreaInset(edge: .top, spacing: 0) {
             Button(action: cancel) {
                 Label("先不做", systemImage: "chevron.down")
@@ -74,56 +54,120 @@ struct LaunchView: View {
             .foregroundStyle(Orbital.ink.opacity(0.7))
             .padding(.leading, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Scheduler.pressure(store.data).cardColor)
         }
         .overlay { ForEach(bursts) { BurstView(burst: $0) } }
-        .background(Scheduler.pressure(store.data).cardColor.ignoresSafeArea())
+        .background(color.ignoresSafeArea().onTapGesture { typingGoal = false })
         .toolbar(.hidden, for: .navigationBar)
         .onAppear { goal = "" }
+        .task(id: step) { await alarmIfStuck() }
+        .onDisappear { LaunchSound.shared.stopAlarm() }
     }
 
-    private func row(_ index: Int, _ step: String) -> some View {
-        let checked = done.contains(index)
-        return Button {
-            if checked { done.remove(index); return }
-            done.insert(index)
-            LaunchSound.shared.tick(done.count)
-        } label: {
+    private var stepCard: some View {
+        VStack(spacing: 22) {
+            Text("开始前 · \(step + 1) / \(Self.steps.count)")
+                .font(.subheadline.weight(.medium)).foregroundStyle(Orbital.ink.opacity(0.6))
+            Text(task.displayTitle).font(.footnote).foregroundStyle(Orbital.ink.opacity(0.5))
+                .lineLimit(1)
             HStack(spacing: 14) {
                 Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 26))
-                    .foregroundStyle(checked ? Orbital.deep : Orbital.ink.opacity(0.35))
+                    .font(.system(size: 30))
+                    .foregroundStyle(checked ? Orbital.deep : Orbital.ink.opacity(0.3))
                     .contentTransition(.symbolEffect(.replace))
-                Text(step).font(.body).strikethrough(checked, color: Orbital.ink.opacity(0.4))
+                Text(Self.steps[step]).font(.title3.weight(.semibold))
+                    .strikethrough(checked, color: Orbital.ink.opacity(0.4))
                     .foregroundStyle(checked ? Orbital.ink.opacity(0.5) : Orbital.ink)
-                Spacer(minLength: 0)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, 16).padding(.vertical, 14)
-            .background(Color.white.opacity(checked ? 0.3 : 0.55), in: RoundedRectangle(cornerRadius: 16))
-            .scaleEffect(checked ? 0.98 : 1)
+            .padding(.horizontal, 20).padding(.vertical, 26)
+            .background(Color.white.opacity(checked ? 0.35 : 0.6), in: RoundedRectangle(cornerRadius: 22))
+            .scaleEffect(checked ? 0.97 : 1)
             .animation(.spring(duration: 0.3, bounce: 0.5), value: checked)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityValue(checked ? "做好了" : "没做")
-        .sensoryFeedback(.success, trigger: checked) { _, now in now }
-        .background {
-            GeometryReader { geometry in
-                Color.clear.onChange(of: checked) { _, now in
-                    guard now else { return }
-                    let frame = geometry.frame(in: .global)
-                    let burst = Burst(at: CGPoint(x: frame.minX + 30, y: frame.midY))
-                    bursts.append(burst)
-                    Task {
-                        try? await Task.sleep(for: .seconds(1.2))
-                        bursts.removeAll { $0.id == burst.id }
-                    }
-                }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { cardFrame = $0 }
+            TimelineView(.periodic(from: shownAt, by: 1)) { context in
+                let left = max(0, Self.seconds - Int(context.date.timeIntervalSince(shownAt)))
+                let late = left == 0 && !checked
+                Text(late ? "还在吗？做完点一下" : String(format: "0:%02d", left))
+                    .font(.system(size: late ? 17 : 40, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(late ? Orbital.orange : Orbital.ink.opacity(checked ? 0.3 : 0.8))
+                    .contentTransition(.numericText(countsDown: true))
+                    .frame(height: 50)
             }
+            Button(action: complete) {
+                Text("完成").font(.headline).foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: 56)
+                    .background(Orbital.deep, in: RoundedRectangle(cornerRadius: 18))
+            }
+            .buttonStyle(.plain)
+            .disabled(checked)
+            .sensoryFeedback(.success, trigger: checked) { _, now in now }
+            Button("这一步跳过") { next() }
+                .font(.footnote).foregroundStyle(Orbital.ink.opacity(0.55))
+                .buttonStyle(.plain)
+                .disabled(checked)
+        }
+    }
+
+    private var goalCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("准备好了").font(.title2.bold())
+            Text("这 \(store.data.settings.work) 分钟的小目标（可不填）").font(.subheadline.weight(.semibold))
+            TextField("比如：写完第一段", text: $goal)
+                .focused($typingGoal)
+                .submitLabel(.go)
+                .onSubmit(start)
+                .padding(16)
+                .background(Color.white.opacity(0.6), in: RoundedRectangle(cornerRadius: 18))
+            Button(action: start) {
+                Text("开始！").font(.headline).foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: 56)
+                    .background(Orbital.deep, in: RoundedRectangle(cornerRadius: 18))
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 6)
+        }
+    }
+
+    private func complete() {
+        guard !checked else { return }
+        LaunchSound.shared.stopAlarm()
+        checked = true
+        LaunchSound.shared.tick(step + 1)
+        let burst = Burst(at: CGPoint(x: cardFrame.minX + 36, y: cardFrame.midY))
+        bursts.append(burst)
+        Task {
+            try? await Task.sleep(for: .seconds(1.2))
+            bursts.removeAll { $0.id == burst.id }
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(0.75))
+            next()
+        }
+    }
+
+    private func next() {
+        LaunchSound.shared.stopAlarm()
+        withAnimation(.spring(duration: 0.45)) {
+            step += 1
+            checked = false
+            shownAt = .now
+        }
+    }
+
+    /// Half a minute on a step and still not done: ring and buzz every few seconds until it is.
+    private func alarmIfStuck() async {
+        guard step < Self.steps.count else { return }
+        try? await Task.sleep(for: .seconds(Self.seconds))
+        // Rings for at most two minutes, then waits quietly.
+        for _ in 0..<40 {
+            guard !Task.isCancelled, !checked else { return }
+            LaunchSound.shared.alarm()
+            try? await Task.sleep(for: .seconds(3))
         }
     }
 
     private func start() {
+        LaunchSound.shared.stopAlarm()
         typingGoal = false
         goal = goal.trimmingCharacters(in: .whitespacesAndNewlines)
         begin()
@@ -140,6 +184,24 @@ enum FocusGoal {
 final class LaunchSound {
     static let shared = LaunchSound()
     private var player: AVAudioPlayer?
+
+    private var alarmPlayer: AVAudioPlayer?
+
+    /// An alarm-clock ring with a buzz, for a step left hanging.
+    func alarm() {
+        AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+        guard let url = Bundle.main.url(forResource: "alarm", withExtension: "caf"),
+              let next = try? AVAudioPlayer(contentsOf: url) else { return }
+        try? AVAudioSession.sharedInstance().setCategory(.playback, options: .mixWithOthers)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        alarmPlayer = next
+        next.play()
+    }
+
+    func stopAlarm() {
+        alarmPlayer?.stop()
+        alarmPlayer = nil
+    }
 
     func tick(_ count: Int) {
         guard let url = Bundle.main.url(forResource: "tick", withExtension: "caf"),
