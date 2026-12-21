@@ -15,6 +15,9 @@ struct ParcelApp: App {
     @StateObject private var autoSync = AutoSync()
     @Environment(\.scenePhase) private var scenePhase
     @State private var showingFocus = false
+    /// Set when the timer is opened from the Today card, which it then grows out of.
+    @State private var focusZoom: Namespace.ID?
+    @State private var zoomFromCard = false
     @State private var tab = Tab.today
     @State private var showingAssistant = false
     @AppStorage(FocusSound.key) private var focusSound = FocusSound.off
@@ -29,14 +32,18 @@ struct ParcelApp: App {
                 // The middle tab is only a placeholder under the round button: it opens the assistant.
                 if new == .assistant { showingAssistant = true } else { tab = new }
             })) {
-                NavigationStack { TodayView(start: start, resumeFocus: { showingFocus = true }) }
+                NavigationStack {
+                    TodayView(start: { zoomFromCard = true; start($0) },
+                              resumeFocus: { zoomFromCard = true; showingFocus = true },
+                              zoomSource: { focusZoom = $0 })
+                }
                     .tabItem { Image(systemName: "sun.max").accessibilityLabel("今日") }.tag(Tab.today)
-                NavigationStack { CalendarView(start: start) }
+                NavigationStack { CalendarView(start: { zoomFromCard = false; start($0) }) }
                     .tabItem { Image(systemName: "calendar").accessibilityLabel("日历") }.tag(Tab.calendar)
                 Color.clear
                     .tabItem { Image(uiImage: UIImage()) }.tag(Tab.assistant)
                     .accessibilityHidden(true)
-                NavigationStack { TasksView(start: start) }
+                NavigationStack { TasksView(start: { zoomFromCard = false; start($0) }) }
                     .tabItem { Image(systemName: "checklist").accessibilityLabel("任务") }.tag(Tab.tasks)
                 NavigationStack { HistoryView() }
                     .tabItem { Image(uiImage: UIImage(systemName: "book") ?? UIImage()).accessibilityLabel("日志") }
@@ -71,6 +78,7 @@ struct ParcelApp: App {
             }
             .fullScreenCover(isPresented: $showingFocus) {
                 NavigationStack { FocusView() }
+                    .modifier(FocusZoom(space: zoomFromCard ? focusZoom : nil))
             }
             .environmentObject(store)
             .environmentObject(login)
@@ -282,5 +290,15 @@ private struct NoticeBanner: View {
         .animation(.spring(duration: 0.3), value: store.notice)
         .padding(.bottom, 110)
         .allowsHitTesting(false)
+    }
+}
+
+/// The timer grows out of the Today card when it was opened there; otherwise it slides up as before.
+struct FocusZoom: ViewModifier {
+    static let id = "focus-card"
+    let space: Namespace.ID?
+
+    func body(content: Content) -> some View {
+        if let space { content.navigationTransition(.zoom(sourceID: Self.id, in: space)) } else { content }
     }
 }

@@ -9,6 +9,45 @@ struct FocusView: View {
     /// 给下一次的自己, edited during a rest and saved to the project when the rest view goes away.
     @State private var note = ""
     @FocusState private var editingNote: Bool
+    @EnvironmentObject private var login: CloudLogin
+    /// Things that come to mind mid-focus: typed or said, kept on this phone until dealt with.
+    @AppStorage(InboxNote.key) private var inboxData = Data()
+    @State private var capture = ""
+    @State private var beforeDictation = ""
+    @State private var flash: String?
+    @StateObject private var dictation = Dictation()
+    @FocusState private var capturing: Bool
+    @State private var showingInbox = false
+    @State private var asking: AssistantAsk?
+    /// Picked in 随手记; the assistant opens once that sheet has gone.
+    @State private var askAfterInbox: AssistantAsk?
+
+    private var inbox: [InboxNote] { InboxNote.decode(inboxData) }
+
+    private func saveCapture() {
+        dictation.stop()
+        let text = capture.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        inboxData = InboxNote.encode(inbox + [InboxNote(text: String(text.prefix(500)))])
+        capture = ""
+        capturing = false
+        flash = "记下了，休息时再处理"
+        Task {
+            try? await Task.sleep(for: .seconds(2.5))
+            flash = nil
+        }
+    }
+
+    private func askAssistant() {
+        dictation.stop()
+        let text = capture.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        // Without a login the assistant can only hold it as a draft: keep a copy in 随手记 too.
+        if !login.signedIn { inboxData = InboxNote.encode(inbox + [InboxNote(text: String(text.prefix(500)))]) }
+        capture = ""
+        capturing = false
+        asking = AssistantAsk(text: text)
+    }
 
     private func project(of session: FocusSession) -> WorkTask? {
         let id = session.projectID ?? store.data.projectID(of: session.taskID)
@@ -54,6 +93,15 @@ struct FocusView: View {
                             if !resting, let last = store.data.nextStep(for: session.taskID) {
                                 NextStepCard(text: last.text, at: last.at)
                             }
+                            if resting, !inbox.isEmpty {
+                                Button { showingInbox = true } label: {
+                                    Label("随手记了 \(inbox.count) 件事，现在处理一下？", systemImage: "tray.full")
+                                        .font(.subheadline.weight(.medium))
+                                        .padding(.horizontal, 14).padding(.vertical, 10)
+                                        .background(Color.white, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
                             if resting, project(of: session) != nil {
                                 VStack(alignment: .leading, spacing: 6) {
                                     Text("给下一次的自己（可不填）").font(.subheadline.weight(.semibold))
@@ -97,14 +145,34 @@ struct FocusView: View {
                     }
                 }
                 .padding(.horizontal, 24)
+                .padding(.bottom, 72) // room for the note bar
             }
             .scrollDismissesKeyboard(.interactively)
         }
+        // The timer stays put while typing a quick note; only the note bar rides up with the keyboard.
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
-                Button("完成") { editingNote = false }
+                Button("完成") { editingNote = false; capturing = false }
             }
+        }
+        // Floats over the bottom and rides up with the keyboard; the timer underneath stays where it is.
+        .overlay(alignment: .bottom) {
+            if store.data.active != nil { captureBar }
+        }
+        .sheet(isPresented: $showingInbox, onDismiss: {
+            asking = askAfterInbox
+            askAfterInbox = nil
+        }) { InboxView(ask: { askAfterInbox = AssistantAsk(text: $0) }) }
+        .sheet(item: $asking) { AssistantView(opening: $0.text) }
+        .onChange(of: dictation.listening) { _, on in
+            if on { beforeDictation = capture.isEmpty ? "" : capture + " " }
+            // Listening takes the audio session; give the focus sound back afterwards.
+            else { FocusAudio.shared.sync(store.data.active, sound: sound) }
+        }
+        .onChange(of: dictation.text) { _, words in
+            if !words.isEmpty { capture = beforeDictation + words }
         }
         .overlay(alignment: .topLeading) {
             // The timer keeps running; the Today card offers 返回倒计时.
@@ -148,7 +216,142 @@ struct FocusView: View {
             }
         }
         .onChange(of: editingNote) { if !editingNote { saveNote() } }
-        .onDisappear(perform: saveNote)
+        .onDisappear {
+            saveNote()
+            dictation.stop()
+        }
+    }
+
+    /// One line at the bottom: write or say what came up, then keep it for later or hand it to the assistant.
+    private var captureBar: some View {
+        let text = capture.trimmingCharacters(in: .whitespacesAndNewlines)
+        return VStack(spacing: 6) {
+            if let problem = dictation.problem {
+                Text(problem).font(.footnote).foregroundStyle(Orbital.orange)
+                    .onTapGesture { dictation.problem = nil }
+            }
+            HStack(spacing: 8) {
+                Button { Task { await dictation.toggle() } } label: {
+                    Image(systemName: dictation.listening ? "stop.circle.fill" : "mic.circle")
+                        .font(.system(size: 28))
+                        .foregroundStyle(dictation.listening ? Orbital.orange : Orbital.ink.opacity(0.75))
+                        .symbolEffect(.pulse, isActive: dictation.listening)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(dictation.listening ? "停止听写" : "语音随手记")
+                TextField(flash ?? (dictation.listening ? "在听…" : "想到别的事？先记下来"), text: $capture)
+                    .focused($capturing)
+                    .submitLabel(.done)
+                    .onSubmit(saveCapture)
+                if !text.isEmpty {
+                    Button(action: saveCapture) {
+                        Image(systemName: "tray.and.arrow.down.fill").font(.system(size: 20))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("记下，稍后处理")
+                    Button(action: askAssistant) {
+                        Image(systemName: "sparkles").font(.system(size: 20))
+                            .foregroundStyle(Orbital.ink)
+                            .frame(width: 34, height: 34)
+                            .background(Orbital.mint, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("交给助手，直接加成任务")
+                } else if !inbox.isEmpty {
+                    Button { showingInbox = true } label: {
+                        Label("\(inbox.count)", systemImage: "tray.full")
+                            .font(.subheadline.weight(.medium).monospacedDigit())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("随手记 \(inbox.count) 条")
+                }
+            }
+            .foregroundStyle(Orbital.ink.opacity(0.75))
+            .padding(.leading, 10).padding(.trailing, 8).padding(.vertical, 8)
+            .background(Color.white, in: Capsule())
+            .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
+        }
+        .padding(.horizontal, 20)
+        .padding(.bottom, 8)
+    }
+}
+
+/// Something noted during a focus session, kept on this phone until it is dealt with.
+struct InboxNote: Codable, Identifiable, Equatable {
+    static let key = "focusInbox"
+    var id = UUID()
+    var text: String
+    var at = Date()
+
+    static func decode(_ data: Data) -> [InboxNote] { (try? JSONDecoder().decode([InboxNote].self, from: data)) ?? [] }
+    static func encode(_ notes: [InboxNote]) -> Data { (try? JSONEncoder().encode(notes)) ?? Data() }
+}
+
+struct AssistantAsk: Identifiable {
+    let id = UUID()
+    let text: String
+}
+
+/// The notes from focus sessions: hand them to the assistant, keep one as a task, or let it go.
+struct InboxView: View {
+    @EnvironmentObject private var store: ParcelStore
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var login: CloudLogin
+    @AppStorage(InboxNote.key) private var inboxData = Data()
+    let ask: (String) -> Void
+
+    private var notes: [InboxNote] { InboxNote.decode(inboxData) }
+
+    private func remove(_ ids: Set<UUID>) {
+        inboxData = InboxNote.encode(notes.filter { !ids.contains($0.id) })
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(notes) { note in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(note.text)
+                            Text(note.at, format: .dateTime.month().day().hour().minute())
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        .swipeActions(edge: .trailing) {
+                            Button("删掉", role: .destructive) { remove([note.id]) }
+                        }
+                        .swipeActions(edge: .leading) {
+                            Button("加成任务") {
+                                var task = WorkTask(title: String(note.text.prefix(100)))
+                                task.estimate = store.data.settings.work
+                                if store.change(source: .user, { $0.addTask(task); $0.previousPlan = nil }) { remove([note.id]) }
+                            }
+                            .tint(Orbital.mint)
+                        }
+                        .contextMenu {
+                            Button("交给助手", systemImage: "sparkles") {
+                                // Signed out, the assistant only keeps it as a draft, so the note stays here.
+                                if login.signedIn { remove([note.id]) }
+                                dismiss()
+                                ask(note.text)
+                            }
+                        }
+                    }
+                } footer: {
+                    Text("向右滑加成任务（进「待分类」），向左滑删掉，长按交给助手。只存在这台手机上。")
+                }
+                if notes.count > 1 {
+                    Button("全部交给助手", systemImage: "sparkles") {
+                        let all = notes.map(\.text).joined(separator: "\n")
+                        if login.signedIn { remove(Set(notes.map(\.id))) }
+                        dismiss()
+                        ask(all)
+                    }
+                }
+            }
+            .overlay { if notes.isEmpty { ContentUnavailableView("都处理完了", systemImage: "tray") } }
+            .navigationTitle("随手记").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        }
     }
 }
 
