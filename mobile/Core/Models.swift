@@ -139,6 +139,61 @@ struct FixedEvent: ParcelRecord {
     var title = ""
     var start = Date()
     var end = Date().addingTimeInterval(3600)
+    /// Minutes before the start to send a reminder. Nil (older events) means `defaultReminders`; [] means none.
+    var reminders: [Int]?
+    /// Ring an alarm at the start (AlarmKit on iOS 26 and later, a notification before that).
+    var alarm: Bool?
+    var location: String?
+    var notes: String?
+
+    static let defaultReminders = [15, 5]
+    /// What the editor offers, in minutes before the start.
+    static let reminderChoices = [0, 5, 10, 15, 30, 60, 120, 1440]
+    var activeReminders: [Int] { Array(Set(reminders ?? Self.defaultReminders)).filter { $0 >= 0 }.sorted(by: >) }
+
+    static func reminderLabel(_ minutes: Int) -> String {
+        switch minutes {
+        case 0: "开始时"
+        case 1440: "提前 1 天"
+        case let m where m >= 60 && m % 60 == 0: "提前 \(m / 60) 小时"
+        default: "提前 \(minutes) 分钟"
+        }
+    }
+}
+
+/// Notifications and alarms for fixed events, for the next `horizon`. iOS keeps at most 64 pending
+/// notifications and meals and bedtime use some, so the soonest `limit` reminders are kept.
+enum EventAlerts {
+    struct Reminder: Equatable {
+        var id: String
+        var eventID: UUID
+        var fire: Date
+        var title: String
+        var body: String
+    }
+
+    static func reminders(_ data: ParcelData, now: Date, horizon: TimeInterval = 7 * 86400, limit: Int = 40) -> [Reminder] {
+        data.events.flatMap { event -> [Reminder] in
+            event.activeReminders.compactMap { minutes in
+                let fire = event.start.addingTimeInterval(Double(-minutes * 60))
+                guard fire > now, fire <= now.addingTimeInterval(horizon) else { return nil }
+                // The alarm already rings at the start.
+                if minutes == 0 && event.alarm == true { return nil }
+                var body = minutes == 0 ? "现在开始" : "\(minutes >= 60 && minutes % 60 == 0 ? "\(minutes / 60) 小时" : "\(minutes) 分钟")后开始"
+                if minutes == 1440 { body = "明天这个时候开始" }
+                if let place = event.location?.trimmingCharacters(in: .whitespacesAndNewlines), !place.isEmpty { body += " · " + place }
+                return Reminder(id: "event-\(event.id)-\(minutes)", eventID: event.id, fire: fire, title: event.title, body: body)
+            }
+        }
+        .sorted { $0.fire < $1.fire }
+        .prefix(limit).map { $0 }
+    }
+
+    /// Events whose alarm rings within the horizon.
+    static func alarms(_ data: ParcelData, now: Date, horizon: TimeInterval = 7 * 86400) -> [FixedEvent] {
+        data.events.filter { $0.alarm == true && $0.start > now && $0.start <= now.addingTimeInterval(horizon) }
+            .sorted { $0.start < $1.start }
+    }
 }
 
 struct PlanBlock: Codable, Identifiable, Equatable {

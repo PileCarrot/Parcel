@@ -10,6 +10,10 @@
 
 ## 当前状态（2026-12-21）
 
+### 固定事件提醒和闹钟（event-reminders）
+
+固定事件可以设提醒（默认提前 15 和 5 分钟，可选开始时、5/10/15/30 分钟、1/2 小时、1 天）、开始时响闹钟、地点和备注。闹钟用 AlarmKit，需要 iOS 26.1+；更旧的系统或没允许闹钟时，开始时发一条时间敏感通知代替。项目所有者的 iPhone 13 现在是 iOS 18.7，要升级系统才有真闹钟。四个新字段都可缺省，旧数据照常读；**旧版 App 同步时会丢掉这些字段**（解码时不认识），所以各设备要一起更新。
+
 ### 后端交接（2026-12-21）
 
 后端（`supabase/`、`cloud/`、`backend/`）从 ChatGPT 交给 Claude Code。ChatGPT 确认没有未推送的代码。线上（CLI 只读核对）：parse 第 5 版；迁移 `20261218000100_parcel`、`20261220000300_snapshot_v2` 已上线，`20261218000200_life_events` **有意未上线**。
@@ -193,6 +197,13 @@ Supabase 已部署任务与 Branch 节点同步、每日额度和 parse v2 协�
 ---
 
 ## 日志
+
+### 2026-12-21｜Claude Code：固定事件提醒和闹钟（分支 `event-reminders`）
+
+- `FixedEvent` 加 `reminders`、`alarm`、`location`、`notes`（都可缺省，DATA_MODEL 已更新）。`EventAlerts` 算出未来 7 天要发的提醒（最多 40 条，iOS 待发通知上限 64，饭点和睡觉也要用）和要响的闹钟；开始时的提醒被闹钟覆盖时不重复发。
+- `ParcelStore.updateEventAlerts`：固定事件变了、或 App 打开时（tidy）重排一遍，通知用 `event-` 前缀。`EventAlarms`（App/EventAlarms.swift）用 AlarmKit 按事件 id 排闹钟，不要的取消；需要 Info.plist 的 NSAlarmKitUsageDescription。
+- 编辑页：提醒（点进去多选）、开始时响闹钟、地点、备注。
+- 验证：CoreChecks 新增 `checkEventAlerts`，通过；模拟器构建通过并截图核对编辑页。没验证：通知实际弹出、AlarmKit 真机响铃（模拟器和项目所有者的手机都低于 iOS 26.1）。
 
 ### 2026-12-21｜Claude Code：接手后端
 

@@ -549,7 +549,38 @@ struct CoreChecks {
         precondition(data.lastImport() == nil)
     }
 
+    static func checkEventAlerts() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var data = ParcelData()
+        // An older event without the new fields gets 15 and 5 minutes before.
+        var old = FixedEvent(title: "组会", start: now.addingTimeInterval(3600), end: now.addingTimeInterval(7200))
+        var custom = FixedEvent(title: "看牙", start: now.addingTimeInterval(86400 + 600), end: now.addingTimeInterval(90000))
+        custom.reminders = [0, 30, 1440]
+        custom.alarm = true
+        custom.location = "  诊所 "
+        var quiet = FixedEvent(title: "不提醒", start: now.addingTimeInterval(4000), end: now.addingTimeInterval(5000))
+        quiet.reminders = []
+        let far = FixedEvent(title: "下个月", start: now.addingTimeInterval(30 * 86400), end: now.addingTimeInterval(30 * 86400 + 60))
+        data.events = [old, custom, quiet, far]
+
+        let list = EventAlerts.reminders(data, now: now)
+        // Soonest first; the reminder at the start is left to the alarm.
+        precondition(list.map(\.id) == ["event-\(custom.id)-1440", "event-\(old.id)-15", "event-\(old.id)-5", "event-\(custom.id)-30"])
+        precondition(list[3].body == "30 分钟后开始 · 诊所" && list[1].body == "15 分钟后开始" && list[0].body.hasPrefix("明天"))
+        precondition(EventAlerts.alarms(data, now: now).map(\.id) == [custom.id])
+        precondition(EventAlerts.reminders(data, now: now, limit: 1).count == 1)
+        precondition(FixedEvent.reminderLabel(120) == "提前 2 小时" && FixedEvent.reminderLabel(0) == "开始时")
+
+        // The new fields survive a round trip; an event saved without them reads back with them nil.
+        old.notes = "带电脑"
+        data.events[0] = old
+        let back = try ParcelData.decode(data.encoded())
+        precondition(back.events.first { $0.id == custom.id } == custom && back.events[0].notes == "带电脑")
+        precondition(back.events.first { $0.id == far.id }?.reminders == nil)
+    }
+
     static func main() throws {
+        try checkEventAlerts()
         try checkUndoImport()
         try checkClearUnstarted()
         try checkCategoryColors()

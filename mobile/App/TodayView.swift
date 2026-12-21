@@ -383,9 +383,36 @@ struct EventEditor: View {
     var body: some View {
         NavigationStack {
             Form {
-                TextField("标题", text: $event.title)
-                DatePicker("开始", selection: $event.start)
-                DatePicker("结束", selection: $event.end)
+                Section {
+                    TextField("标题", text: $event.title)
+                    DatePicker("开始", selection: $event.start)
+                    DatePicker("结束", selection: $event.end)
+                }
+                Section {
+                    NavigationLink {
+                        Form {
+                            ForEach(FixedEvent.reminderChoices, id: \.self) { minutes in
+                                Toggle(FixedEvent.reminderLabel(minutes), isOn: reminder(minutes))
+                            }
+                        }
+                        .navigationTitle("提醒").navigationBarTitleDisplayMode(.inline)
+                    } label: {
+                        LabeledContent("通知", value: event.activeReminders.isEmpty ? "不提醒"
+                                       : event.activeReminders.map(FixedEvent.reminderLabel).joined(separator: "、"))
+                    }
+                    Toggle("开始时响闹钟", isOn: Binding(get: { event.alarm == true }, set: { event.alarm = $0 ? true : nil }))
+                } header: {
+                    Text("提醒")
+                } footer: {
+                    Text(EventAlarms.available
+                         ? "闹钟和「时钟」App 一样会响，静音模式下也会。第一次打开时系统会问你是否允许。"
+                         : "闹钟需要 iOS 26.1 或更新版本。现在会在开始时发一条提醒代替。")
+                }
+                Section("地点和备注") {
+                    TextField("地点", text: Binding(get: { event.location ?? "" }, set: { event.location = $0.isEmpty ? nil : $0 }))
+                    TextField("备注", text: Binding(get: { event.notes ?? "" }, set: { event.notes = $0.isEmpty ? nil : $0 }), axis: .vertical)
+                        .lineLimit(1...5)
+                }
                 if store.data.events.contains(where: { $0.id == event.id }) {
                     Button("删除固定事件", role: .destructive) { confirmDelete = true }
                 }
@@ -409,6 +436,16 @@ struct EventEditor: View {
                 }
             }
         }
+    }
+}
+
+extension EventEditor {
+    fileprivate func reminder(_ minutes: Int) -> Binding<Bool> {
+        Binding(get: { event.activeReminders.contains(minutes) }, set: { on in
+            var set = Set(event.activeReminders)
+            if on { set.insert(minutes) } else { set.remove(minutes) }
+            event.reminders = set.sorted(by: >)
+        })
     }
 }
 
