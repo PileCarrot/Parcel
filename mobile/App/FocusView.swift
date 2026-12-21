@@ -23,6 +23,8 @@ struct FocusView: View {
     @State private var askAfterInbox: AssistantAsk?
 
     private var inbox: [InboxNote] { InboxNote.decode(inboxData) }
+    private var working: Bool { (store.data.active ?? lastSession)?.mode == .work }
+    private var backdrop: Color { working ? Scheduler.pressure(store.data).cardColor : Orbital.paper }
 
     private func saveCapture() {
         dictation.stop()
@@ -77,9 +79,9 @@ struct FocusView: View {
                                 Text(project.title).font(.subheadline).foregroundStyle(.secondary)
                             }
                             ZStack {
-                                Circle().strokeBorder(Orbital.ink.opacity(0.13), lineWidth: 11)
+                                Circle().strokeBorder(resting ? Orbital.ink.opacity(0.13) : Color.white.opacity(0.55), lineWidth: 11)
                                 Circle().trim(from: 0, to: remaining / total)
-                                    .stroke(resting ? Orbital.mint : Orbital.orange, style: StrokeStyle(lineWidth: 11, lineCap: .round))
+                                    .stroke(resting ? Orbital.mint : Orbital.deep, style: StrokeStyle(lineWidth: 11, lineCap: .round))
                                     .rotationEffect(.degrees(-90))
                                     .padding(5.5)
                                 Text(String(format: "%02d:%02d", left / 60, left % 60))
@@ -91,7 +93,7 @@ struct FocusView: View {
                             .frame(maxWidth: 255)
                             .accessibilityLabel("剩余 \(left / 60) 分钟 \(left % 60) 秒")
                             if !resting, let last = store.data.nextStep(for: session.taskID) {
-                                NextStepCard(text: last.text, at: last.at)
+                                NextStepCard(text: last.text, at: last.at, fill: Color.white.opacity(0.5))
                             }
                             if resting, !inbox.isEmpty {
                                 Button { showingInbox = true } label: {
@@ -128,7 +130,9 @@ struct FocusView: View {
                                     Text(session.runningSince == nil ? "继续" : "暂停")
                                         .frame(maxWidth: .infinity, minHeight: 32)
                                 }
-                                .buttonStyle(.borderedProminent).tint(Orbital.mint).foregroundStyle(Orbital.ink)
+                                .buttonStyle(.borderedProminent)
+                                .tint(resting ? Orbital.mint : Orbital.deep)
+                                .foregroundStyle(resting ? Orbital.ink : .white)
                             }
                             Button {
                                 saveNote()
@@ -138,6 +142,8 @@ struct FocusView: View {
                                 Text(resting ? "结束休息" : "结束").frame(maxWidth: .infinity, minHeight: 32)
                             }
                             .buttonStyle(.bordered)
+                            .tint(resting ? nil : Color.white)
+                            .foregroundStyle(Orbital.ink)
                         }
                         .frame(maxWidth: 220)
                         .frame(maxWidth: .infinity)
@@ -205,7 +211,9 @@ struct FocusView: View {
             .padding(.trailing, 12)
         }
         .overlay { CelebrationOverlay() }
-        .background(Orbital.paper.ignoresSafeArea())
+        // Focus keeps the colour of the Today card it grew out of; a rest goes back to paper.
+        .background(backdrop.ignoresSafeArea())
+        .animation(.easeInOut(duration: 0.6), value: working)
         .toolbar(.hidden, for: .navigationBar)
         .interactiveDismissDisabled()
         .onChange(of: store.data.active, initial: true) { old, session in
@@ -647,6 +655,7 @@ struct RecordEditor: View {
 struct NextStepCard: View {
     let text: String
     let at: Date?
+    var fill = Orbital.mint.opacity(0.22)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -662,7 +671,7 @@ struct NextStepCard: View {
         }
         .padding(14)
         .frame(maxWidth: 360)
-        .background(Orbital.mint.opacity(0.22), in: RoundedRectangle(cornerRadius: 14))
+        .background(fill, in: RoundedRectangle(cornerRadius: 14))
         .accessibilityElement(children: .combine)
     }
 }

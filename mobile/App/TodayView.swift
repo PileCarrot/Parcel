@@ -131,13 +131,7 @@ struct TodayView: View {
     /// soft amber when they're getting tight, muted coral when work doesn't fit or an exam is near.
     private var pressure: Scheduler.Pressure { Scheduler.pressure(store.data) }
 
-    private var featuredColor: Color {
-        switch pressure {
-        case .calm: return Color(red: 0.59, green: 0.91, blue: 0.84)
-        case .tight: return Color(red: 0.99, green: 0.87, blue: 0.58)
-        case .critical: return Color(red: 0.98, green: 0.69, blue: 0.60)
-        }
-    }
+    private var featuredColor: Color { pressure.cardColor }
 
     private var pressureLabel: String {
         switch pressure {
@@ -504,4 +498,20 @@ struct PlanEditor: View {
             $0.previousPlan = nil
         }) { dismiss() }
     }
+}
+
+extension Scheduler.Pressure {
+    /// The Today card's colour; the focus timer that grows out of it keeps it as its background.
+    var cardColor: Color {
+        switch self {
+        case .calm: Color(red: 0.59, green: 0.91, blue: 0.84)
+        case .tight: Color(red: 0.99, green: 0.87, blue: 0.58)
+        case .critical: Color(red: 0.98, green: 0.69, blue: 0.60)
+        }
+    }
+}
+
+extension Orbital {
+    /// The dark green of the card's 开始行动 button, used for controls drawn on a card colour.
+    static let deep = Color(red: 0.09, green: 0.24, blue: 0.18)
 }
