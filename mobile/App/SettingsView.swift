@@ -70,7 +70,7 @@ struct SettingsView: View {
                 }
                 .onChange(of: chime) { FocusAudio.shared.chime(chime) }
                 Toggle("开始前的启动清单", isOn: $launchEnabled)
-                Picker("小鸟说话", selection: $buddyTone) {
+                Picker("团子说话", selection: $buddyTone) {
                     ForEach(BuddyTone.allCases) { Text($0.label).tag($0) }
                 }
                 Toggle("冬天飘雪", isOn: $snow)
