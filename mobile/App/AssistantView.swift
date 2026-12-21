@@ -37,6 +37,12 @@ struct AssistantView: View {
         let text: String
     }
 
+    /// Text to start with, e.g. handed over from the focus timer: sent at once when signed in.
+    private let opening: String?
+    @State private var openingSent = false
+
+    init(opening: String? = nil) { self.opening = opening }
+
     private let suggestions = ["下周五前交申请，大概要 8 个番茄", "先整理笔记 25 分钟，再用 1 小时写报告", "明天午饭把冰箱里的虾吃掉，做番茄炒虾仁"]
 
     var body: some View {
@@ -68,6 +74,11 @@ struct AssistantView: View {
                 }
             }
             .interactiveDismissDisabled(busy)
+        }
+        .task {
+            guard let opening, !openingSent else { return }
+            openingSent = true
+            if login.signedIn { send(opening) } else { draft = opening }
         }
     }
 

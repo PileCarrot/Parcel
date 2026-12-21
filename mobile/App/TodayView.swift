@@ -8,6 +8,9 @@ struct TodayView: View {
     @State private var planningMeal: Meals.Item?
     let start: (WorkTask) -> Void
     let resumeFocus: () -> Void
+    /// Hands the card's namespace up, so the timer can grow out of the card.
+    var zoomSource: (Namespace.ID) -> Void = { _ in }
+    @Namespace private var zoom
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -42,6 +45,9 @@ struct TodayView: View {
                 }
                 .padding(.top, 8)
                 Spacer(minLength: 24)
+                // One stable frame around whichever card shows: starting a task swaps the card for
+                // 返回倒计时 at the very moment the timer opens, and the timer grows out of this frame.
+                ZStack {
                 if let active = store.data.active {
                     let task = store.data.tasks.first { $0.id == active.taskID }
                     featuredCard(at: context.date, task: task,
@@ -69,6 +75,8 @@ struct TodayView: View {
                     .frame(maxWidth: .infinity, minHeight: 260, alignment: .bottomLeading)
                     .background(featuredColor, in: RoundedRectangle(cornerRadius: 24))
                 }
+                }
+                .matchedTransitionSource(id: FocusZoom.id, in: zoom) { $0.clipShape(RoundedRectangle(cornerRadius: 26)) }
                 if let after {
                     HStack(spacing: 10) {
                         Text("接下来").font(.footnote).foregroundStyle(.secondary)
@@ -112,6 +120,7 @@ struct TodayView: View {
                 }
             }
         }
+        .onAppear { zoomSource(zoom) }
         .sheet(item: $task) { TaskEditor(task: $0) }
         .sheet(item: $event) { EventEditor(event: $0) }
         .sheet(isPresented: $importing) { ImportView() }
