@@ -13,6 +13,7 @@ struct ImportView: View {
     @State private var copied = false
     @State private var clearing = false
     @State private var cleared: String?
+    @State private var undoing = false
 
     var body: some View {
         NavigationStack {
@@ -28,6 +29,19 @@ struct ImportView: View {
                     if let failure {
                         Section("没能导入「\(fileName)」") {
                             Text(failure).foregroundStyle(Orbital.orange)
+                        }
+                    }
+                    if let last = store.data.lastImport() {
+                        Section {
+                            Button("撤销上一次导入", systemImage: "arrow.uturn.backward") { undoing = true }
+                        } footer: {
+                            Text("上一次导入在 \(last.date.formatted(.dateTime.month().day().hour().minute().locale(Locale(identifier: "zh_CN"))))。会删掉那次加进来、之后没改过也没开始的 \(Self.counts(last))。改过、勾过或开始做的会保留。")
+                        }
+                        .confirmationDialog("撤销上一次导入？", isPresented: $undoing, titleVisibility: .visible) {
+                            Button("删掉 \(Self.counts(last))", role: .destructive, action: undo)
+                            Button("取消", role: .cancel) {}
+                        } message: {
+                            Text("删掉后不能恢复。")
                         }
                     }
                     Section {
@@ -126,6 +140,20 @@ struct ImportView: View {
         Section {
             Button("换一个文件") { self.result = nil; picking = true }
         }
+    }
+
+    static func counts(_ last: ParcelData.LastImport) -> String {
+        var parts: [String] = []
+        if !last.tasks.isEmpty { parts.append("\(last.tasks.count) 个任务") }
+        if !last.events.isEmpty { parts.append("\(last.events.count) 个固定事件") }
+        if !last.plans.isEmpty { parts.append("\(last.plans.count) 条计划和目标") }
+        return parts.joined(separator: "、")
+    }
+
+    private func undo() {
+        var removed: ParcelData.LastImport?
+        guard store.change({ removed = $0.undoLastImport() }), let removed else { return }
+        cleared = "已撤销：删掉了 \(Self.counts(removed))。"
     }
 
     private func clear(plans: Bool) {

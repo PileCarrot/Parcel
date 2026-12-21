@@ -467,4 +467,51 @@ extension ParcelData {
         if !file.tasks.isEmpty || !file.events.isEmpty { previousPlan = nil }
         return dropped
     }
+
+    /// What 撤销上一次导入 would take away. An import stamps every row it adds with source `.import` and one
+    /// `createdAt` (see `recordChanges`); editing, checking off or starting a row makes it the user's, so only
+    /// rows left as imported come back out. A project keeps itself while one of its steps stays.
+    struct LastImport: Equatable {
+        var date: Date
+        var tasks: [UUID]
+        var events: [UUID]
+        var plans: [UUID]
+        var isEmpty: Bool { tasks.isEmpty && events.isEmpty && plans.isEmpty }
+    }
+
+    func lastImport() -> LastImport? {
+        let stamps = tasks.filter { $0.source == .import }.map(\.createdAt)
+            + events.filter { $0.source == .import }.map(\.createdAt)
+            + (planItems ?? []).filter { $0.source == .import }.map(\.createdAt)
+        guard let date = stamps.max() else { return nil }
+        // Rows of one import share a stamp; a second's slack covers timestamps rounded by a sync.
+        func fromIt(_ source: RecordSource, _ created: Date) -> Bool { source == .import && created >= date.addingTimeInterval(-1) }
+        var taskIDs = Set(tasks.filter { fromIt($0.source, $0.createdAt) }.map(\.id))
+        if let id = active?.taskID { taskIDs.remove(id) }
+        if let id = active?.projectID { taskIDs.remove(id) }
+        for task in tasks where !taskIDs.contains(task.id) {
+            if let parent = task.parentTaskID { taskIDs.remove(parent) }
+        }
+        let result = LastImport(
+            date: date,
+            tasks: tasks.map(\.id).filter(taskIDs.contains),
+            events: events.filter { fromIt($0.source, $0.createdAt) }.map(\.id),
+            plans: (planItems ?? []).filter { fromIt($0.source, $0.createdAt) }.map(\.id))
+        return result.isEmpty ? nil : result
+    }
+
+    /// Takes `lastImport()` out. Returns what went, or nil when there was nothing.
+    @discardableResult
+    mutating func undoLastImport() -> LastImport? {
+        guard let last = lastImport() else { return nil }
+        // Steps first, so no step is left behind as a task of its own.
+        let ids = Set(last.tasks)
+        for id in last.tasks where tasks.first(where: { $0.id == id })?.parentTaskID.map(ids.contains) == true {
+            removeTask(id)
+        }
+        for id in last.tasks where tasks.contains(where: { $0.id == id }) { removeTask(id) }
+        events.removeAll { last.events.contains($0.id) }
+        planItems?.removeAll { last.plans.contains($0.id) }
+        return last
+    }
 }

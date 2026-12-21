@@ -504,7 +504,53 @@ struct CoreChecks {
         try data.validate()
     }
 
+    static func checkUndoImport() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        let t0 = calendar.date(from: DateComponents(year: 2026, month: 12, day: 20, hour: 20))!
+        let t1 = t0.addingTimeInterval(600), t2 = t0.addingTimeInterval(1200), t3 = t0.addingTimeInterval(1800)
+        var data = ParcelData()
+        func commit(_ source: RecordSource, at now: Date, _ edit: (inout ParcelData) -> Void) throws {
+            let before = data
+            edit(&data)
+            try data.recordChanges(from: before, source: source, now: now)
+            try data.validate()
+            data = try ParcelData.decode(data.encoded())
+        }
+        precondition(data.lastImport() == nil)
+        try commit(.user, at: t0) { $0.addTask(WorkTask(title: "自己加的", category: "作品集")) }
+        let guideJSON = TaskImport.guide.components(separatedBy: "```json\n")[1].components(separatedBy: "```")[0]
+        let first = try TaskImport.read(Data(guideJSON.utf8), into: data, now: t1, calendar: calendar)
+        try commit(.import, at: t1) { $0.apply(first, now: t1, calendar: calendar) }
+        let afterFirst = data
+        // A second import: a new step under a project from the first, and a new task.
+        let more = #"{"tasks":[{"title":"作品集排版","category":"作品集","steps":[{"title":"写项目说明"}]},{"title":"订机票","category":"旅行"}],"plans":[{"scope":"week","text":"订好住处"}]}"#
+        let second = try TaskImport.read(Data(more.utf8), into: data, now: t2, calendar: calendar)
+        try commit(.import, at: t2) { $0.apply(second, now: t2, calendar: calendar) }
+
+        let last = data.lastImport()!
+        precondition(last.date == t2 && last.tasks.count == 2 && last.events.isEmpty && last.plans.count == 1)
+        try commit(.user, at: t3) { _ = $0.undoLastImport() }
+        precondition(Set(data.tasks.map(\.id)) == Set(afterFirst.tasks.map(\.id)))
+        precondition(data.planItems?.count == afterFirst.planItems?.count && data.nodes.count == afterFirst.nodes.count)
+
+        // Now the first import is the last. A step the user changed stays, and so does its project.
+        let project = data.tasks.first { $0.title == "作品集排版" }!
+        let step = data.subtasks(of: project)[0]
+        try commit(.user, at: t3.addingTimeInterval(60)) { data in
+            data.tasks[data.tasks.firstIndex { $0.id == step.id }!].notes = "改过"
+        }
+        precondition(data.lastImport()?.date == t1)
+        try commit(.user, at: t3.addingTimeInterval(120)) { _ = $0.undoLastImport() }
+        precondition(Set(data.tasks.map(\.title)) == ["自己加的", "作品集排版", step.title])
+        precondition(data.tasks.first { $0.id == step.id }?.parentTaskID == project.id)
+        precondition(data.events.isEmpty && (data.planItems ?? []).isEmpty)
+        // What is left is the user's, or a project kept for its step: nothing more to undo.
+        precondition(data.lastImport() == nil)
+    }
+
     static func main() throws {
+        try checkUndoImport()
         try checkClearUnstarted()
         try checkCategoryColors()
         try checkDataV2()

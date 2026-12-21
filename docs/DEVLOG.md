@@ -10,6 +10,10 @@
 
 ## 当前状态（2026-12-21）
 
+### 撤销上一次导入（import-undo）
+
+导入页在有导入记录时显示「撤销上一次导入」。不加新字段：每次导入的行都带 source = import 和同一个 createdAt（`recordChanges` 盖的），改过、勾过、开始过的行 source 会变成 user，所以只撤掉导入后没动过的。规则在 `ParcelData.lastImport()` / `undoLastImport()`（`Core/TaskImport.swift`）。旧版本导入的数据也适用。
+
 ### 清空未开始的任务和只留图标的底栏（import-clear）
 
 导入页加了「清空未开始的任务」，方便重新导入 AI 生成的文件前先清掉上一份。规则在 `ParcelData.unstartedTasks()` / `clearUnstarted(plans:)`。底栏五个标签只留图标（读屏仍念「今日」「日历」「任务」「日志」）。
@@ -177,6 +181,12 @@ Supabase 已部署任务与 Branch 节点同步、每日额度和 parse v2 协�
 ---
 
 ## 日志
+
+### 2026-12-21｜Claude Code：撤销上一次导入（分支 `import-undo`）
+
+- 「上一次导入」= source 为 import 的任务、固定事件、计划里 createdAt 最新的那一批（留 1 秒余量，防同步后时间被取整）。正在计时的任务、还有步骤被保留的项目不撤。先删步骤再删项目，不会留下孤立步骤。删除走 `store.change`，留删除标记，会同步。撤掉一批后，再上一批就成了「上一次」，可以继续撤。
+- 导入页：有可撤销内容时才显示按钮，脚注写导入时间和会删掉的数量，确认后才删。
+- 验证：CoreChecks 新增 `checkUndoImport`（两次导入、第二次往第一次的项目下加步骤、撤销后数据与第一次导入后一致；改过的步骤和它的项目保留；每步都经过 `recordChanges` 和编码解码），全部通过；模拟器构建通过，没有导入记录时按钮不显示。没在界面上实际导入再撤销（模拟器里分享面板没弹出，没法存示例文件）。
 
 ### 2026-12-21｜Claude Code：清空未开始的任务、底栏只留图标（分支 `import-clear`）
 
