@@ -10,6 +10,18 @@
 
 ## 当前状态（2026-12-21）
 
+### 后端交接（2026-12-21）
+
+后端（`supabase/`、`cloud/`、`backend/`）从 ChatGPT 交给 Claude Code。ChatGPT 确认没有未推送的代码。线上（CLI 只读核对）：parse 第 5 版；迁移 `20261218000100_parcel`、`20261220000300_snapshot_v2` 已上线，`20261218000200_life_events` **有意未上线**。
+
+部署注意：
+- 本机 Supabase CLI 已登录但仓库没 link，命令都加 `--remote=<project ref>`（ref 见 `mobile/Core/AIService.swift`）。
+- **不要** `supabase config push`：仓库里的配置不全，会覆盖线上 Auth 设置。
+- **不要**在完整仓库直接 `db push`：会把 life_events 一起发上去。先 `--dry-run` 看清单；上次是在临时目录里只放要发的迁移再推。
+- 部署、迁移、改 Secrets 前先问项目所有者。
+
+待办（按优先级）：自定义 SMTP（登录邮件每小时 2 封）；真实账号双设备同步联调；AI v4（计划和目标）真实联调，`cloud/live-parse.mjs` 还没覆盖 v4；MCP 邮件链接登录实测和写入工具；Life Events 发布前重审隐私边界；删除标记清理、2 MiB 快照上限、设备时钟偏差、饭点配置跨设备同步。`live-parse.mjs` 需要 `PARCEL_TEST_JWT`、`PARCEL_PUBLISHABLE_KEY`。
+
 ### 撤销上一次导入（import-undo）
 
 导入页在有导入记录时显示「撤销上一次导入」。不加新字段：每次导入的行都带 source = import 和同一个 createdAt（`recordChanges` 盖的），改过、勾过、开始过的行 source 会变成 user，所以只撤掉导入后没动过的。规则在 `ParcelData.lastImport()` / `undoLastImport()`（`Core/TaskImport.swift`）。旧版本导入的数据也适用。
@@ -181,6 +193,10 @@ Supabase 已部署任务与 Branch 节点同步、每日额度和 parse v2 协�
 ---
 
 ## 日志
+
+### 2026-12-21｜Claude Code：接手后端
+
+- 根据 ChatGPT 的交接说明，用 CLI 只读核对了函数和迁移状态（与说明一致），把部署注意事项和待办写进「当前状态」。没有部署、没有改线上任何东西。
 
 ### 2026-12-21｜Claude Code：撤销上一次导入（分支 `import-undo`）
 
