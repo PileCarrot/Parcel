@@ -1,5 +1,6 @@
 import AVFoundation
 import SwiftUI
+import UserNotifications
 
 /// Sound under a focus session. The files are synthesized by Tools/make_sounds.swift, so there is nothing to license.
 enum FocusSound: String, CaseIterable, Identifiable {
@@ -15,6 +16,26 @@ enum FocusSound: String, CaseIterable, Identifiable {
     }
 }
 
+/// The sound when a session ends, in the notification and in the app. Synthesized by Tools/make_sounds.swift too.
+enum FocusChime: String, CaseIterable, Identifiable {
+    case bowl = "focus-end", bells = "chime-bells", wind = "chime-wind", marimba = "chime-marimba", off
+    static let key = "parcel.focus.chime"
+    static var current: FocusChime { UserDefaults.standard.string(forKey: key).flatMap(FocusChime.init) ?? .bowl }
+    var id: Self { self }
+    var label: String {
+        switch self {
+        case .bowl: "铜钵"
+        case .bells: "当当当当"
+        case .wind: "风铃"
+        case .marimba: "木琴"
+        case .off: "不出声"
+        }
+    }
+    var notificationSound: UNNotificationSound? {
+        self == .off ? nil : UNNotificationSound(named: UNNotificationSoundName(rawValue + ".caf"))
+    }
+}
+
 /// Plays the chosen sound only while the timer runs: it fades out on pause, on 结束 and when time is up.
 @MainActor
 final class FocusAudio {
@@ -23,6 +44,17 @@ final class FocusAudio {
     private var loaded = FocusSound.off
     private var generation = 0
     private var endTask: Task<Void, Never>?
+    private var chimePlayer: AVAudioPlayer?
+
+    /// One end-of-session chime, over whatever else is playing.
+    func chime(_ chime: FocusChime = .current) {
+        guard chime != .off, let url = Bundle.main.url(forResource: chime.rawValue, withExtension: "caf"),
+              let next = try? AVAudioPlayer(contentsOf: url) else { return }
+        try? AVAudioSession.sharedInstance().setCategory(.playback, options: .mixWithOthers)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        chimePlayer = next
+        next.play()
+    }
 
     func sync(_ session: FocusSession?, sound: FocusSound) {
         endTask?.cancel()
@@ -61,7 +93,10 @@ final class FocusAudio {
             // Unless the timer started again meanwhile.
             guard let self, self.generation == mine, self.player === player else { return }
             player.pause()
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            // The end chime may still be ringing.
+            if self.chimePlayer?.isPlaying != true {
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            }
         }
     }
 }

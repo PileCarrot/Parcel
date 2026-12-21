@@ -204,6 +204,7 @@ struct FocusView: View {
             .accessibilityLabel("专注声音：\(sound.label)")
             .padding(.trailing, 12)
         }
+        .overlay { CelebrationOverlay() }
         .background(Orbital.paper.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .interactiveDismissDisabled()
@@ -663,5 +664,93 @@ struct NextStepCard: View {
         .frame(maxWidth: 360)
         .background(Orbital.mint.opacity(0.22), in: RoundedRectangle(cornerRadius: 14))
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// A short "well done" between a finished focus session and the rest after it.
+@MainActor
+final class Celebration: ObservableObject {
+    static let shared = Celebration()
+    struct Shown: Equatable { let id = UUID(); let count: Int }
+    @Published var shown: Shown?
+
+    func show(count: Int) {
+        let next = Shown(count: count)
+        shown = next
+        Task {
+            try? await Task.sleep(for: .seconds(2.8))
+            if shown == next { shown = nil }
+        }
+    }
+}
+
+struct CelebrationOverlay: View {
+    @ObservedObject private var celebration = Celebration.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            if let shown = celebration.shown {
+                Color.black.opacity(0.08).ignoresSafeArea()
+                    .onTapGesture { celebration.shown = nil }
+                    .transition(.opacity)
+                if !reduceMotion { Confetti().id(shown.id).allowsHitTesting(false).transition(.opacity) }
+                VStack(spacing: 6) {
+                    Text("🍅").font(.system(size: 54)).accessibilityHidden(true)
+                    Text("完成一个番茄！").font(.title2.bold())
+                    Text("今天第 \(shown.count) 个 · 休息一下吧").font(.subheadline).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 32).padding(.vertical, 24)
+                .background(Color.white, in: RoundedRectangle(cornerRadius: 24))
+                .shadow(color: .black.opacity(0.12), radius: 18, y: 6)
+                .transition(reduceMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity))
+                .onTapGesture { celebration.shown = nil }
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isModal)
+            }
+        }
+        .animation(.spring(duration: 0.45, bounce: 0.4), value: celebration.shown)
+        .sensoryFeedback(.success, trigger: celebration.shown?.id) { _, new in new != nil }
+    }
+}
+
+/// Paper bits thrown up from the middle of the screen, falling and turning.
+private struct Confetti: View {
+    private struct Piece {
+        let vx = Double.random(in: -420...420), vy = Double.random(in: -1050...(-450))
+        let spin = Double.random(in: -9...9), tilt = Double.random(in: 0...(2 * .pi))
+        let wobble = Double.random(in: 4...9), size = Double.random(in: 7...12)
+        let round = Bool.random()
+        let color = [Orbital.mint, Orbital.orange, Color(red: 0.98, green: 0.80, blue: 0.30),
+                     Color(red: 0.72, green: 0.62, blue: 0.95), Color(red: 0.98, green: 0.58, blue: 0.70)].randomElement()!
+    }
+    @State private var pieces = (0..<110).map { _ in Piece() }
+    @State private var start = Date()
+    private let length = 2.6
+
+    var body: some View {
+        TimelineView(.animation) { context in
+            Canvas { canvas, size in
+                let t = context.date.timeIntervalSince(start)
+                guard t < length else { return }
+                let fade = min(1, (length - t) / 0.6)
+                for piece in pieces {
+                    let x = size.width / 2 + piece.vx * t + sin(t * piece.wobble + piece.tilt) * 12
+                    let y = size.height * 0.42 + piece.vy * t + 0.5 * 1500 * t * t
+                    guard y < size.height + 20 else { continue }
+                    var bit = canvas
+                    bit.opacity = fade
+                    bit.translateBy(x: x, y: y)
+                    bit.rotate(by: .radians(piece.tilt + piece.spin * t))
+                    // Flipping paper: the width shrinks and grows as it turns over.
+                    let w = piece.size * (piece.round ? 1 : abs(cos(t * piece.wobble)) * 0.8 + 0.2)
+                    let h = piece.round ? piece.size : piece.size * 1.6
+                    let rect = CGRect(x: -w / 2, y: -h / 2, width: w, height: h)
+                    bit.fill(piece.round ? Path(ellipseIn: rect) : Path(roundedRect: rect, cornerRadius: 2),
+                             with: .color(piece.color))
+                }
+            }
+        }
+        .ignoresSafeArea()
     }
 }
