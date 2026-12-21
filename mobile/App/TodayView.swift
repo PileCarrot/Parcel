@@ -191,6 +191,9 @@ struct TodayView: View {
         .padding(22)
         .frame(maxWidth: .infinity, minHeight: 300, maxHeight: 400, alignment: .topLeading)
         .background(featuredColor, in: RoundedRectangle(cornerRadius: 26))
+        // The whole card starts it, not only the button.
+        .contentShape(RoundedRectangle(cornerRadius: 26))
+        .onTapGesture(perform: action)
     }
 
     /// A meal isn't timed: it is marked eaten or skipped.

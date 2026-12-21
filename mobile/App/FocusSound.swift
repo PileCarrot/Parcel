@@ -18,12 +18,13 @@ enum FocusSound: String, CaseIterable, Identifiable {
 
 /// The sound when a session ends, in the notification and in the app. Synthesized by Tools/make_sounds.swift too.
 enum FocusChime: String, CaseIterable, Identifiable {
-    case bowl = "focus-end", bells = "chime-bells", wind = "chime-wind", marimba = "chime-marimba", off
+    case cheer = "chime-cheer", bowl = "focus-end", bells = "chime-bells", wind = "chime-wind", marimba = "chime-marimba", off
     static let key = "parcel.focus.chime"
-    static var current: FocusChime { UserDefaults.standard.string(forKey: key).flatMap(FocusChime.init) ?? .bowl }
+    static var current: FocusChime { UserDefaults.standard.string(forKey: key).flatMap(FocusChime.init) ?? .cheer }
     var id: Self { self }
     var label: String {
         switch self {
+        case .cheer: "欢快"
         case .bowl: "铜钵"
         case .bells: "当当当当"
         case .wind: "风铃"

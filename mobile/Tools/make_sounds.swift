@@ -345,6 +345,18 @@ func chimeMarimba() -> [Double] {
             partials: [(1, 1, 0.45), (3.93, 0.25, 0.08), (9.2, 0.05, 0.03)], seconds: 2.2, attack: 0.001, room: 0.3)
 }
 
+/// 欢快: a quick run up on marimba, then a bright chord with bells on top, for a finished pomodoro.
+func chimeCheer() -> [Double] {
+    let run = strikes([(0, midi(67), 0.8), (0.1, midi(72), 0.85), (0.2, midi(76), 0.9), (0.3, midi(79), 0.95),
+                       (0.45, midi(72), 0.8), (0.45, midi(76), 0.8), (0.45, midi(79), 0.8), (0.45, midi(84), 1)],
+                      partials: [(1, 1, 0.5), (3.93, 0.25, 0.08), (9.2, 0.05, 0.03)], seconds: 2.4, attack: 0.001, room: 0.3)
+    let sparkle = strikes([(0.45, midi(91), 0.9), (0.57, midi(96), 1), (0.69, midi(100), 0.8)],
+                          partials: [(1, 1, 0.9), (2.76, 0.3, 0.3), (5.4, 0.1, 0.1)], seconds: 2.4, room: 0.5)
+    let mixed = zip(run, sparkle).map { $0 + 0.45 * $1 }
+    let peak = mixed.map(abs).max() ?? 1
+    return mixed.map { $0 / peak * 0.6 }
+}
+
 func writeWAV(_ channels: [[Double]], to url: URL) throws {
     let frames = channels[0].count, count = channels.count
     var data = Data()
@@ -369,4 +381,5 @@ try writeWAV([focusEnd()], to: dir.appendingPathComponent("focus-end.wav"))
 try writeWAV([chimeBells()], to: dir.appendingPathComponent("chime-bells.wav"))
 try writeWAV([chimeWind()], to: dir.appendingPathComponent("chime-wind.wav"))
 try writeWAV([chimeMarimba()], to: dir.appendingPathComponent("chime-marimba.wav"))
+try writeWAV([chimeCheer()], to: dir.appendingPathComponent("chime-cheer.wav"))
 print("Wrote bamboo.wav, calm.wav, focus-end.wav and the chime-*.wav files to \(dir.path)")
