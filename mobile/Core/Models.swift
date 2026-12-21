@@ -400,6 +400,8 @@ struct ParcelData: Codable, Equatable {
     var manual: String?
     /// Week and month plans, this year's goals and 3–5 year goals. Nil in backups made before plans existed.
     var planItems: [PlanItem]?
+    /// How the user feels today (状态条). Another day's counts as normal.
+    var mood: MoodLog?
 
     static let manualLimit = 800
 
@@ -1040,6 +1042,40 @@ struct WakeLog: ParcelRecord {
     private(set) var id = UUID()
     var day: Date
     var at: Date
+}
+
+/// 状态条: five levels, set on Today, that shape only today's plan.
+/// -2 非常不想做, -1 有点累, 0 正常, 1 想做事, 2 把挑战给我.
+struct MoodLog: Codable, Equatable {
+    var day: Date
+    var level: Int
+
+    static let range = -2...2
+    static let labels = [-2: "非常不想做", -1: "有点累", 0: "正常", 1: "想做事", 2: "把挑战给我"]
+
+    /// Today's focus budget is multiplied by this.
+    static func budgetFactor(_ level: Int) -> Double {
+        [-2: 0.5, -1: 0.75, 0: 1, 1: 1.15, 2: 1.3][level] ?? 1
+    }
+}
+
+extension ParcelData {
+    /// Today's level, 0 when it was set on another day or never.
+    func mood(now: Date = .now, calendar: Calendar = .current) -> Int {
+        guard let mood, mood.day == calendar.startOfDay(for: now) else { return 0 }
+        return mood.level
+    }
+
+    mutating func setMood(_ level: Int, now: Date = .now, calendar: Calendar = .current) {
+        mood = MoodLog(day: calendar.startOfDay(for: now), level: min(max(level, MoodLog.range.lowerBound), MoodLog.range.upperBound))
+    }
+
+    /// After a pomodoro the level moves one step towards normal: done is done, however it started.
+    mutating func easeMood(now: Date = .now, calendar: Calendar = .current) {
+        let level = mood(now: now, calendar: calendar)
+        guard level != 0 else { return }
+        setMood(level - level.signum(), now: now, calendar: calendar)
+    }
 }
 
 struct SleepDeferral: Codable, Equatable {

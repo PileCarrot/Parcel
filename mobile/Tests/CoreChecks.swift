@@ -685,6 +685,7 @@ struct CoreChecks {
         try schedulerV1Checks(calendar: calendar, day: calendar.startOfDay(for: start))
         try stepChecks(calendar: calendar, day: calendar.startOfDay(for: start))
         try pressureChecks(calendar: calendar, day: calendar.startOfDay(for: start))
+        try moodChecks(calendar: calendar, day: calendar.startOfDay(for: start))
         try mealChecks(calendar: calendar, day: calendar.startOfDay(for: start))
         try sleepChecks(calendar: calendar, day: calendar.startOfDay(for: start))
         try mealPlanChecks(calendar: calendar, day: calendar.startOfDay(for: start))
@@ -1046,6 +1047,48 @@ struct CoreChecks {
         precondition(data.subtasks(of: parent).allSatisfy { $0.status == .done })
         precondition(data.tasks.first { $0.id == read.id }!.completedAt == at(10))
         precondition(data.tasks.first { $0.id == write.id }!.completedAt == at(16))
+    }
+
+    static func moodChecks(calendar: Calendar, day: Date) throws {
+        func at(_ hour: Double, plusDays: Int = 0) -> Date { day.addingTimeInterval(Double(plusDays) * 86400 + hour * 3600) }
+        var settings = Settings()
+        settings.meals = []
+        settings.estimateFactor = 1
+        let light = WorkTask(title: "整理", estimate: 25, energy: .low)
+        let hard = WorkTask(title: "写论文", estimate: 25, energy: .high)
+        var data = ParcelData(tasks: [light, hard], settings: settings)
+        let now = at(10)   // outside the peak: light first when normal
+        func first(_ d: ParcelData) -> UUID? { Scheduler.generate(d, now: now, calendar: calendar).blocks.first?.taskID }
+        precondition(data.mood(now: now, calendar: calendar) == 0 && first(data) == light.id)
+        data.setMood(1, now: now, calendar: calendar)
+        precondition(first(data) == hard.id)
+        data.setMood(-2, now: now, calendar: calendar)
+        precondition(first(data) == light.id)
+        // Only today: tomorrow it is normal again, and the level stays in range.
+        precondition(data.mood(now: at(10, plusDays: 1), calendar: calendar) == 0)
+        data.setMood(9, now: now, calendar: calendar)
+        precondition(data.mood(now: now, calendar: calendar) == 2)
+        // The hardest first at the top: of two demanding tasks, the one with more left.
+        let big = WorkTask(title: "大作业", estimate: 100, energy: .high)
+        var challenge = ParcelData(tasks: [light, hard, big], settings: settings)
+        challenge.setMood(2, now: now, calendar: calendar)
+        precondition(first(challenge) == big.id)
+        // Budget: 6 pomodoros normally, half when very reluctant.
+        var many = ParcelData(tasks: [WorkTask(title: "很多", estimate: 600, energy: .low)], settings: settings)
+        let normal = Scheduler.generate(many, now: at(9), calendar: calendar).blocks.filter { $0.start < at(24) }.count
+        many.setMood(-2, now: at(9), calendar: calendar)
+        let reluctant = Scheduler.generate(many, now: at(9), calendar: calendar).blocks.filter { $0.start < at(24) }.count
+        precondition(normal == 6 && reluctant == 3)
+        // Each pomodoro eases it one step towards normal.
+        data.setMood(-2, now: now, calendar: calendar)
+        data.easeMood(now: now, calendar: calendar)
+        precondition(data.mood(now: now, calendar: calendar) == -1)
+        data.easeMood(now: now, calendar: calendar)
+        data.easeMood(now: now, calendar: calendar)
+        precondition(data.mood(now: now, calendar: calendar) == 0)
+        // Old backups decode without it.
+        let reopened = try ParcelData.decode(ParcelData().encoded())
+        precondition(reopened.mood == nil)
     }
 
     static func pressureChecks(calendar: Calendar, day: Date) throws {

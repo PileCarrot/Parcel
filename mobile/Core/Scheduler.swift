@@ -21,6 +21,9 @@ enum Scheduler {
     //   everything else, so work starts as early as the windows allow
     // - in the peak, demanding tasks (high energy or output) go first; elsewhere light ones do. This only
     //   reorders tasks of the same urgency tier (due within a week / any deadline / none)
+    // - today's 状态条 (ParcelData.mood) overrides that for today: below normal, light ones first all day;
+    //   above, demanding ones first all day, and at the top the hardest of them. It also scales today's
+    //   budget (MoodLog.budgetFactor)
     // - chores (kind .chore) don't use the focus budget and get no estimate buffer
     // - meals hold their time like fixed events; one not marked yet moves to the present (see Meals)
     // - optional tasks (想做) are planned only in the daily wish window, outside the focus budget, and
@@ -79,6 +82,7 @@ enum Scheduler {
         let fixedIntervals = fixed.map { DateInterval(start: $0.start, end: $0.end) } +
             Meals.busy(data, from: now, to: horizon, now: now, calendar: calendar)
         let wishesAllowed = Self.wishesAllowed(data, now: now, calendar: calendar)
+        let mood = data.mood(now: now, calendar: calendar)
         let occupied = fixedIntervals + result.blocks.filter { $0.end > now }.map { DateInterval(start: $0.start, end: $0.end) }
         for block in result.blocks where block.end > now {
             guard let minutes = remaining[block.taskID] else { continue }
@@ -189,7 +193,8 @@ enum Scheduler {
                             return due <= dayEnd.addingTimeInterval(6 * 86400) ? 0 : 1
                         }
                         if let task = pick(candidates, due: { due[$0.id].flatMap { $0 } }, tier: tier, at: cursor, dayEnd: dayEnd,
-                                           settings: settings, calendar: calendar) {
+                                           settings: settings, mood: dayOffset == 0 ? mood : 0,
+                                           remaining: { remaining[$0.id, default: 0] }, calendar: calendar) {
                             let minutes = allowance(task)
                             let end = cursor.addingTimeInterval(Double(minutes * 60))
                             result.blocks.append(PlanBlock(taskID: task.id, start: cursor, end: end))
@@ -242,11 +247,13 @@ enum Scheduler {
         let free = ahead.flatMap { window in
             fixed.reduce([window]) { slots, block in slots.flatMap { subtract(block, from: $0) } }
         }
-        let fill = Int(free.reduce(0) { $0 + $1.duration } / 60 * settings.fillRatio)
+        let moodFactor = isToday ? MoodLog.budgetFactor(data.mood(now: now, calendar: calendar)) : 1
+        let fill = Int(free.reduce(0) { $0 + $1.duration } / 60 * min(max(settings.fillRatio, 0.9), settings.fillRatio * moodFactor))
         var cap = Int.max
         if settings.dailyPomodoroCap > 0 {
             var minutes = Double(settings.dailyPomodoroCap * settings.work)
             if isToday && hadLateNight(data.records, day: day) { minutes *= settings.lateNightFactor }
+            if isToday { minutes *= MoodLog.budgetFactor(data.mood(now: now, calendar: calendar)) }
             cap = Int(minutes)
         }
         let recorded = data.records.filter { $0.date >= day && $0.date < dayEnd && !chores.contains($0.taskID ?? UUID()) }
@@ -270,7 +277,8 @@ enum Scheduler {
     }
 
     private static func pick(_ all: [WorkTask], due: (WorkTask) -> Date?, tier: (WorkTask) -> Int, at cursor: Date, dayEnd: Date,
-                             settings: Settings, calendar: Calendar) -> WorkTask? {
+                             settings: Settings, mood: Int = 0, remaining: (WorkTask) -> Int = { _ in 0 },
+                             calendar: Calendar) -> WorkTask? {
         // Optional tasks only get what required ones leave over.
         let required = all.filter { $0.isOptional != true }
         var candidates = required.isEmpty ? all : required
@@ -281,6 +289,17 @@ enum Scheduler {
         if let top = candidates.map(tier).min() { candidates = candidates.filter { tier($0) == top } }
         let parts = calendar.dateComponents([.hour, .minute], from: cursor)
         let demanding = { (task: WorkTask) in task.energy == .high || task.kind == .output }
+        if mood < 0 { return candidates.first { !demanding($0) } ?? candidates.first }
+        if mood == 1 { return candidates.first(where: demanding) ?? candidates.first }
+        if mood > 1 {
+            // 把挑战给我: the hardest first: high energy and output, then unfamiliar, then the most left.
+            let hardness = { (task: WorkTask) -> Int in
+                (task.energy == .high ? 4 : 0) + (task.kind == .output ? 2 : 0) + (task.unfamiliar == true ? 1 : 0)
+            }
+            return candidates.enumerated().max { a, b in
+                (hardness(a.element), remaining(a.element), -a.offset) < (hardness(b.element), remaining(b.element), -b.offset)
+            }?.element
+        }
         if settings.isPeak(minute: (parts.hour ?? 0) * 60 + (parts.minute ?? 0)) {
             return candidates.first(where: demanding) ?? candidates.first
         }

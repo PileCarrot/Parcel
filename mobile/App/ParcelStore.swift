@@ -47,7 +47,18 @@ final class ParcelStore: ObservableObject {
     /// Plans again from now and applies it at once; the old plan stays as `previousPlan`.
     func reschedule() {
         let preview = Scheduler.generate(data)
-        if change({ $0.previousPlan = $0.plan; $0.plan = preview.blocks }) { notice = "已自动重排" }
+        if change({ $0.previousPlan = $0.plan; $0.plan = preview.blocks }) { notice = "已自动安排" }
+    }
+
+    /// 状态条 moved: today is planned again to match.
+    func setMood(_ level: Int) {
+        let changed = change {
+            $0.setMood(level)
+            let preview = Scheduler.generate($0)
+            $0.previousPlan = $0.plan
+            $0.plan = preview.blocks
+        }
+        if changed { notice = "\(MoodLog.labels[level] ?? "正常") · 已重新安排今天" }
     }
 
     @discardableResult
@@ -254,6 +265,8 @@ final class ParcelStore: ObservableObject {
         let seconds = Int(session.elapsed(at: now))
         change(source: source) {
             $0.active = nil
+            // A pomodoro done (most of it) moves 状态 one step towards normal.
+            if session.mode == .work && seconds * 5 >= session.total * 4 { $0.easeMood(now: now) }
             if session.mode == .work && seconds >= 60 {
                 let end = min(now, session.deadline ?? now)
                 $0.records.append(FocusRecord(id: session.id, taskID: session.taskID, projectID: session.projectID,

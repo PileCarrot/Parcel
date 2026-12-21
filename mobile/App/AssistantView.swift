@@ -51,7 +51,7 @@ struct AssistantView: View {
                 if login.signedIn || local { conversation }
                 else { loginForm }
             }
-            .navigationTitle("排程助手").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("团子 · 排程助手").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -143,9 +143,12 @@ struct AssistantView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
-                        ForEach(messages) { bubble($0) }
-                        if busy { ProgressView("正在解析…") }
-                        if hasDrafts { confirmationCard }
+                        ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+                            // The avatar only on the first of 团子's messages in a row, like a chat app.
+                            bubble(message, avatar: !message.fromUser && (index == 0 || messages[index - 1].fromUser))
+                        }
+                        if busy { typingBubble.id("typing") }
+                        if hasDrafts { confirmationCard.padding(.leading, 44) }
                         if messages.count == 1 {
                             VStack(alignment: .leading, spacing: 8) {
                                 ForEach(suggestions, id: \.self) { text in
@@ -157,14 +160,19 @@ struct AssistantView: View {
                                 }
                             }
                             .padding(.top, 4)
+                            .padding(.leading, 44)
                             Text("AI 会收到最近对话、待确认草稿和未完成的当前计划与目标。已保存的饮食计划仅在设置中授权后分享。")
                                 .font(.caption).foregroundStyle(.secondary)
+                                .padding(.leading, 44)
                         }
                     }
                     .padding()
                 }
                 .onChange(of: messages.count) {
                     if let last = messages.last { withAnimation { proxy.scrollTo(last.id, anchor: .bottom) } }
+                }
+                .onChange(of: busy) {
+                    if busy { withAnimation { proxy.scrollTo("typing", anchor: .bottom) } }
                 }
             }
             .background(Color(.systemGroupedBackground))
@@ -174,21 +182,55 @@ struct AssistantView: View {
             }
     }
 
-    private func bubble(_ message: Message) -> some View {
-        HStack {
-            if message.fromUser { Spacer(minLength: 48) }
+    /// A chat bubble: 团子's on the left with its avatar, the user's on the right in mint.
+    private func bubble(_ message: Message, avatar: Bool) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            if message.fromUser {
+                Spacer(minLength: 56)
+            } else if avatar {
+                CatAvatar()
+            } else {
+                Color.clear.frame(width: 36, height: 1)
+            }
             Text(message.text)
+                .textSelection(.enabled)
                 .padding(.horizontal, 14).padding(.vertical, 10)
                 .background(message.fromUser ? Orbital.mint : Color(.secondarySystemGroupedBackground),
-                            in: RoundedRectangle(cornerRadius: 18))
+                            in: UnevenRoundedRectangle(cornerRadii: message.fromUser
+                                ? .init(topLeading: 18, bottomLeading: 18, bottomTrailing: 18, topTrailing: 6)
+                                : .init(topLeading: avatar ? 6 : 18, bottomLeading: 18, bottomTrailing: 18, topTrailing: 18)))
                 .contextMenu {
                     if message.fromUser {
                         Button("写进我的说明书", systemImage: "book.closed") { addToManual(message.text) }
                     }
                 }
-            if !message.fromUser { Spacer(minLength: 48) }
+            if !message.fromUser { Spacer(minLength: 56) }
         }
+        .padding(.top, avatar || message.fromUser ? 4 : 0)
         .id(message.id)
+    }
+
+    /// 团子 thinking: three dots that rise in turn.
+    private var typingBubble: some View {
+        HStack(alignment: .top, spacing: 8) {
+            CatAvatar(face: .happy)
+            TimelineView(.animation(minimumInterval: 1 / 30)) { context in
+                let time = context.date.timeIntervalSinceReferenceDate
+                HStack(spacing: 5) {
+                    ForEach(0..<3) { dot in
+                        Circle().frame(width: 7, height: 7)
+                            .offset(y: -3 * max(0, sin((time * 5) - Double(dot) * 0.8)))
+                    }
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 16).padding(.vertical, 15)
+                .background(Color(.secondarySystemGroupedBackground),
+                            in: UnevenRoundedRectangle(cornerRadii: .init(topLeading: 6, bottomLeading: 18, bottomTrailing: 18, topTrailing: 18)))
+            }
+            Spacer()
+        }
+        .accessibilityElement()
+        .accessibilityLabel("团子正在想")
     }
 
     private var inputBar: some View {

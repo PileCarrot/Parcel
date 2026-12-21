@@ -57,29 +57,26 @@ struct ParcelApp: App {
                           resumeFocus: { zoomFromCard = true; showingFocus = true },
                           zoomSource: { focusZoom = $0 })
             }
-                .tabItem { Image(systemName: "sun.max").accessibilityLabel("今日") }.tag(Tab.today)
+                .tabItem { Label("今日", systemImage: "sun.max") }.tag(Tab.today)
             NavigationStack { CalendarView(start: { zoomFromCard = false; start($0) }) }
-                .tabItem { Image(systemName: "calendar").accessibilityLabel("日历") }.tag(Tab.calendar)
+                .tabItem { Label("日历", systemImage: "calendar") }.tag(Tab.calendar)
             Color.clear
-                .tabItem { Image(uiImage: UIImage()) }.tag(Tab.assistant)
+                .tabItem { Label { Text("团子") } icon: { Image(uiImage: UIImage()) } }.tag(Tab.assistant)
                 .accessibilityHidden(true)
             NavigationStack { TasksView(start: { zoomFromCard = false; start($0) }) }
-                .tabItem { Image(systemName: "checklist").accessibilityLabel("任务") }.tag(Tab.tasks)
+                .tabItem { Label("任务", systemImage: "checklist") }.tag(Tab.tasks)
             NavigationStack { HistoryView() }
-                .tabItem { Image(uiImage: UIImage(systemName: "book") ?? UIImage()).accessibilityLabel("日志") }
+                .tabItem { Label("日志", systemImage: "book") }
                 .tag(Tab.history)
         }
         .overlay(alignment: .bottom) {
+            // 团子 opens the assistant; its name sits under it like the other tabs.
             Button { showingAssistant = true } label: {
-                Image(systemName: "bubble.left.fill")
-                    .font(.system(size: 24, weight: .semibold))
-                    .foregroundStyle(Orbital.ink)
-                    .frame(width: 58, height: 58)
-                    .background(Orbital.mint, in: Circle())
+                CatAvatar(size: 58)
                     .shadow(color: .black.opacity(0.10), radius: 5, y: 2)
             }
             .accessibilityLabel("AI 排程助手")
-            .padding(.bottom, 6)
+            .padding(.bottom, 20)
             .ignoresSafeArea(.keyboard)
             .opacity(asksWake ? 0 : 1)
         }
