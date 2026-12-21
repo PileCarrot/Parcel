@@ -74,7 +74,10 @@ enum Scheduler {
                 if a.energy == settings.preferredEnergy { return true }
                 if b.energy == settings.preferredEnergy { return false }
             }
-            return a.id.uuidString < b.id.uuidString
+            // Equal otherwise: a project's steps in the order they were dragged into.
+            let groupA = (a.parentTaskID ?? a.id).uuidString, groupB = (b.parentTaskID ?? b.id).uuidString
+            if groupA != groupB { return groupA < groupB }
+            return (a.order ?? .max, a.id.uuidString) < (b.order ?? .max, b.id.uuidString)
         }
         let isOpen = { (task: WorkTask) in urgency[task.id, default: .distantFuture] == .distantFuture }
         var completion = Dictionary(uniqueKeysWithValues: data.tasks.filter { data.remaining($0) == 0 }.map { ($0.id, now) })

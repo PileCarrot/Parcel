@@ -70,7 +70,7 @@ struct TodayView: View {
                 } else {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("现在没有要做的事").font(.title.bold())
-                        Text("可以休息一下，或者点下面的「自动安排」排出新的计划。")
+                        Text("可以休息一下，或者动一下下面的状态条，排出新的计划。")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
                     .padding(24)
@@ -96,17 +96,8 @@ struct TodayView: View {
                 // How today feels: sliding it re-plans the day to match.
                 MoodBar(level: store.data.mood(now: context.date)) { store.setMood($0) }
                     .padding(.top, 12)
-                Spacer(minLength: 20)
-                Button { store.reschedule() } label: {
-                    Label("自动安排", systemImage: "sparkle")
-                        .font(.body.weight(.medium))
-                        .frame(maxWidth: .infinity, minHeight: 50)
-                        .background(Color(.secondarySystemGroupedBackground), in: Capsule())
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
                 // Room for the round assistant button that sticks up out of the tab bar.
-                .padding(.bottom, 30)
+                Spacer(minLength: 30).frame(maxHeight: 60)
             }
             .padding(.horizontal, 20)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -138,9 +129,10 @@ struct TodayView: View {
 
     private var featuredColor: Color { pressure.cardColor }
 
-    private var pressureLabel: String {
+    /// Said only when it is worth knowing; the colour shows it too.
+    private var pressureLabel: String? {
         switch pressure {
-        case .calm: return "节奏正常"
+        case .calm: return nil
         case .tight: return "安排有点满"
         case .critical: return "这几天比较满"
         }
@@ -151,14 +143,16 @@ struct TodayView: View {
                               action: @escaping () -> Void) -> some View {
         let project = task?.parentTaskID.flatMap { id in store.data.tasks.first { $0.id == id }?.title }
         return VStack(alignment: .leading, spacing: 0) {
-            Text(startsAt == nil ? "现在" : PlanEntry.dayTime(startsAt!, now: date) + " 开始")
-                .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 10).padding(.vertical, 4)
-                .background(Color.white.opacity(0.55), in: Capsule())
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .overlay(alignment: .trailing) {
-                    Text(pressureLabel).font(.footnote).foregroundStyle(.secondary)
+            HStack {
+                if let startsAt {
+                    Text(PlanEntry.dayTime(startsAt, now: date) + " 开始")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                        .background(Color.white.opacity(0.55), in: Capsule())
                 }
+                Spacer(minLength: 0)
+                if let pressureLabel { Text(pressureLabel).font(.footnote).foregroundStyle(.secondary) }
+            }
             Spacer(minLength: 28)
             let label = [task?.category, project].compactMap { $0 }.joined(separator: " · ")
             if !label.isEmpty {
@@ -176,7 +170,7 @@ struct TodayView: View {
                         .monospacedDigit()
                 } else {
                     Image(systemName: "clock").accessibilityHidden(true)
-                    Text("\(minutes) 分钟 · \(energyLabel(task?.energy))")
+                    Text("\(minutes) 分钟")
                 }
             }
             .font(.footnote).foregroundStyle(.secondary)
@@ -213,10 +207,12 @@ struct TodayView: View {
     private func mealCard(_ item: Meals.Item, at date: Date) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(item.isLate(at: date) ? "已经过了 " + PlanEntry.clock(item.scheduled) : "现在")
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 10).padding(.vertical, 4)
-                    .background(Color.white.opacity(0.55), in: Capsule())
+                if item.isLate(at: date) {
+                    Text("已经过了 " + PlanEntry.clock(item.scheduled))
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                        .background(Color.white.opacity(0.55), in: Capsule())
+                }
                 Spacer()
                 Button(item.plan == nil ? "写下吃什么" : "改一下") { planningMeal = item }
                     .font(.footnote).foregroundStyle(.secondary)
@@ -231,10 +227,7 @@ struct TodayView: View {
                     Text(note).font(.footnote).foregroundStyle(.secondary).padding(.top, 4)
                 }
             } else {
-                Text("吃饭时间").font(.subheadline).foregroundStyle(.secondary).padding(.bottom, 4)
                 Text(item.slot.name).font(.system(size: 34, weight: .bold))
-                Text("吃完点一下，后面的安排从那时候接着排。")
-                    .font(.footnote).foregroundStyle(.secondary).padding(.top, 8)
             }
             HStack(spacing: 10) {
                 Button { store.markMeal(item, .eaten) } label: {
@@ -287,14 +280,10 @@ struct TodayView: View {
         let day = Meals.day(of: date, calendar: .current)
         let wrappedUp = store.data.sleepDeferral.map { $0.day == day && $0.until <= date } ?? false
         return VStack(alignment: .leading, spacing: 0) {
-            Text("睡觉时间")
-                .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 10).padding(.vertical, 4)
-                .background(Color.white.opacity(0.55), in: Capsule())
             Spacer(minLength: 28)
             Text(wrappedUp ? "收好尾了" : "今天到这里").font(.subheadline).foregroundStyle(.secondary).padding(.bottom, 4)
             Text("睡觉").font(.system(size: 34, weight: .bold))
-            Text("没做完的事会挪到明天，明天再排。")
+            Text("没做完的明天再排。")
                 .font(.footnote).foregroundStyle(.secondary).padding(.top, 8)
             HStack(spacing: 10) {
                 Button { store.goodnight() } label: {
@@ -324,10 +313,6 @@ struct TodayView: View {
         case 12..<18: return "下午好，执行官"
         default: return "晚上好，执行官"
         }
-    }
-
-    private func energyLabel(_ energy: Energy?) -> String {
-        energy == .high ? "高精力" : "轻松模式"
     }
 
     private struct TrailingIconLabelStyle: LabelStyle {
@@ -537,6 +522,8 @@ struct MoodBar: View {
     let level: Int
     let set: (Int) -> Void
     @State private var dragging: Int?
+    @State private var finger: CGFloat?
+    private static let thumb: CGFloat = 26
 
     private static let colors: [Color] = [
         Color(red: 0.62, green: 0.66, blue: 0.78),   // 非常不想做: dusk blue
@@ -550,52 +537,40 @@ struct MoodBar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("现在的状态").font(.footnote).foregroundStyle(.secondary)
-                Spacer()
-                Text(MoodLog.labels[shown] ?? "正常")
-                    .font(.subheadline.weight(.semibold))
-                    .contentTransition(.numericText())
-                    .animation(.snappy, value: shown)
-            }
+            Text(MoodLog.labels[shown] ?? "正常")
+                .font(.subheadline.weight(.semibold))
+                .contentTransition(.numericText())
+                .animation(.snappy, value: shown)
             GeometryReader { geometry in
-                let step = geometry.size.width / 5
+                // One line with five stops: the thumb follows the finger and settles on the nearest.
+                let span = geometry.size.width - Self.thumb
+                let stop = { (x: CGFloat) in min(4, max(0, Int(((x - Self.thumb / 2) / span * 4).rounded()))) - 2 }
+                let x = finger.map { min(span, max(0, $0 - Self.thumb / 2)) } ?? span * CGFloat(shown + 2) / 4
                 ZStack(alignment: .leading) {
-                    HStack(spacing: 4) {
-                        ForEach(MoodLog.range, id: \.self) { value in
-                            Capsule()
-                                .fill(value <= shown ? Self.colors[shown + 2] : Color(.tertiarySystemFill))
-                                .frame(height: 10)
-                        }
-                    }
+                    Capsule().fill(Color(.tertiarySystemFill)).frame(height: 10)
+                    Capsule().fill(Self.colors[shown + 2]).frame(width: x + Self.thumb / 2, height: 10)
                     Circle()
                         .fill(.white)
                         .overlay(Circle().stroke(Self.colors[shown + 2], lineWidth: 3))
                         .shadow(color: .black.opacity(0.15), radius: 3, y: 1)
-                        .frame(width: 26, height: 26)
-                        .offset(x: step * (CGFloat(shown + 2) + 0.5) - 13)
-                        .animation(.snappy(duration: 0.25), value: shown)
+                        .frame(width: Self.thumb, height: Self.thumb)
+                        .offset(x: x)
                 }
                 .frame(height: 28)
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0)
                     .onChanged { value in
-                        let new = min(4, max(0, Int(value.location.x / step))) - 2
-                        if new != dragging { dragging = new }
+                        finger = value.location.x
+                        let new = stop(value.location.x)
+                        if new != dragging { withAnimation(.snappy(duration: 0.25)) { dragging = new } }
                     }
                     .onEnded { value in
-                        // A quick tap may end without a change event: go by where the finger lifted.
-                        let new = min(4, max(0, Int(value.location.x / step))) - 2
-                        if new != level { set(new) }
-                        dragging = nil
+                        // Letting go plans today again, on the same level too: there is no other button for it here.
+                        set(stop(value.location.x))
+                        withAnimation(.snappy(duration: 0.25)) { dragging = nil; finger = nil }
                     })
             }
             .frame(height: 28)
-            HStack {
-                Text("不想做").font(.caption2).foregroundStyle(.secondary)
-                Spacer()
-                Text("给我挑战").font(.caption2).foregroundStyle(.secondary)
-            }
         }
         .padding(.horizontal, 18).padding(.vertical, 14)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))

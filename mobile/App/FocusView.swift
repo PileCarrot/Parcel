@@ -215,8 +215,9 @@ struct FocusView: View {
             if let session = store.data.active, session.mode == .work {
                 FocusBuddy(session: session,
                            perch: captureOpen && !catLeaving ? barFrame : nil,
-                           onBlank: closeCapture)
-                    .ignoresSafeArea(.keyboard)
+                           onBlank: closeCapture,
+                           snowy: snow && SeasonalSky.winter && !reduceMotion)
+                    .ignoresSafeArea()
             }
         }
         .overlay(alignment: .bottom) {
@@ -335,7 +336,7 @@ struct FocusView: View {
                     .accessibilityLabel("随手记")
                 }
                 .padding(.horizontal, 20)
-                .padding(.bottom, 8)
+                .padding(.bottom, 52) // above 团子, who lives on the bottom edge
                 .transition(.opacity)
             }
         }
@@ -890,21 +891,32 @@ private struct Confetti: View {
     }
 }
 
-/// Focus progress as the whole screen: a paler shade of the card colour comes down from the top,
-/// and when the time is up the screen is all pale.
+/// Focus progress as the whole screen: a paler shade comes down from the top, and when the time is up
+/// the screen is all pale. The colour itself runs from deeper at the top to lighter at the bottom.
 private struct FocusFill: View {
     let session: FocusSession
     let running: Bool
     let base: Color
 
+    /// 0 at noon, 1 from nine in the evening to six in the morning, easing in between.
+    static func dusk(_ date: Date, calendar: Calendar = .current) -> Double {
+        let hour = Double(calendar.component(.hour, from: date)) + Double(calendar.component(.minute, from: date)) / 60
+        let away = hour < 12 ? (12 - hour) / 6 : (hour - 12) / 9
+        return (1 - cos(.pi * min(1, away))) / 2
+    }
+
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.5)) { context in
-            let total = max(1, Double(session.total))
-            let done = running ? min(1, session.elapsed(at: context.date) / total) : 1
+            let done = running
+                ? FocusSession.shownProgress(elapsed: session.elapsed(at: context.date), total: Double(session.total)) : 1
+            let dusk = Self.dusk(context.date)
+            let evening = Color(red: 0.40, green: 0.60, blue: 0.74)   // a calm blue the card colour leans to
+            let top = base.mix(with: evening, by: 0.12 + 0.43 * dusk)
+            let bottom = base.mix(with: evening, by: 0.25 * dusk).mix(with: .white, by: 0.42 - 0.17 * dusk)
             GeometryReader { geometry in
                 ZStack(alignment: .top) {
-                    base
-                    base.mix(with: .white, by: 0.45)
+                    LinearGradient(colors: [top, bottom], startPoint: .top, endPoint: .bottom)
+                    Color.white.opacity(0.4)
                         .frame(height: geometry.size.height * done)
                         .frame(maxWidth: .infinity)
                 }

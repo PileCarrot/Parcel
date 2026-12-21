@@ -95,6 +95,8 @@ struct WorkTask: ParcelRecord {
     /// 给下一次的自己: where to pick up next time, written during a rest. Kept on first-level tasks.
     var nextStep: String?
     var nextStepAt: Date?
+    /// Place among its siblings, set by dragging steps in the list; nil until they are first dragged.
+    var order: Int?
 
     static let nextStepLimit = 300
 
@@ -217,6 +219,16 @@ struct FocusSession: Codable, Identifiable, Equatable {
     var runningSince: Date?
 
     var deadline: Date? { runningSince?.addingTimeInterval(Double(total) - elapsedBeforeRun) }
+
+    /// How far down the timer's background has come, 0–1. The first two minutes are the hardest to sit through,
+    /// so they move faster (a twentieth by 0:30, a tenth by 2:00) and the rest evens it out. Never behind the clock.
+    static func shownProgress(elapsed: Double, total: Double) -> Double {
+        guard total > 0 else { return 1 }
+        let t = min(max(0, elapsed), total), even = t / total
+        guard total > 120 else { return even }
+        let quick = t < 30 ? t / 30 * 0.05 : t < 120 ? 0.05 + (t - 30) / 90 * 0.05 : 0.1 + (t - 120) / (total - 120) * 0.9
+        return min(1, max(even, quick))
+    }
 
     func elapsed(at now: Date) -> Double {
         min(Double(total), elapsedBeforeRun + (runningSince.map { max(0, now.timeIntervalSince($0)) } ?? 0))
@@ -490,16 +502,45 @@ struct ParcelData: Codable, Equatable {
         return min(1, done / planned)
     }
 
-    /// Subtasks in the order they can be done: each after the siblings it depends on.
+    /// Subtasks in the order set by dragging, else as added, but each after the siblings it depends on.
     func steps(of task: WorkTask) -> [WorkTask] {
         var result: [WorkTask] = []
-        var left = subtasks(of: task)
+        var left = subtasks(of: task).enumerated().sorted {
+            ($0.element.order ?? .max, $0.offset) < ($1.element.order ?? .max, $1.offset)
+        }.map(\.element)
         while !left.isEmpty {
             let open = Set(left.map(\.id))
             let index = left.firstIndex { $0.dependencies.isDisjoint(with: open) } ?? 0
             result.append(left.remove(at: index))
         }
         return result
+    }
+
+    /// Drags steps to a new place (offsets as in SwiftUI's `onMove`). A step can't go before one it depends on:
+    /// returns false when that kept the steps from ending up as asked.
+    @discardableResult
+    mutating func moveSteps(of task: WorkTask, from source: IndexSet, to destination: Int) -> Bool {
+        let ids = steps(of: task).map(\.id)
+        guard source.allSatisfy(ids.indices.contains), (0...ids.count).contains(destination) else { return false }
+        let moving = source.map { ids[$0] }
+        let wanted = ids[..<destination].filter { !moving.contains($0) } + moving + ids[destination...].filter { !moving.contains($0) }
+        for index in tasks.indices {
+            if let place = wanted.firstIndex(of: tasks[index].id) { tasks[index].order = place }
+        }
+        return steps(of: task).map(\.id) == wanted
+    }
+
+    /// A step's 大类 is always its project's. Nil when the project is gone or has none.
+    func lockedCategory(project id: UUID?) -> String? {
+        id.flatMap { id in tasks.first { $0.id == id }?.category }
+    }
+
+    /// A planned block whose time has gone by without any focus on its task in it.
+    func isMissed(_ block: PlanBlock, now: Date) -> Bool {
+        block.end <= now && !records.contains { record in
+            record.taskID == block.taskID && record.date < block.end &&
+                (record.endedAt ?? record.date.addingTimeInterval(Double(record.seconds))) > block.start
+        }
     }
 
     /// The subtask to work on when a parent is started: the one planned soonest from now,
