@@ -71,6 +71,8 @@ PR #16、#17、#18 已合并进 main。
 基于 main 374ae6f。新版客户端发送 taskVersion 3，需配套部署 parse 后再安装。旧客户端沿用原有协议。已发布 parse 第 4 版并推送 ai-task-fields 分支。配套 iOS 客户端在 iPhone 16e 模拟器完成真实联调。未改数据库。
 
 ### 登录邮件
+
+2026-12-21：App 的登录页加了「收到验证码？」，填邮件里的 6–8 位数字（`CloudLogin.verify`，POST /auth/v1/verify type=email）。**要等邮件模板里加上 {{ .Token }} 才有验证码**，现在线上模板只有链接；改模板是线上 Auth 设置，要项目所有者同意（或在控制台 Authentication → Email Templates → Magic Link 里自己改）。
 云端已核对同一邮箱间隔 30 秒。内置邮件服务仍限制整个项目每小时 2 封。客户端另限制本机滚动一小时 10 次成功请求。待接入自定义 SMTP 或发信 hook 后设置并核验项目每小时 10 封。
 
 ### 助手设置（assistant-tone-local）
@@ -201,6 +203,11 @@ Supabase 已部署任务与 Branch 节点同步、每日额度和 parse v2 协�
 ---
 
 ## 日志
+
+### 2026-12-21｜Claude Code：验证码登录（分支 `login-code`）
+
+- 登录页在链接之外加了验证码输入；验证成功和链接登录走同一个保存会话的代码（`adopt`）。验证码错误或过期给一句中文提示。
+- 验证：模拟器构建通过，截图核对登录页。没有实测验证码登录（线上邮件模板还没有验证码）。
 
 ### 2026-12-21｜Claude Code：MCP 可以加任务和固定事件（分支 `mcp-write`）
 

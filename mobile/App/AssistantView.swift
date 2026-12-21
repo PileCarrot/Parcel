@@ -19,6 +19,7 @@ struct AssistantView: View {
     @EnvironmentObject private var login: CloudLogin
     @State private var email = ""
     @State private var mailLink = ""
+    @State private var mailCode = ""
     @Environment(\.openURL) private var openURL
     @State private var local = false
     @State private var messages: [Message] = [
@@ -89,6 +90,15 @@ struct AssistantView: View {
                 if login.busy { ProgressView() }
                 if !login.notice.isEmpty { Text(login.notice).font(.callout) }
             } header: { Text("获取邮件") }
+            Section {
+                TextField("邮件里的验证码", text:$mailCode)
+                    .keyboardType(.numberPad).textContentType(.oneTimeCode)
+                Button("用验证码登录") {
+                    Task { await login.verify(email, code:mailCode); mailCode = "" }
+                }.disabled(login.busy || !email.contains("@") || !(6...8).contains(mailCode.filter(\.isNumber).count))
+            } header: { Text("收到验证码？") } footer: {
+                Text("邮件里有数字验证码时，填在这里就行，不用打开链接。上面的邮箱要和收信的一致。")
+            }
             Section {
                 SecureField("在这里粘贴登录链接", text:$mailLink)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()

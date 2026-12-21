@@ -208,8 +208,31 @@ final class CloudLogin: ObservableObject {
         } catch { notice = error.localizedDescription }
     }
 
+    /// The 6–8 digit code in the sign-in email, for when opening the link on this device is awkward.
+    /// Needs the email template to show {{ .Token }}.
+    func verify(_ email: String, code: String) async {
+        let digits = code.filter(\.isNumber)
+        guard !busy, !signedIn, (6...8).contains(digits.count) else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let data = try await ParcelAuth.request("verify", body:["type":"email",
+                "email":email.trimmingCharacters(in:.whitespacesAndNewlines),"token":digits])
+            _ = try adopt(data)
+            ParcelAuth.clear("verifier")
+            notice = ""
+        } catch AIError.wait {
+            flash("试得太频繁了，等一分钟再输。")
+        } catch {
+            flash("验证码不对或已过期。用最新一封邮件里的验证码，10 分钟内有效。")
+        }
+    }
+
     private func exchange(_ grant:String, _ body:[String:String]) async throws -> String {
-        let data = try await ParcelAuth.request("token?grant_type=" + grant,body:body)
+        try adopt(try await ParcelAuth.request("token?grant_type=" + grant,body:body))
+    }
+
+    private func adopt(_ data: Data) throws -> String {
         let session = try JSONDecoder().decode(ParcelAuth.Session.self,from:data)
         try ParcelAuth.save("refresh",session.refresh_token)
         expires = Date().addingTimeInterval(Double(session.expires_in)-60)
