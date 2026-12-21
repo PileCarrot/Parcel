@@ -3,6 +3,9 @@ import UserNotifications
 
 @MainActor
 final class ParcelStore: ObservableObject {
+    /// One store for the app and for Siri and Shortcuts, so an intent's change shows at once.
+    static let shared = ParcelStore()
+
     @Published private(set) var data = ParcelData()
     @Published var error: String?
     @Published private(set) var canEdit = true

@@ -26,6 +26,9 @@ struct AssistantView: View {
         Message(fromUser: false, text: "可以新建或修改任务，也可以告诉我先做什么、再做什么。确认后才会保存。"),
     ]
     @State private var draft = ""
+    @StateObject private var dictation = Dictation()
+    /// What was in the box when dictation started; the words heard are added after it.
+    @State private var beforeDictation = ""
     @FocusState private var typing: Bool
 
     private struct Message: Identifiable {
@@ -179,6 +182,14 @@ struct AssistantView: View {
 
     private var inputBar: some View {
         HStack(spacing: 10) {
+            Button { Task { await dictation.toggle() } } label: {
+                Image(systemName: dictation.listening ? "stop.circle.fill" : "mic.circle")
+                    .font(.system(size: 30))
+                    .foregroundStyle(dictation.listening ? Orbital.orange : Orbital.ink)
+                    .symbolEffect(.pulse, isActive: dictation.listening)
+            }
+            .disabled(busy)
+            .accessibilityLabel(dictation.listening ? "停止听写" : "语音输入")
             TextField(!hasDrafts ? "说说你的安排…" : "继续补充或修改…", text: $draft, axis: .vertical)
                 .lineLimit(1...4)
                 .focused($typing)
@@ -194,6 +205,20 @@ struct AssistantView: View {
         }
         .padding(.horizontal).padding(.vertical, 8)
         .background(.bar)
+        .overlay(alignment: .top) {
+            if let problem = dictation.problem {
+                Text(problem).font(.footnote).foregroundStyle(Orbital.orange)
+                    .padding(8).background(.bar, in: Capsule()).offset(y: -40)
+                    .onTapGesture { dictation.problem = nil }
+            }
+        }
+        .onChange(of: dictation.listening) { _, on in
+            if on { beforeDictation = draft.isEmpty ? "" : draft + " " }
+        }
+        .onChange(of: dictation.text) { _, words in
+            if !words.isEmpty { draft = beforeDictation + words }
+        }
+        .onDisappear { dictation.stop() }
     }
 
     private func taskDetails(_ task: WorkTask) -> [String] {
@@ -349,6 +374,7 @@ struct AssistantView: View {
     }
 
     private func send(_ text: String) {
+        dictation.stop()
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !busy else { return }
         guard text.unicodeScalars.count <= 2000 else {

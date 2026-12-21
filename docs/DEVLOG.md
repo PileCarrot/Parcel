@@ -10,6 +10,12 @@
 
 ## 当前状态（2026-12-21）
 
+### 语音输入和 Siri（voice-siri）
+
+- 排程助手输入栏左边加了麦克风：苹果自带的中文语音识别（`App/Dictation.swift`），设备支持时完全在手机上识别，不用 API、不花钱。说完的字进输入框，自己看一眼再发。第一次用会问麦克风和语音识别权限。
+- Siri / 快捷指令：「用 Parcel 加固定事件」「在 Parcel 里加日程」「Parcel 加个固定事项」「用 Parcel 加任务」「在 Parcel 里加待办」（`App/ParcelIntents.swift`，中文说法在 `App/AppShortcuts.xcstrings`）。Siri 会追问「什么事？」「几点开始？」，日期它自己听懂。固定事件默认 30 分钟、提前 15 和 5 分钟提醒；任务进「待分类」。快捷指令 App 里也能找到这两个动作。
+- `ParcelStore.shared`：App 和 Siri 用同一个数据对象。
+
 ### 固定事件提醒和闹钟（event-reminders）
 
 固定事件可以设提醒（默认提前 15 和 5 分钟，可选开始时、5/10/15/30 分钟、1/2 小时、1 天）、开始时响闹钟、地点和备注。闹钟用 AlarmKit，需要 iOS 26.1+；更旧的系统或没允许闹钟时，开始时发一条时间敏感通知代替。项目所有者的 iPhone 13 现在是 iOS 18.7，要升级系统才有真闹钟。四个新字段都可缺省，旧数据照常读；**旧版 App 同步时会丢掉这些字段**（解码时不认识），所以各设备要一起更新。
@@ -203,6 +209,12 @@ Supabase 已部署任务与 Branch 节点同步、每日额度和 parse v2 协�
 ---
 
 ## 日志
+
+### 2026-12-21｜Claude Code：语音输入和 Siri（分支 `voice-siri`）
+
+- 语音输入：`Dictation`（SFSpeechRecognizer zh-CN，能本机识别就 `requiresOnDeviceRecognition`，AVAudioEngine 录音，音频回调放在 nonisolated 方法里）。发送或关掉助手时停止。Info.plist 加了麦克风和语音识别说明。
+- Siri：`AddEventIntent`、`AddTaskIntent` 和 `ParcelShortcuts`。短语英文写在代码里，zh-Hans 翻译在 AppShortcuts.xcstrings；工程 knownRegions 加了 zh-Hans。
+- 验证：CoreChecks 通过；模拟器构建通过；App 包里有 Metadata.appintents 和 zh-Hans.lproj/AppShortcuts.strings（5 条中文说法）；启动正常。没验证：真机 Siri 中文触发、语音识别实际效果、麦克风按钮界面（模拟器里进不了聊天页）。
 
 ### 2026-12-21｜Claude Code：大类颜色显示真实颜色（分支 `color-preview`）
 

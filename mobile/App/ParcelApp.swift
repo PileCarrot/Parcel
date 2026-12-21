@@ -11,7 +11,7 @@ enum Orbital {
 struct ParcelApp: App {
     @UIApplicationDelegateAdaptor(ParcelNotifications.self) private var notifications
     @StateObject private var login = CloudLogin()
-    @StateObject private var store = ParcelStore()
+    @StateObject private var store = ParcelStore.shared
     @StateObject private var autoSync = AutoSync()
     @Environment(\.scenePhase) private var scenePhase
     @State private var showingFocus = false
