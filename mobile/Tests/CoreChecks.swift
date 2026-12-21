@@ -468,7 +468,44 @@ struct CoreChecks {
         precondition(data.category(of: step) == "职业发展")
     }
 
+    static func checkClearUnstarted() throws {
+        var data = ParcelData()
+        let fresh = WorkTask(title: "没开始", category: "作品集")
+        let project = WorkTask(title: "项目", category: "作品集")
+        var freshStep = WorkTask(title: "项目的步骤")
+        freshStep.parentTaskID = project.id
+        let half = WorkTask(title: "做了一半", category: "作品集")
+        var halfStep = WorkTask(title: "专注过的步骤")
+        halfStep.parentTaskID = half.id
+        let otherStep = { var t = WorkTask(title: "同项目没开始"); t.parentTaskID = half.id; return t }()
+        var done = WorkTask(title: "做完了", category: "作品集")
+        done.status = .done
+        var noted = WorkTask(title: "留过言", category: "作品集")
+        noted.nextStep = "从第二页开始"
+        let timing = WorkTask(title: "正在计时", category: "作品集")
+        data.tasks = [fresh, project, freshStep, half, halfStep, otherStep, done, noted, timing]
+        data.records = [FocusRecord(taskID: halfStep.id, seconds: 1500)]
+        data.active = FocusSession(taskID: timing.id, title: timing.title, mode: .work, created: .now, total: 1500)
+        precondition(data.addPlanItem("没勾的", scope: .week, at: .now))
+        precondition(data.addPlanItem("勾了的", scope: .week, at: .now))
+        data.togglePlanItem(data.planItems!.first { $0.text == "勾了的" }!.id)
+        let before = data
+
+        precondition(Set(data.unstartedTasks()) == [fresh.id, project.id, freshStep.id])
+        var keepPlans = data
+        precondition(keepPlans.clearUnstarted(plans: false) == (3, 0))
+        precondition(keepPlans.planItems?.count == 2)
+        precondition(data.clearUnstarted(plans: true) == (3, 1))
+        precondition(Set(data.tasks.map(\.title)) == ["做了一半", "专注过的步骤", "同项目没开始", "做完了", "留过言", "正在计时"])
+        precondition(data.planItems?.map(\.text) == ["勾了的"])
+        // Deleting leaves marks, so syncing removes them elsewhere too.
+        try data.recordChanges(from: before, source: .user)
+        precondition(Set(data.deletions?.map(\.id) ?? []).isSuperset(of: [fresh.id, project.id, freshStep.id]))
+        try data.validate()
+    }
+
     static func main() throws {
+        try checkClearUnstarted()
         try checkCategoryColors()
         try checkDataV2()
         try checkMergeRepairs()

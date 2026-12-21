@@ -568,6 +568,40 @@ struct ParcelData: Codable, Equatable {
         }
     }
 
+    /// For 导入 › 清空未开始的任务: top-level tasks that neither they nor any of their steps were started, with
+    /// those steps. Started means marked in progress or done, focused on (a record or the running session),
+    /// or given a 给下一次的自己 note. A project with one started step stays whole.
+    func unstartedTasks() -> [UUID] {
+        var touched = Set<UUID>()
+        for task in tasks where task.status != .pending || task.nextStep != nil { touched.insert(task.id) }
+        for record in records {
+            if let id = record.taskID { touched.insert(id) }
+            if let id = record.projectID { touched.insert(id) }
+        }
+        if let id = active?.taskID { touched.insert(id) }
+        if let id = active?.projectID { touched.insert(id) }
+        let ids = Set(tasks.map(\.id))
+        // A step whose parent is gone counts on its own.
+        let roots = tasks.filter { $0.parentTaskID.map { !ids.contains($0) } ?? true }
+        return roots.flatMap { root -> [UUID] in
+            let group = [root.id] + subtasks(of: root).map(\.id)
+            return group.contains(where: touched.contains) ? [] : group
+        }
+    }
+
+    /// Removes `unstartedTasks()`, and with `plans` every unchecked plan and goal. Returns how many of each went.
+    @discardableResult
+    mutating func clearUnstarted(plans: Bool) -> (tasks: Int, plans: Int) {
+        let gone = unstartedTasks()
+        for id in gone where tasks.contains(where: { $0.id == id }) { removeTask(id, withSubtasks: true) }
+        var removedPlans = 0
+        if plans, let items = planItems {
+            removedPlans = items.filter { !$0.done }.count
+            planItems = items.filter(\.done)
+        }
+        return (gone.count, removedPlans)
+    }
+
     /// Unfinished optional tasks whose deadline day ended more than `settings.wishExpiryDays` days ago.
     /// Days change at 04:00 (`Meals.dayStart`). A task being timed stays.
     func expiredWishes(now: Date, calendar: Calendar = .current) -> [UUID] {

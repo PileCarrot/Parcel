@@ -30,16 +30,16 @@ struct ParcelApp: App {
                 if new == .assistant { showingAssistant = true } else { tab = new }
             })) {
                 NavigationStack { TodayView(start: start, resumeFocus: { showingFocus = true }) }
-                    .tabItem { Label("今日", systemImage: "sun.max") }.tag(Tab.today)
+                    .tabItem { Image(systemName: "sun.max").accessibilityLabel("今日") }.tag(Tab.today)
                 NavigationStack { CalendarView(start: start) }
-                    .tabItem { Label("日历", systemImage: "calendar") }.tag(Tab.calendar)
+                    .tabItem { Image(systemName: "calendar").accessibilityLabel("日历") }.tag(Tab.calendar)
                 Color.clear
-                    .tabItem { Text(" ") }.tag(Tab.assistant)
+                    .tabItem { Image(uiImage: UIImage()) }.tag(Tab.assistant)
                     .accessibilityHidden(true)
                 NavigationStack { TasksView(start: start) }
-                    .tabItem { Label("任务", systemImage: "checklist") }.tag(Tab.tasks)
+                    .tabItem { Image(systemName: "checklist").accessibilityLabel("任务") }.tag(Tab.tasks)
                 NavigationStack { HistoryView() }
-                    .tabItem { Label { Text("日志") } icon: { Image(uiImage: UIImage(systemName: "book") ?? UIImage()) } }
+                    .tabItem { Image(uiImage: UIImage(systemName: "book") ?? UIImage()).accessibilityLabel("日志") }
                     .tag(Tab.history)
             }
             .overlay(alignment: .bottom) {
