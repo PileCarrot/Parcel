@@ -15,6 +15,7 @@ final class ParcelStore: ObservableObject {
     private let center = UNUserNotificationCenter.current()
     private var notificationTask: Task<Void, Never>?
     private var mealTask: Task<Void, Never>?
+    private var eventTask: Task<Void, Never>?
 
     init() {
         do {
@@ -68,10 +69,12 @@ final class ParcelStore: ObservableObject {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try copy.encoded().write(to: file, options: .atomic)
             let oldSession = data.active
+            let oldEvents = data.events
             data = copy
             canEdit = true
             if oldSession != copy.active { updateNotification(oldID: oldSession?.id) }
             updateMealNotifications()
+            if oldEvents != copy.events { updateEventAlerts() }
             return true
         } catch {
             self.error = error.localizedDescription
@@ -116,8 +119,9 @@ final class ParcelStore: ObservableObject {
         }
     }
 
-    /// Daily upkeep: deletes 想做 past their expiry and refreshes meal reminders.
+    /// Daily upkeep: deletes 想做 past their expiry and refreshes meal and event reminders.
     func tidy(now: Date = .now) {
+        updateEventAlerts()
         let expired = data.expiredWishes(now: now)
         if canEdit, !expired.isEmpty || data.deletions?.contains(where: { $0.archived != nil && now.timeIntervalSince($0.deletedAt) >= 30 * 86400 }) == true {
             change(source: .system) { data in for id in expired { data.removeTask(id, withSubtasks: true) } }
@@ -150,6 +154,38 @@ final class ParcelStore: ObservableObject {
     func recordWake(_ at: Date, day: Date) { change { $0.recordWake(at, day: day) } }
 
     /// One reminder at each meal's time, and one more an hour later if it isn't marked, for the next day and a half.
+    /// Reminders before fixed events (default 15 and 5 minutes) and their alarms, for the next 7 days.
+    /// Runs on every change to events and once at launch, so the window moves forward.
+    func updateEventAlerts() {
+        eventTask?.cancel()
+        let now = Date()
+        let reminders = EventAlerts.reminders(data, now: now)
+        let alarms = EventAlerts.alarms(data, now: now)
+        eventTask = Task {
+            let pending = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix("event-") }
+            center.removePendingNotificationRequests(withIdentifiers: pending)
+            // Without AlarmKit, or if alarms are not allowed, the alarm becomes a notification at the start.
+            var fallback: [FixedEvent] = []
+            if EventAlarms.available {
+                if !(await EventAlarms.sync(alarms)) { fallback = alarms }
+            } else { fallback = alarms }
+            guard !Task.isCancelled, !reminders.isEmpty || !fallback.isEmpty,
+                  (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+            let atStart = fallback.map {
+                EventAlerts.Reminder(id: "event-\($0.id)-alarm", eventID: $0.id, fire: $0.start, title: $0.title, body: "现在开始")
+            }
+            for item in reminders + atStart where item.fire > .now && !Task.isCancelled {
+                let content = UNMutableNotificationContent()
+                content.title = item.title
+                content.body = item.body
+                content.sound = .default
+                if item.id.hasSuffix("-alarm") { content.interruptionLevel = .timeSensitive }
+                let trigger = UNTimeIntervalNotificationTrigger(timeInterval: item.fire.timeIntervalSinceNow, repeats: false)
+                try? await center.add(UNNotificationRequest(identifier: item.id, content: content, trigger: trigger))
+            }
+        }
+    }
+
     private func updateMealNotifications() {
         mealTask?.cancel()
         let now = Date()

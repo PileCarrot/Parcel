@@ -5,5 +5,6 @@
 <key>CFBundleURLName</key><string>Parcel sign-in</string>
 <key>CFBundleURLSchemes</key><array><string>com.pilecarrot.parcel.mobile</string></array>
 </dict></array>
+<key>NSAlarmKitUsageDescription</key><string>固定事件开始时按你的设置响闹钟。</string>
 <key>UIBackgroundModes</key><array><string>audio</string></array>
 </dict></plist>
