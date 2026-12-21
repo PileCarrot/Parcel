@@ -1,6 +1,7 @@
 // Synthesizes Parcel's focus sounds, so the repo holds no third-party audio to license.
 //   swiftc -O Tools/make_sounds.swift -o /tmp/make_sounds && /tmp/make_sounds /tmp/parcel-sounds
-// Writes bamboo.wav and calm.wav (seamless loops) and focus-end.wav; Tools/make_sounds.sh converts them.
+// Writes bamboo.wav and calm.wav (seamless loops), focus-end.wav and chime-*.wav. Convert the end sounds with
+//   afconvert -f caff -d ima4 x.wav App/Sounds/x.caf   (loops: afconvert -f m4af -d aac)
 import Foundation
 
 let rate = 44100.0
@@ -294,6 +295,56 @@ func focusEnd() -> [Double] {
     return out.map { $0 / peak * 0.6 }
 }
 
+// MARK: Chimes for the end of a focus session, picked in Settings.
+
+/// Mixes struck notes `(time, frequency, gain)` with the given partials `(ratio, gain, decay)` into `seconds` of mono.
+func strikes(_ notes: [(Double, Double, Double)], partials: [(Double, Double, Double)], seconds: Double,
+             attack: Double = 0.002, room: Double = 0.5) -> [Double] {
+    let n = Int(seconds * rate)
+    var dry = [Double](repeating: 0, count: n)
+    for (at, f, gain) in notes {
+        let start = Int(at * rate)
+        for i in 0..<(n - start) {
+            let s = Double(i) / rate
+            var v = 0.0
+            for (ratio, g, decay) in partials { v += g * exp(-s / decay) * sin(2 * .pi * f * ratio * s) }
+            dry[start + i] += gain * min(1, s / attack) * v
+        }
+    }
+    let reverb = Reverb(spread: 0)
+    var out = dry.map { $0 + reverb.process($0) * room }
+    let fadeStart = n - Int(0.5 * rate)
+    for i in fadeStart..<n { out[i] *= Double(n - i) / Double(n - fadeStart) }
+    let peak = out.map(abs).max() ?? 1
+    return out.map { $0 / peak * 0.6 }
+}
+
+/// 当当当当: four bright bells going up, the last one left to ring.
+func chimeBells() -> [Double] {
+    strikes([(0, midi(84), 0.8), (0.2, midi(88), 0.8), (0.4, midi(91), 0.85), (0.6, midi(96), 1)],
+            partials: [(1, 1, 1.1), (2.76, 0.3, 0.35), (5.4, 0.1, 0.12)], seconds: 3)
+}
+
+/// 风铃: a few metal tubes touched by the wind, in a pentatonic scale.
+func chimeWind() -> [Double] {
+    var rng = RNG(s: 0xA0761D6478BD642F)
+    let scale = [79.0, 81, 84, 86, 88, 91].map(midi)
+    var notes: [(Double, Double, Double)] = []
+    var t = 0.0
+    for _ in 0..<7 {
+        notes.append((t, scale[Int(rng.next() * 5.99)], rng.range(0.5, 1)))
+        t += rng.range(0.12, 0.35)
+    }
+    return strikes(notes, partials: [(1, 1, 1.8), (2.76, 0.4, 0.9), (5.4, 0.18, 0.35), (8.93, 0.06, 0.15)],
+                   seconds: 4, room: 0.7)
+}
+
+/// 木琴: a quick wooden do-mi-sol-do.
+func chimeMarimba() -> [Double] {
+    strikes([(0, midi(72), 0.9), (0.13, midi(76), 0.9), (0.26, midi(79), 0.95), (0.39, midi(84), 1)],
+            partials: [(1, 1, 0.45), (3.93, 0.25, 0.08), (9.2, 0.05, 0.03)], seconds: 2.2, attack: 0.001, room: 0.3)
+}
+
 func writeWAV(_ channels: [[Double]], to url: URL) throws {
     let frames = channels[0].count, count = channels.count
     var data = Data()
@@ -315,4 +366,7 @@ try writeWAV([b.l, b.r], to: dir.appendingPathComponent("bamboo.wav"))
 let c = calm()
 try writeWAV([c.l, c.r], to: dir.appendingPathComponent("calm.wav"))
 try writeWAV([focusEnd()], to: dir.appendingPathComponent("focus-end.wav"))
-print("Wrote bamboo.wav, calm.wav and focus-end.wav to \(dir.path)")
+try writeWAV([chimeBells()], to: dir.appendingPathComponent("chime-bells.wav"))
+try writeWAV([chimeWind()], to: dir.appendingPathComponent("chime-wind.wav"))
+try writeWAV([chimeMarimba()], to: dir.appendingPathComponent("chime-marimba.wav"))
+print("Wrote bamboo.wav, calm.wav, focus-end.wav and the chime-*.wav files to \(dir.path)")

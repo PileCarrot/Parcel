@@ -24,6 +24,7 @@ struct SettingsView: View {
     @AppStorage("syncLifeRecords") private var syncLife = false
     @AppStorage(AutoSync.key) private var syncAutomatically = true
     @State private var settings = Settings()
+    @AppStorage(FocusChime.key) private var chime = FocusChime.bowl
     @State private var loaded = false
     @State private var askSave = false
     @Environment(\.dismiss) private var dismiss
@@ -61,6 +62,10 @@ struct SettingsView: View {
                 Stepper("专注 \(settings.work) 分钟", value: $settings.work, in: 1...180)
                 Stepper("短休 \(settings.rest) 分钟", value: $settings.rest, in: 1...180)
                 Stepper("长休 \(settings.longRest) 分钟", value: $settings.longRest, in: 1...180)
+                Picker("结束提示音", selection: $chime) {
+                    ForEach(FocusChime.allCases) { Text($0.label).tag($0) }
+                }
+                .onChange(of: chime) { FocusAudio.shared.chime(chime) }
             }
             Section {
                 DatePicker("每天开始", selection: time($settings.availableFrom), displayedComponents: .hourAndMinute)

@@ -285,8 +285,10 @@ final class ParcelStore: ObservableObject {
                 let content = UNMutableNotificationContent()
                 content.title = "\(session.mode.rawValue)结束"
                 content.body = session.title
-                // A soft bowl, made by Tools/make_sounds.swift.
-                content.sound = UNNotificationSound(named: UNNotificationSoundName("focus-end.caf"))
+                // The chime picked in Settings, made by Tools/make_sounds.swift.
+                content.sound = FocusChime.current.notificationSound
+                // In the foreground the app rings it itself, with the celebration.
+                content.userInfo = ["focusWork": session.mode == .work]
                 let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, deadline.timeIntervalSinceNow), repeats: false)
                 try await center.add(UNNotificationRequest(identifier: session.id.uuidString, content: content, trigger: trigger))
             } catch {
@@ -303,7 +305,7 @@ final class ParcelNotifications: NSObject, UIApplicationDelegate, UNUserNotifica
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        [.banner, .sound]
+        notification.request.content.userInfo["focusWork"] as? Bool == true ? [.banner] : [.banner, .sound]
     }
 }
 

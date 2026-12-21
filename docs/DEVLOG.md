@@ -10,6 +10,11 @@
 
 ## 当前状态（2026-12-21）
 
+### 番茄完成的庆祝和提示音（focus-celebrate）
+
+- 一个番茄结束、进入休息时：彩纸从屏幕中间抛起再落下，中间弹出「完成一个番茄！今天第 N 个 · 休息一下吧」，2.8 秒后自己消失（点一下也能关），手机轻震一下。在番茄钟界面和首页都会出现。系统开了「减弱动态效果」时只淡入卡片，没有彩纸。
+- 设置 › 番茄钟 › 结束提示音：铜钵（原来的）、当当当当、风铃、木琴、不出声。选的时候会试听。通知和 App 里用的是同一个声音；App 在前台时由 App 自己响（通知不再重复响）。如果番茄是在后台结束的，回到 App 时只看庆祝、不再补响。
+
 ### 番茄钟：从卡片放大、专注时随手记（focus-zoom）
 
 - 首页「现在」卡片点「开始行动」或「返回倒计时」，番茄钟从这块卡片放大出来，「收起」时缩回去（iOS 18 的 zoom 转场）。从日历、任务列表开始的还是从下往上。
@@ -215,6 +220,12 @@ Supabase 已部署任务与 Branch 节点同步、每日额度和 parse v2 协�
 ---
 
 ## 日志
+
+### 2026-12-21｜Claude Code：番茄完成庆祝和提示音（分支 `focus-celebrate`）
+
+- 提示音用 `Tools/make_sounds.swift` 合成（新加 `strikes` 和 chimeBells / chimeWind / chimeMarimba），`afconvert -f caff -d ima4` 转成 `App/Sounds/chime-*.caf`，没有第三方音频、不用授权。`FocusChime`（AppStorage `parcel.focus.chime`）决定通知声音和 `FocusAudio.chime()`；`fadeOut` 不会在提示音还在响时关掉音频会话。前台的专注结束通知 `userInfo.focusWork` 为真时只出横幅不出声。
+- 庆祝：`Celebration.shared` + `CelebrationOverlay`（Canvas 画的 110 片彩纸 + 卡片 + `.sensoryFeedback(.success)`），`ParcelApp` 在 active 从专注变成休息时触发；番茄钟界面里自己叠一层，根视图那层在番茄钟打开时不显示。
+- 验证：CoreChecks 通过；模拟器构建通过，App 包里有 3 个新 caf；模拟器里看到首页和番茄钟界面里的庆祝卡片、设置里的「结束提示音」。没验证：声音实际听感（模拟器里我听不到，选项里可以试听）、真机震动、彩纸动画过程（截图只抓到卡片）。
 
 ### 2026-12-21｜Claude Code：番茄钟放大转场和随手记（分支 `focus-zoom`）
 

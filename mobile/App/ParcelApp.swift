@@ -86,6 +86,9 @@ struct ParcelApp: App {
             .onChange(of: scenePhase, initial: true) { if scenePhase == .active { store.tidy() } }
             .modifier(SyncTriggers(store: store, login: login, autoSync: autoSync, phase: scenePhase))
             .onChange(of: store.data.active, initial: true) { FocusAudio.shared.sync(store.data.active, sound: focusSound) }
+            .onChange(of: store.data.active) { old, new in celebrate(after: old, now: new) }
+            // Under the timer screen the timer shows its own.
+            .overlay { if !showingFocus { CelebrationOverlay() } }
             .onChange(of: focusSound) { FocusAudio.shared.sync(store.data.active, sound: focusSound) }
             .task(id: scenePhase == .active ? store.data.active?.deadline : nil) {
                 guard scenePhase == .active, let session = store.data.active, let deadline = session.deadline else { return }
@@ -100,6 +103,15 @@ struct ParcelApp: App {
                 Button("好", role: .cancel) { store.error = nil }
             } message: { Text(store.error ?? "") }
         }
+    }
+
+    /// A focus session turned into a rest: well done. The chime rings unless the time ran out a while ago,
+    /// in the background, where the notification already rang it.
+    private func celebrate(after old: FocusSession?, now new: FocusSession?) {
+        guard old?.mode == .work, let new, new.mode != .work else { return }
+        let today = store.data.records.filter { Calendar.current.isDateInToday($0.date) }.count
+        Celebration.shared.show(count: max(1, today))
+        if (old?.deadline).map({ Date.now.timeIntervalSince($0) < 10 }) ?? true { FocusAudio.shared.chime() }
     }
 
     /// Starting a task with subtasks starts the step to do now.
