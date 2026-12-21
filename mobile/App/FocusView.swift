@@ -44,6 +44,12 @@ struct FocusView: View {
         }
     }
 
+    private func closeCapture() {
+        dictation.stop()
+        capturing = false
+        captureOpen = false
+    }
+
     private func askAssistant() {
         dictation.stop()
         let text = capture.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -186,6 +192,12 @@ struct FocusView: View {
                 FocusBuddy(session: session).padding(.bottom, 70)
             }
         }
+        // Open, a tap anywhere else puts the note bar away (anything typed stays for next time).
+        .overlay {
+            if captureOpen || dictation.listening {
+                Color.black.opacity(0.001).ignoresSafeArea().onTapGesture(perform: closeCapture)
+            }
+        }
         .overlay(alignment: .bottom) {
             if store.data.active != nil { captureArea }
         }
@@ -264,7 +276,7 @@ struct FocusView: View {
     /// Closed: a round speech-bubble button. Open: the note bar.
     @ViewBuilder private var captureArea: some View {
         Group {
-            if captureOpen || dictation.listening || !capture.isEmpty {
+            if captureOpen || dictation.listening {
                 captureBar.transition(.move(edge: .bottom).combined(with: .opacity))
             } else {
                 HStack(spacing: 10) {
@@ -285,17 +297,9 @@ struct FocusView: View {
                             .frame(width: 54, height: 54)
                             .background(Color.white.opacity(0.9), in: Circle())
                             .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
-                            .overlay(alignment: .topTrailing) {
-                                if !inbox.isEmpty {
-                                    Text("\(inbox.count)").font(.caption2.bold().monospacedDigit())
-                                        .foregroundStyle(.white)
-                                        .frame(minWidth: 18, minHeight: 18)
-                                        .background(Orbital.orange, in: Capsule())
-                                }
-                            }
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(inbox.isEmpty ? "随手记" : "随手记，已有 \(inbox.count) 条")
+                    .accessibilityLabel("随手记")
                 }
                 .padding(.horizontal, 20)
                 .padding(.bottom, 8)
@@ -354,11 +358,7 @@ struct FocusView: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel("随手记 \(inbox.count) 条")
                     }
-                    Button {
-                        dictation.stop()
-                        capturing = false
-                        captureOpen = false
-                    } label: {
+                    Button(action: closeCapture) {
                         Image(systemName: "chevron.down.circle.fill").font(.system(size: 24))
                             .foregroundStyle(Orbital.ink.opacity(0.35))
                     }
