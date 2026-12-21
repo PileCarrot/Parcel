@@ -25,6 +25,9 @@ struct SettingsView: View {
     @AppStorage(AutoSync.key) private var syncAutomatically = true
     @State private var settings = Settings()
     @AppStorage(FocusChime.key) private var chime = FocusChime.cheer
+    @AppStorage(LaunchView.enabledKey) private var launchEnabled = true
+    @AppStorage(BuddyTone.key) private var buddyTone = BuddyTone.gentle
+    @AppStorage(SeasonalSky.key) private var snow = true
     @State private var loaded = false
     @State private var askSave = false
     @Environment(\.dismiss) private var dismiss
@@ -66,6 +69,11 @@ struct SettingsView: View {
                     ForEach(FocusChime.allCases) { Text($0.label).tag($0) }
                 }
                 .onChange(of: chime) { FocusAudio.shared.chime(chime) }
+                Toggle("开始前的启动清单", isOn: $launchEnabled)
+                Picker("小鸟说话", selection: $buddyTone) {
+                    ForEach(BuddyTone.allCases) { Text($0.label).tag($0) }
+                }
+                Toggle("冬天飘雪", isOn: $snow)
             }
             Section {
                 DatePicker("每天开始", selection: time($settings.availableFrom), displayedComponents: .hourAndMinute)

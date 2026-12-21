@@ -21,6 +21,10 @@ struct FocusView: View {
     @State private var asking: AssistantAsk?
     /// Picked in 随手记; the assistant opens once that sheet has gone.
     @State private var askAfterInbox: AssistantAsk?
+    /// The note bar stays a small round button until tapped, so it does not sit there inviting other thoughts.
+    @State private var captureOpen = false
+    @AppStorage(FocusGoal.key) private var goal = ""
+    @AppStorage(SeasonalSky.key) private var snow = true
 
     private var inbox: [InboxNote] { InboxNote.decode(inboxData) }
     private var working: Bool { (store.data.active ?? lastSession)?.mode == .work }
@@ -32,6 +36,7 @@ struct FocusView: View {
         inboxData = InboxNote.encode(inbox + [InboxNote(text: String(text.prefix(500)))])
         capture = ""
         capturing = false
+        captureOpen = false
         flash = "记下了，休息时再处理"
         Task {
             try? await Task.sleep(for: .seconds(2.5))
@@ -47,6 +52,7 @@ struct FocusView: View {
         if !login.signedIn { inboxData = InboxNote.encode(inbox + [InboxNote(text: String(text.prefix(500)))]) }
         capture = ""
         capturing = false
+        captureOpen = false
         asking = AssistantAsk(text: text)
     }
 
@@ -97,6 +103,12 @@ struct FocusView: View {
                             .aspectRatio(1, contentMode: .fit)
                             .frame(maxWidth: 255)
                             .accessibilityLabel("剩余 \(left / 60) 分钟 \(left % 60) 秒")
+                            if !resting, !goal.isEmpty {
+                                Label(goal, systemImage: "flag")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(Orbital.ink.opacity(0.75))
+                                    .multilineTextAlignment(.center)
+                            }
                             if !resting, let last = store.data.nextStep(for: session.taskID) {
                                 NextStepCard(text: last.text, at: last.at, fill: Color.white.opacity(0.3))
                             }
@@ -170,7 +182,12 @@ struct FocusView: View {
         }
         // Floats over the bottom and rides up with the keyboard; the timer underneath stays where it is.
         .overlay(alignment: .bottom) {
-            if store.data.active != nil { captureBar }
+            if let session = store.data.active, session.mode == .work, !capturing {
+                FocusBuddy(session: session).padding(.bottom, 70)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if store.data.active != nil { captureArea }
         }
         .sheet(isPresented: $showingInbox, onDismiss: {
             asking = askAfterInbox
@@ -221,6 +238,7 @@ struct FocusView: View {
             if working, let session = store.data.active ?? lastSession {
                 FocusFill(session: session, running: store.data.active != nil,
                           base: Scheduler.pressure(store.data).cardColor)
+                if snow { SeasonalSky() }
             } else {
                 Orbital.paper.ignoresSafeArea()
             }
@@ -243,6 +261,54 @@ struct FocusView: View {
         }
     }
 
+    /// Closed: a round speech-bubble button. Open: the note bar.
+    @ViewBuilder private var captureArea: some View {
+        Group {
+            if captureOpen || dictation.listening || !capture.isEmpty {
+                captureBar.transition(.move(edge: .bottom).combined(with: .opacity))
+            } else {
+                HStack(spacing: 10) {
+                    Spacer()
+                    if let flash {
+                        Text(flash).font(.footnote.weight(.medium))
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .background(Color.white.opacity(0.85), in: Capsule())
+                            .transition(.opacity)
+                    }
+                    Button {
+                        captureOpen = true
+                        capturing = true
+                    } label: {
+                        Image(systemName: "text.bubble")
+                            .font(.system(size: 22, weight: .medium))
+                            .foregroundStyle(Orbital.ink.opacity(0.75))
+                            .frame(width: 54, height: 54)
+                            .background(Color.white.opacity(0.9), in: Circle())
+                            .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
+                            .overlay(alignment: .topTrailing) {
+                                if !inbox.isEmpty {
+                                    Text("\(inbox.count)").font(.caption2.bold().monospacedDigit())
+                                        .foregroundStyle(.white)
+                                        .frame(minWidth: 18, minHeight: 18)
+                                        .background(Orbital.orange, in: Capsule())
+                                }
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(inbox.isEmpty ? "随手记" : "随手记，已有 \(inbox.count) 条")
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 8)
+                .transition(.opacity)
+            }
+        }
+        .animation(.spring(duration: 0.3), value: captureOpen)
+        .animation(.easeInOut(duration: 0.25), value: flash)
+        .onChange(of: capturing) {
+            if !capturing, capture.isEmpty, !dictation.listening { captureOpen = false }
+        }
+    }
+
     /// One line at the bottom: write or say what came up, then keep it for later or hand it to the assistant.
     private var captureBar: some View {
         let text = capture.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -260,7 +326,8 @@ struct FocusView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(dictation.listening ? "停止听写" : "语音随手记")
-                TextField(flash ?? (dictation.listening ? "在听…" : "想到别的事？先记下来"), text: $capture)
+                TextField(dictation.listening ? "在听…（最长 30 秒）" : "记一下，休息时再处理", text: $capture, axis: .vertical)
+                    .lineLimit(1...4)
                     .focused($capturing)
                     .submitLabel(.done)
                     .onSubmit(saveCapture)
@@ -278,13 +345,25 @@ struct FocusView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("交给助手，直接加成任务")
-                } else if !inbox.isEmpty {
-                    Button { showingInbox = true } label: {
-                        Label("\(inbox.count)", systemImage: "tray.full")
-                            .font(.subheadline.weight(.medium).monospacedDigit())
+                } else {
+                    if !inbox.isEmpty {
+                        Button { showingInbox = true } label: {
+                            Label("\(inbox.count)", systemImage: "tray.full")
+                                .font(.subheadline.weight(.medium).monospacedDigit())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("随手记 \(inbox.count) 条")
+                    }
+                    Button {
+                        dictation.stop()
+                        capturing = false
+                        captureOpen = false
+                    } label: {
+                        Image(systemName: "chevron.down.circle.fill").font(.system(size: 24))
+                            .foregroundStyle(Orbital.ink.opacity(0.35))
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("随手记 \(inbox.count) 条")
+                    .accessibilityLabel("收起随手记")
                 }
             }
             .foregroundStyle(Orbital.ink.opacity(0.75))

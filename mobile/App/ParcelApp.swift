@@ -18,6 +18,9 @@ struct ParcelApp: App {
     /// Set when the timer is opened from the Today card, which it then grows out of.
     @State private var focusZoom: Namespace.ID?
     @State private var zoomFromCard = false
+    /// Picked to start: the 启动清单 shows first, and the timer starts when it is done or skipped.
+    @State private var launching: WorkTask?
+    @AppStorage(LaunchView.enabledKey) private var launchEnabled = true
     @State private var tab = Tab.today
     @State private var showingAssistant = false
     @AppStorage(FocusSound.key) private var focusSound = FocusSound.off
@@ -101,9 +104,8 @@ struct ParcelApp: App {
                 showingAssistant = true
                 Task { await login.receive(url) }
             }
-            .fullScreenCover(isPresented: $showingFocus) {
-                NavigationStack { FocusView() }
-                    .modifier(FocusZoom(space: zoomFromCard ? focusZoom : nil))
+            .fullScreenCover(isPresented: $showingFocus, onDismiss: { launching = nil }) {
+                focusScreen.modifier(FocusZoom(space: zoomFromCard ? focusZoom : nil))
             }
             .environmentObject(store)
             .environmentObject(login)
@@ -141,6 +143,23 @@ struct ParcelApp: App {
     }
 
     /// Starting a task with subtasks starts the step to do now.
+    @ViewBuilder private var focusScreen: some View {
+        NavigationStack {
+            if let task = launching {
+                LaunchView(task: task, begin: { begin(task) }, cancel: { showingFocus = false })
+            } else {
+                FocusView()
+            }
+        }
+    }
+
+    /// The 启动清单 is done: the timer starts on the same screen.
+    private func begin(_ task: WorkTask) {
+        store.start(.work, task: task)
+        if store.data.active?.taskID == task.id { withAnimation(.easeInOut(duration: 0.4)) { launching = nil } }
+        else { showingFocus = false }
+    }
+
     private func start(_ task: WorkTask) {
         var target = task
         if !store.data.subtasks(of: task).isEmpty {
@@ -150,7 +169,15 @@ struct ParcelApp: App {
             }
             target = step
         }
-        if store.data.active == nil || store.data.active?.mode != .work { store.start(.work, task: target) }
+        if store.data.active == nil || store.data.active?.mode != .work {
+            if launchEnabled {
+                launching = target
+                showingFocus = true
+                return
+            }
+            UserDefaults.standard.set("", forKey: FocusGoal.key)
+            store.start(.work, task: target)
+        }
         if store.data.active?.taskID == target.id { showingFocus = true }
         else if store.data.active != nil { store.error = "已有任务正在计时，请从今日页返回倒计时" }
     }
