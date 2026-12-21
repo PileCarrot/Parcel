@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Parcel read-only MCP server (stdio). Lets an assistant such as Claude or ChatGPT read your Parcel tasks,
-// day, goals and focus history. It never writes. See mcp/README.md.
+// Parcel MCP server (stdio). Lets an assistant such as Claude or ChatGPT read your Parcel tasks, day, goals and
+// focus history, find free time, and add a task or a fixed event (marked as added by AI, and only those can be
+// taken back here). It never edits or deletes what you made. See mcp/README.md.
 //
 //   node parcel-mcp.mjs login you@example.com   sign in once with a link sent by email
 //   node parcel-mcp.mjs status | logout
@@ -14,7 +15,8 @@ import { homedir, platform } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createInterface } from 'node:readline'
-import { day, focusHistory, goals, listTasks, normalize, TAGS } from './data.mjs'
+import { day, focusHistory, goals, listTasks, localTime, normalize, TAGS } from './data.mjs'
+import { addEvent, addTask, freeTime, removeAdded, writable } from './write.mjs'
 
 // The same public project and publishable key the iOS app ships with.
 const BASE = process.env.PARCEL_SUPABASE_URL ?? 'https://eqrwymylblbcehfeseka.supabase.co'
@@ -26,7 +28,7 @@ const DIR = platform() === 'darwin'
   : join(process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config'), 'parcel-mcp')
 const SESSION = join(DIR, 'session.json')
 const TZ = process.env.PARCEL_TZ ?? Intl.DateTimeFormat().resolvedOptions().timeZone
-const VERSION = '0.1.0'
+const VERSION = '0.2.0'
 
 // ---------- Sign-in ----------
 
@@ -112,23 +114,56 @@ async function loadData() {
   if (process.env.PARCEL_FILE) {
     raw = JSON.parse(await readFile(process.env.PARCEL_FILE, 'utf8'))
   } else {
-    const res = await fetch(`${BASE}/rest/v1/rpc/parcel_sync_v2`, {
-      method: 'POST',
-      headers: { apikey: KEY, Authorization: `Bearer ${await accessToken()}`, 'Content-Type': 'application/json' },
-      // Reading only: no payload. Meal and sleep records stay out (include_life false).
-      body: JSON.stringify({ include_life: false }),
-    })
-    if (res.status === 401) { session = { ...session, expires_at: 0 }; throw new Error('登录已过期，请再问一次；仍然失败就重新运行 login。') }
-    if (!res.ok) throw new Error(`读取云端数据失败（${res.status}）`)
-    raw = await res.json()
+    // No payload: a read. Meal and sleep records stay out (include_life false).
+    raw = await rpc({ include_life: false })
   }
   cache = { at: Date.now(), data: normalize(raw) }
   return cache.data
 }
 
+// Read, change, write back with the revision just read. The RPC refuses a write that drops rows it holds or
+// that comes after someone else's, so a phone syncing at the same moment is never overwritten: read again.
+async function mutate(change) {
+  if (process.env.PARCEL_FILE) throw new Error('读本地文件时不能修改。要改的话，去掉 PARCEL_FILE 用云端模式。')
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const read = await rpc({ include_life: false })
+    const payload = writable(read.payload)
+    const result = change(payload, new Date())
+    const res = await fetch(`${BASE}/rest/v1/rpc/parcel_sync_v2`, {
+      method: 'POST',
+      headers: { apikey: KEY, Authorization: `Bearer ${await accessToken()}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ include_life: false, expected: read.revision, payload }),
+    })
+    if (res.ok) { cache = { at: 0, data: null }; return result }
+    const body = await res.text()
+    if (res.status === 409 || body.includes('PT409')) continue
+    throw new Error(`写入云端失败（${res.status}）`)
+  }
+  throw new Error('手机正在同步，写了三次都冲突了。过一会儿再试。')
+}
+
+async function rpc(body) {
+  const res = await fetch(`${BASE}/rest/v1/rpc/parcel_sync_v2`, {
+    method: 'POST',
+    headers: { apikey: KEY, Authorization: `Bearer ${await accessToken()}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  if (res.status === 401) { session = { ...session, expires_at: 0 }; throw new Error('登录已过期，请再问一次；仍然失败就重新运行 login。') }
+  if (!res.ok) throw new Error(`读取云端数据失败（${res.status}）`)
+  return res.json()
+}
+
 // ---------- MCP ----------
 
 const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
+const adds = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
+const TIME = { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}$', description: '本地时间 yyyy-MM-dd HH:mm' }
+const summary = (kind, row) => ({
+  added: kind, id: row.id, title: row.title,
+  ...(row.start ? { start: localTime(row.start, TZ), end: localTime(row.end, TZ) } : {}),
+  ...(row.due ? { due: localTime(row.due, TZ) } : {}),
+  note: '已写到云端，手机打开 Parcel 同步后就能看到。想撤回就用 undo_added 和这个 id。',
+})
 const DATE = { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: '日期 yyyy-MM-dd。不填就是今天（凌晨 4 点前算前一天）。' }
 
 const TOOLS = [
@@ -172,9 +207,74 @@ const TOOLS = [
     annotations: { title: '专注记录', ...readOnly },
     run: (data, a) => focusHistory(data, { days: a.days ?? 7 }, TZ),
   },
+  {
+    name: 'find_free_time',
+    title: '找空闲时间',
+    description: '某一天在固定事件之间的空档（默认 9:00–22:00，至少 30 分钟），已经过去的时间不算。用来给新的固定事件挑时间。自动排程的任务块不在云端，挑的时候留点余量。',
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        date: DATE,
+        minutes: { type: 'integer', minimum: 5, maximum: 720, description: '至少要多长，分钟，默认 30' },
+        from: { type: 'string', pattern: '^\\d{2}:\\d{2}$', description: '从几点开始找，HH:mm，默认 09:00' },
+        until: { type: 'string', pattern: '^\\d{2}:\\d{2}$', description: '找到几点，HH:mm，默认 22:00' },
+      },
+    },
+    annotations: { title: '找空闲时间', ...readOnly },
+    run: (data, a) => freeTime(data, a, TZ),
+  },
+  {
+    name: 'add_event',
+    title: '加固定事件',
+    description: '在 Parcel 里加一个固定事件（有确定时间的事，比如整理冰箱、看牙、开会）。默认提前 15 和 5 分钟提醒。加之前先跟用户确认时间；不确定什么时候有空，先用 find_free_time。',
+    inputSchema: {
+      type: 'object', additionalProperties: false, required: ['title', 'start'],
+      properties: {
+        title: { type: 'string', description: '名称，最多 100 字' },
+        start: TIME,
+        end: { ...TIME, description: '结束，本地时间 yyyy-MM-dd HH:mm。不填就用 minutes' },
+        minutes: { type: 'integer', minimum: 5, maximum: 1440, description: '时长，分钟，默认 60（不填 end 时用）' },
+        reminders: { type: 'array', items: { type: 'integer', minimum: 0, maximum: 10080 }, description: '提前几分钟提醒，比如 [15, 5]；[] 不提醒；不填用默认 15 和 5' },
+        alarm: { type: 'boolean', description: '开始时响闹钟' },
+        location: { type: 'string' },
+        notes: { type: 'string' },
+      },
+    },
+    annotations: { title: '加固定事件', ...adds },
+    write: (payload, a, now) => summary('固定事件', addEvent(payload, a, now, TZ)),
+  },
+  {
+    name: 'add_task',
+    title: '加任务',
+    description: '在 Parcel 里加一个待办任务（没有固定时间、让 App 自动排程的事）。有固定时间的用 add_event。',
+    inputSchema: {
+      type: 'object', additionalProperties: false, required: ['title'],
+      properties: {
+        title: { type: 'string', description: '标题，最多 100 字' },
+        category: { type: 'string', description: '大类，比如「生活」「课程作业」。不填就是「待分类」' },
+        pomodoros: { type: 'integer', minimum: 1, maximum: 20, description: '大概几个番茄（每个 25 分钟），默认 1' },
+        due: { type: 'string', description: '截止：yyyy-MM-dd（那天 23:59）或 yyyy-MM-dd HH:mm' },
+        earliest: { ...TIME, description: '最早什么时候开始，本地时间 yyyy-MM-dd HH:mm' },
+        wish: { type: 'boolean', description: '放进「想做」而不是「必须做」' },
+        chore: { type: 'boolean', description: '生活类杂事（打扫、买东西）' },
+        notes: { type: 'string' },
+      },
+    },
+    annotations: { title: '加任务', ...adds },
+    write: (payload, a, now) => summary('任务', addTask(payload, a, now, TZ)),
+  },
+  {
+    name: 'undo_added',
+    title: '撤回助手加的内容',
+    description: '撤回用 add_task 或 add_event 加的一项（用加的时候返回的 id）。用户自己建的、或加了之后在手机上改过的，不能在这里删。',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['id'], properties: { id: { type: 'string' } } },
+    annotations: { title: '撤回助手加的内容', readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    write: (payload, a, now) => ({ removed: removeAdded(payload, a.id, now) }),
+  },
 ]
 
-const INSTRUCTIONS = `Parcel 是用户的时间管理 App。这些工具只读，不能改任何数据；用户想改的话，请他在手机上改。
+const INSTRUCTIONS = `Parcel 是用户的时间管理 App。可以读任务、某一天、目标和专注记录，可以加任务（add_task）和固定事件（add_event），
+加之前先跟用户确认内容和时间。不能改或删用户自己建的东西，只能用 undo_added 撤回助手加的；用户想改别的，请他在手机上改。
 时间都是本地时间（${TZ}）。计划没完成不算失败：回答时不要列「逾期」清单、不要批评，给一个现在能做的最小下一步。
 饮食和睡眠记录不会通过这里提供。`
 
@@ -188,17 +288,18 @@ export async function handle(message) {
       return reply({
         protocolVersion: PROTOCOLS.includes(params.protocolVersion) ? params.protocolVersion : PROTOCOLS[0],
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: 'parcel', title: 'Parcel（只读）', version: VERSION },
+        serverInfo: { name: 'parcel', title: 'Parcel', version: VERSION },
         instructions: INSTRUCTIONS,
       })
     case 'ping': return reply({})
     case 'tools/list':
-      return reply({ tools: TOOLS.map(({ run, ...tool }) => tool) })
+      return reply({ tools: TOOLS.map(({ run, write, ...tool }) => tool) })
     case 'tools/call': {
       const tool = TOOLS.find(t => t.name === params.name)
       if (!tool) return { jsonrpc: '2.0', id, error: { code: -32602, message: `没有这个工具：${params.name}` } }
       try {
-        const result = tool.run(await loadData(), params.arguments ?? {})
+        const args = params.arguments ?? {}
+        const result = tool.write ? await mutate((payload, now) => tool.write(payload, args, now)) : tool.run(await loadData(), args)
         return reply({ content: [{ type: 'text', text: JSON.stringify(result, null, 1) }], structuredContent: result })
       } catch (e) {
         return reply({ content: [{ type: 'text', text: e.message }], isError: true })

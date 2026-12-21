@@ -15,7 +15,7 @@ export function instant(value) {
   return Number.isNaN(date.getTime()) ? null : date
 }
 
-function parts(date, timeZone) {
+export function parts(date, timeZone) {
   const f = new Intl.DateTimeFormat('en-CA', {
     timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   })

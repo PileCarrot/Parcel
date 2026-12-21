@@ -48,7 +48,11 @@ PR #16、#17、#18 已合并进 main。
 
 基于 main dd7f08f（PR #15 之后）。修了一个会让同步永久失败的 bug：一台设备删了任务或父节点，另一台之后又改了对应的分支节点，合并后节点指向不存在的记录，校验失败，之后每次同步都报「请检查时长和日期」。现在合并后先修正悬空引用、超过两层的任务、循环、重复的饭点和睡眠记录，再校验（规则见 [数据规范](DATA_MODEL.md)「同步与隐私」）。同步改成自动：打开、离开 App、登录时，以及修改后 5 秒；设置页有「自动同步」开关和「立即同步」。合并结果和云端一样时不写云端。**未在真实账号上联调**，需要登录受邀账号在两台设备（或模拟器加真机）上试一次。没有改云端，不需要部署。
 
-### 只读 MCP（readonly-mcp）
+### MCP（readonly-mcp → mcp-write）
+
+2026-12-21 起 MCP 可以写：`find_free_time`、`add_event`、`add_task`、`undo_added`（见 `mcp/write.mjs`）。只加不改，标 source = ai，只能撤回 AI 加的且之后没人改过的。云端实测过一次加固定事件再撤回。下一步：远程 MCP + OAuth（手机上的 Claude、ChatGPT 才能用）。
+
+以下是只读版的记录：
 
 基于 main dd7f08f。新目录 `mcp/`：本机运行的 MCP 服务器，四个只读工具（任务、某一天、计划和目标、专注记录），读云端 v2 快照（`parcel_sync_v2` 只读调用，不含饮食睡眠），或用 `PARCEL_FILE` 读本地备份。登录用邮件链接 + PKCE，回调 `http://127.0.0.1:8765/callback`，**2026-12-20 已加入 Supabase Redirect URLs，邮件链接 + PKCE 登录尚未实测**。本地文件模式和协议已测。云端不存排程结果，所以没有「几点做什么」。下一步：写入工具（加任务、改任务、标完成、删除，标 source = ai，可撤销），之后远程 MCP + OAuth。说明见 `mcp/README.md`。
 
@@ -197,6 +201,12 @@ Supabase 已部署任务与 Branch 节点同步、每日额度和 parse v2 协�
 ---
 
 ## 日志
+
+### 2026-12-21｜Claude Code：MCP 可以加任务和固定事件（分支 `mcp-write`）
+
+- 新增 `mcp/write.mjs`：本地时间解析（按时区，含夏令时）、按 App 的编码生成 WorkTask + BranchNode、FixedEvent（含新的提醒字段）、找空档、撤回（只撤 source = ai 且 createdAt = updatedAt 的行，任务连步骤和节点一起，写删除标记）。`parcel-mcp.mjs` 加 `mutate`：读 `parcel_sync_v2` 拿 revision 和 payload，改完带 expected 写回，409 时重读重试三次。读本地文件时拒绝写。
+- 验证：`node --test mcp/*.test.mjs` 10 项通过（新增 write.test.mjs）；用 Swift 的 `ParcelSnapshot` 解码 MCP 写出的 JSON 并合并，正常；**在真实云端账号上**加了一个固定事件「Parcel MCP 测试（会马上撤回）」，get_day 看得到，undo_added 后消失（云端留了删除标记）。
+- 没验证：手机同步后看到 AI 加的任务和事件（要装新版 App）。正在运行的 MCP 进程要重连才会加载新工具。
 
 ### 2026-12-21｜Claude Code：固定事件提醒和闹钟（分支 `event-reminders`）
 
