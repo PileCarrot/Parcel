@@ -53,6 +53,8 @@ struct TodayView: View {
                     featuredCard(at: context.date, task: task,
                                  title: active.mode == .work ? task?.title ?? active.title : "休息一下", startsAt: nil,
                                  minutes: active.total / 60, actionTitle: active.mode == .work ? "返回倒计时" : "返回休息",
+                                 pausedLeft: active.runningSince == nil
+                                    ? max(0, active.total - Int(active.elapsed(at: context.date))) : nil,
                                  action: resumeFocus)
                 } else if let night {
                     goodnightCard(night)
@@ -142,7 +144,8 @@ struct TodayView: View {
     }
 
     private func featuredCard(at date: Date, task: WorkTask?, title: String, startsAt: Date?, minutes: Int,
-                              actionTitle: String, action: @escaping () -> Void) -> some View {
+                              actionTitle: String, pausedLeft: Int? = nil,
+                              action: @escaping () -> Void) -> some View {
         let project = task?.parentTaskID.flatMap { id in store.data.tasks.first { $0.id == id }?.title }
         return VStack(alignment: .leading, spacing: 0) {
             Text(startsAt == nil ? "现在" : PlanEntry.dayTime(startsAt!, now: date) + " 开始")
@@ -163,8 +166,15 @@ struct TodayView: View {
                 .lineLimit(3)
                 .minimumScaleFactor(0.7)
             HStack(spacing: 4) {
-                Image(systemName: "clock").accessibilityHidden(true)
-                Text("\(minutes) 分钟 · \(energyLabel(task?.energy))")
+                if let pausedLeft {
+                    // Put away mid-work: the countdown is waiting here.
+                    Image(systemName: "pause.circle.fill").accessibilityHidden(true)
+                    Text(String(format: "已暂停 · 还剩 %d:%02d", pausedLeft / 60, pausedLeft % 60))
+                        .monospacedDigit()
+                } else {
+                    Image(systemName: "clock").accessibilityHidden(true)
+                    Text("\(minutes) 分钟 · \(energyLabel(task?.energy))")
+                }
             }
             .font(.footnote).foregroundStyle(.secondary)
             .padding(.top, 8)

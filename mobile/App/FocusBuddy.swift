@@ -37,6 +37,10 @@ enum BuddyTone: String, CaseIterable, Identifiable {
 /// Shape and motion follow the 黑猫团子 prototype (q.html).
 struct FocusBuddy: View {
     let session: FocusSession
+    /// Something it can stand on, in global coordinates: the note bar while it is open.
+    var perch: CGRect? = nil
+    /// A tap beside it while it is up on the perch (puts the note bar away).
+    var onBlank: (() -> Void)? = nil
     @AppStorage(BuddyTone.key) private var tone = BuddyTone.gentle
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sim = CatSim()
@@ -44,38 +48,43 @@ struct FocusBuddy: View {
     @State private var saying: String?
     @State private var bubbleX: CGFloat = 0
 
-    static let height: CGFloat = 170
+    /// Its floor sits this far above the bottom of the screen, clear of the note button.
+    static let groundInset: CGFloat = 76
     private static let tapStrip: CGFloat = 70
     private static let space = "buddy"
 
     var body: some View {
         GeometryReader { geometry in
+            let frame = geometry.frame(in: .global)
+            let local = perch.map { $0.offsetBy(dx: -frame.minX, dy: -frame.minY) }
+            let ground = geometry.size.height - Self.groundInset
+            let up = local.map { $0.minY < ground - 4 } ?? false
+            let surface = up ? local!.minY : ground
             ZStack(alignment: .topLeading) {
                 TimelineView(.animation(minimumInterval: 1 / 60, paused: reduceMotion)) { context in
                     Canvas { canvas, size in
-                        sim.step(to: context.date, size: size, still: reduceMotion)
+                        sim.step(to: context.date, size: size, ground: ground, perch: local, still: reduceMotion)
                         sim.draw(in: &canvas)
                     }
                 }
                 .allowsHitTesting(false)
-                // Only the strip along the floor takes taps, so the jumps never cover the buttons above.
-                VStack(spacing: 0) {
-                    Spacer(minLength: 0)
-                    Color.clear
-                        .frame(height: Self.tapStrip)
-                        .contentShape(Rectangle())
-                        .onTapGesture(coordinateSpace: .named(Self.space)) { point in
-                            if sim.tap(at: point) {
-                                pokes += 1
-                                say(force: true)
-                            }
+                // Only a strip just above where it stands takes taps, so it never covers the buttons.
+                Color.clear
+                    .frame(width: geometry.size.width, height: Self.tapStrip)
+                    .contentShape(Rectangle())
+                    .onTapGesture(coordinateSpace: .named(Self.space)) { point in
+                        switch sim.tap(at: point, blankTaps: up && onBlank != nil) {
+                        case .poke: pokes += 1; say(force: true)
+                        case .blank: onBlank?()
+                        case .hop: break
                         }
-                        .accessibilityElement()
-                        .accessibilityLabel("团子")
-                        .accessibilityHint("点一下，它会说句话")
-                        .accessibilityAddTraits(.isButton)
-                        .accessibilityAction { pokes += 1; sim.poke(); say(force: true) }
-                }
+                    }
+                    .position(x: geometry.size.width / 2, y: surface + 10 - Self.tapStrip / 2)
+                    .accessibilityElement()
+                    .accessibilityLabel("团子")
+                    .accessibilityHint("点一下，它会说句话")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { pokes += 1; sim.poke(); say(force: true) }
                 if let saying {
                     Text(saying)
                         .font(.footnote.weight(.medium))
@@ -85,14 +94,15 @@ struct FocusBuddy: View {
                         .fixedSize()
                         // Beside its head, on whichever side has room, clear of the buttons above.
                         .frame(width: 1, alignment: bubbleX < geometry.size.width / 2 ? .leading : .trailing)
-                        .position(x: bubbleX + (bubbleX < geometry.size.width / 2 ? 44 : -44), y: Self.height - 44)
+                        .position(x: bubbleX + (bubbleX < geometry.size.width / 2 ? 44 : -44), y: surface - 30)
                         .transition(.scale(scale: 0.6, anchor: bubbleX < geometry.size.width / 2 ? .leading : .trailing).combined(with: .opacity))
                         .allowsHitTesting(false)
                 }
             }
+            // Its words stay where they were said; when it changes level, they go.
+            .onChange(of: up) { withAnimation(.easeOut(duration: 0.2)) { saying = nil } }
         }
         .coordinateSpace(.named(Self.space))
-        .frame(height: Self.height)
         .sensoryFeedback(.impact(weight: .light), trigger: pokes)
         .task(id: session.id) { await chat() }
     }
@@ -129,11 +139,14 @@ final class CatSim {
     private var bodyHeight: CGFloat { 104 * k }
 
     private(set) var x: CGFloat = -1
-    private var y: CGFloat = 0          // height above the floor
+    private var feet: CGFloat = -1      // where its feet are, in the view's own coordinates (down is +)
     private var vx: CGFloat = 0, vy: CGFloat = 0
-    private var onGround = true
-    private var size = CGSize(width: 300, height: FocusBuddy.height)
-    private var floor: CGFloat { size.height - 14 }
+    private var onGround = true         // standing on something: the ground, or the perch when `perched`
+    private var perched = false
+    private var size = CGSize(width: 300, height: 600)
+    private var ground: CGFloat = 0
+    private var perch: CGRect?
+    enum Tap { case poke, hop, blank }
 
     private var scaleX: CGFloat = 1, scaleY: CGFloat = 1
     private var vScaleX: CGFloat = 0, vScaleY: CGFloat = 0
@@ -191,6 +204,7 @@ final class CatSim {
     private func leap(_ j: (vx: CGFloat, vy: CGFloat, double: Bool)) {
         anticipating = 0
         onGround = false
+        perched = false
         vx = j.vx; vy = j.vy; doubleHop = j.double
         targetScaleX = 1; targetScaleY = 1
         let stretch = min(0.42, abs(j.vy / k) / 1400 * (0.7 + jelly * 0.5))
@@ -203,8 +217,9 @@ final class CatSim {
     private func hop() {
         guard onGround, anticipating <= 0 else { return }
         var dir: CGFloat = Bool.random() ? -1 : 1
-        if x < size.width * 0.22 { dir = 1 }
-        if x > size.width * 0.78 { dir = -1 }
+        let (lo, hi) = bounds
+        if x < lo + (hi - lo) * 0.22 { dir = 1 }
+        if x > lo + (hi - lo) * 0.78 { dir = -1 }
         let roll = Double.random(in: 0..<1)
         if roll < 0.55 {
             jump(vx: dir * .random(in: 95...210), vy: -.random(in: 460...580), wait: 0.13)
@@ -215,6 +230,32 @@ final class CatSim {
             jump(vx: dir * .random(in: 135...230), vy: -.random(in: 500...585), wait: 0.12, double: true)
         }
         wander = .random(in: 4...9)
+    }
+
+    /// Where it may walk: the screen, or the perch it stands on.
+    private var bounds: (CGFloat, CGFloat) {
+        if perched, let perch { return (perch.minX + halfWidth + 4, perch.maxX - halfWidth - 4) }
+        return (halfWidth + 6, size.width - halfWidth - 6)
+    }
+
+    /// The perch, if it is up above the ground and wide enough to stand on where it is.
+    private var usablePerch: CGRect? {
+        guard let perch, perch.minY < ground - 4 else { return nil }
+        return perch
+    }
+
+    /// A jump that lands on a spot higher up (or lower down), arcing a little above it.
+    private func jump(to target: CGPoint) {
+        let rise = max(0, feet - target.y) + 30
+        let up = sqrt(2 * gravity * rise)
+        let down = sqrt(2 * 30 / gravity) + max(0, target.y - feet) / up
+        let time = up / gravity + down
+        anticipating = 0.16
+        pending = ((target.x - x) / time, -up, false)
+        idle = 0
+        targetLookX = target.x >= x ? 0.8 : -0.8
+        targetLookY = -0.6
+        targetScaleY = 0.66; targetScaleX = 1.38
     }
 
     /// Poked: a squish, a happy face and a little pop up.
@@ -232,80 +273,119 @@ final class CatSim {
         wander = 4
     }
 
-    /// A tap on the cat pokes it (true); a tap beside it sends it hopping there.
-    func tap(at point: CGPoint) -> Bool {
-        let top = floor - y - bodyHeight * scaleY
-        if abs(point.x - x) < halfWidth + 10, point.y > top - 10, point.y < floor - y + 10 {
+    /// A tap on the cat pokes it; a tap beside it sends it hopping there, or is passed on when `blankTaps`.
+    func tap(at point: CGPoint, blankTaps: Bool) -> Tap {
+        let top = feet - bodyHeight * scaleY
+        if abs(point.x - x) < halfWidth + 10, point.y > top - 10, point.y < feet + 10 {
             poke()
-            return true
+            return .poke
         }
-        guard onGround, anticipating <= 0 else { return false }
-        let target = max(halfWidth + 8, min(size.width - halfWidth - 8, point.x))
+        if blankTaps { return .blank }
+        guard onGround, anticipating <= 0 else { return .hop }
+        let (lo, hi) = bounds
+        let target = max(lo, min(hi, point.x))
         let dx = (target - x) / k
         let vyUp = -(520 + min(350, abs(dx) * 0.72))
         let flight = -2 * vyUp / 2150
         jump(vx: dx / max(0.35, flight), vy: vyUp)
         targetLookX = dx >= 0 ? min(1, abs(dx) / 120) : -min(1, abs(dx) / 120)
         wander = 5
-        return false
+        return .hop
+    }
+
+    private func land(at surface: CGFloat, perch: Bool) {
+        let impact = vy / k
+        feet = surface
+        if impact > 680 {
+            vy = -vy * (0.22 + jelly * 0.25)
+            vx *= 0.72
+            squish(-min(0.45, impact / 1500 * (0.7 + jelly * 0.5)), kick: -5.5 * jelly)
+            setFace(.oof, for: 0.5)
+        } else {
+            vy = 0; vx *= 0.25
+            onGround = true
+            perched = perch
+            targetScaleX = 1; targetScaleY = 1
+            let squash = min(0.42, impact / 1200 * (0.65 + jelly * 0.55))
+            if squash > 0.05 { squish(-squash, kick: -4.8 * jelly) }
+            if doubleHop {
+                doubleHop = false
+                jump(vx: (vx >= 0 ? 1 : -1) * .random(in: 110...200), vy: -460, wait: 0.08)
+            }
+        }
     }
 
     // MARK: Time
 
-    func step(to now: Date, size: CGSize, still: Bool) {
+    func step(to now: Date, size: CGSize, ground: CGFloat, perch: CGRect?, still: Bool) {
         self.size = size
-        if x < 0 { x = size.width * 0.3 }
+        self.ground = ground
+        self.perch = perch
+        if x < 0 { x = size.width * 0.3; feet = ground }
         let dt = CGFloat(min(0.032, max(0, now.timeIntervalSince(last ?? now))))
         last = now
-        if still { return }
+        if still { feet = ground; return }
 
         if anticipating > 0 {
             anticipating -= Double(dt)
             if anticipating <= 0, let j = pending { pending = nil; leap(j) }
         }
 
-        let minX = halfWidth + 6, maxX = size.width - halfWidth - 6
+        let screen = (halfWidth + 6, size.width - halfWidth - 6)
+        if onGround {
+            if perched {
+                if let p = usablePerch, x > p.minX, x < p.maxX {
+                    feet = p.minY                       // rides along as the bar moves
+                } else if perch != nil, perch!.minY >= ground - 4 {
+                    perched = false; feet = ground      // carried back down to the floor
+                } else {
+                    perched = false                     // the bar went away: hop off
+                    if anticipating <= 0 { leap((x < size.width / 2 ? 40 : -40, -300 * k, false)) }
+                    setFace(.surprised, for: 0.8)
+                }
+            } else if let p = usablePerch, x > p.minX + 10, x < p.maxX - 10, anticipating <= 0 {
+                if p.maxY > ground {
+                    // Coming up from below, right under it: lifted up with a squish.
+                    perched = true; feet = p.minY
+                    squish(-0.3, kick: -4); setFace(.surprised, for: 0.7)
+                    idle = 0
+                } else {
+                    // Already up there: jump onto it.
+                    let spot = max(p.minX + halfWidth + 12, min(p.maxX - halfWidth - 12, x))
+                    jump(to: CGPoint(x: spot, y: p.minY))
+                    setFace(.happy, for: 1.2)
+                }
+            }
+        }
+
         if !onGround {
+            let before = feet
             vy += gravity * dt
             x += vx * dt
-            y -= vy * dt
+            feet += vy * dt
             let air = min(0.22, abs(vy / k) * 0.00022 * jelly)
             targetScaleY = 1 + air
             targetScaleX = 1 - air * 0.7
             let targetSkew = max(-16, min(16, -vx / k * 0.018))
             skew += (targetSkew - skew) * min(1, dt * 12)
-            if x < minX || x > maxX {
-                x = max(minX, min(maxX, x))
-                vx = (x == minX ? 1 : -1) * abs(vx) * (0.45 + jelly * 0.3)
+            if x < screen.0 || x > screen.1 {
+                x = max(screen.0, min(screen.1, x))
+                vx = (x == screen.0 ? 1 : -1) * abs(vx) * (0.45 + jelly * 0.3)
                 squish(0.22, kick: 3.2)
                 setFace(.oof, for: 0.55)
             }
-            let ceiling = size.height - bodyHeight - 22
-            if y > ceiling { y = ceiling; vy = abs(vy) * 0.4; squish(-0.22, kick: -2.5) }
-            if y <= 0 {
-                let impact = vy / k
-                y = 0
-                if impact > 680 {
-                    vy = -vy * (0.22 + jelly * 0.25)
-                    vx *= 0.72
-                    squish(-min(0.45, impact / 1500 * (0.7 + jelly * 0.5)), kick: -5.5 * jelly)
-                    setFace(.oof, for: 0.5)
-                } else {
-                    vy = 0; vx *= 0.25
-                    onGround = true
-                    targetScaleX = 1; targetScaleY = 1
-                    let squash = min(0.42, impact / 1200 * (0.65 + jelly * 0.55))
-                    if squash > 0.05 { squish(-squash, kick: -4.8 * jelly) }
-                    if doubleHop {
-                        doubleHop = false
-                        jump(vx: (vx >= 0 ? 1 : -1) * .random(in: 110...200), vy: -460, wait: 0.08)
-                    }
-                }
+            if feet - bodyHeight < 12 { feet = bodyHeight + 12; vy = abs(vy) * 0.4; squish(-0.22, kick: -2.5) }
+            // The perch only catches it from above.
+            if vy > 0, let p = usablePerch, x > p.minX, x < p.maxX, before <= p.minY + 2, feet >= p.minY {
+                land(at: p.minY, perch: true)
+            } else if feet >= ground {
+                land(at: ground, perch: false)
             }
         } else {
             vx *= pow(0.001, dt)
             if abs(vx) < 2 { vx = 0 }
-            x = max(minX, min(maxX, x + vx * dt))
+            let (lo, hi) = bounds
+            x = max(lo, min(hi, x + vx * dt))
             skew += (0 - skew) * min(1, dt * 14)
             if anticipating <= 0 {
                 breath += Double(dt) * 2.5
@@ -409,19 +489,21 @@ final class CatSim {
         let white = GraphicsContext.Shading.color(.white)
 
         // Shadow on the floor, smaller and fainter the higher it is.
-        let lift = max(0, y)
+        var under = ground
+        if let p = usablePerch, x > p.minX, x < p.maxX, feet <= p.minY + 1 { under = p.minY }
+        let lift = max(0, under - feet)
         let shadowScale = max(0.32, 1 - lift / (520 * k)) * (0.65 + scaleX * 0.35)
         let sw = 100 * k * shadowScale, sh = 16 * k * shadowScale * 0.85
-        canvas.fill(Path(ellipseIn: CGRect(x: x - sw / 2, y: floor - sh / 2, width: sw, height: sh)),
+        canvas.fill(Path(ellipseIn: CGRect(x: x - sw / 2, y: under - sh / 2, width: sw, height: sh)),
                     with: .color(.black.opacity(0.16 * max(0.08, 1 - lift / (450 * k)))))
 
         var c = canvas
-        c.translateBy(x: x, y: floor - y)
+        c.translateBy(x: x, y: feet)
         c.concatenate(CGAffineTransform(a: 1, b: 0, c: tan(skew * .pi / 180), d: 1, tx: 0, ty: 0))
         c.scaleBy(x: scaleX * k, y: scaleY * k)
         c.translateBy(x: -60, y: -104)
 
-        // Head turn, as in the prototype: eyes slide, the headset swings in front or behind.
+        // Head turn, as in the prototype: eyes slide and the headset swings round, always drawn in front.
         let t = (lookX + 1) / 2
         var blink: CGFloat = 1
         if blinkPhase > 0 { blink = max(0.08, 1 - CGFloat(sin(blinkPhase))) }
@@ -429,14 +511,12 @@ final class CatSim {
         let earY = 46.5 + lookY * 3.5 - abs(lookX) * 1.2
         let earRx = 4.2 + t * 3, earRy = 10.6 + t * 1.2
         let earRot = (18 - t * 10) * .pi / 180
-        let behind = lookX < -0.18
         func earpiece(_ g: inout GraphicsContext) {
             var e = g
             e.translateBy(x: earX, y: earY)
             e.rotate(by: .radians(earRot))
             e.fill(Path(ellipseIn: CGRect(x: -earRx, y: -earRy, width: earRx * 2, height: earRy * 2)), with: white)
         }
-        if behind { earpiece(&c) }
 
         c.fill(Self.body, with: .color(Self.ink))
 
@@ -454,7 +534,7 @@ final class CatSim {
             e.stroke(shape, with: white, style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round))
         }
 
-        if !behind { earpiece(&c) }
+        earpiece(&c)
         let startX = earX + (t > 0.3 ? 0.5 : 1.4), startY = earY + earRy * 0.72
         let micX = 24 + t * 36, micY = 82.5 + lookY * 3.2 + (1 - t) * 1.5
         var boom = Path()
