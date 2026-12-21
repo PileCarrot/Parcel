@@ -24,51 +24,76 @@ struct ParcelApp: App {
 
     private enum Tab { case today, calendar, assistant, tasks, history }
 
-    private var asksWake: Bool { store.canEdit && Sleep.needsWake(store.data, now: .now, calendar: .current) }
+    /// 暂时跳过 on the wake-up screen: holds while the app is in use and for half an hour after leaving it.
+    @AppStorage("parcel.wakeSkippedUntil") private var wakeSkippedUntil = 0.0
+    private static let wakeSkip: TimeInterval = 30 * 60
+
+    private func skipWake() {
+        withAnimation { wakeSkippedUntil = Date.now.timeIntervalSince1970 + Self.wakeSkip }
+    }
+
+    /// A skip in force counts its half hour from when the app is left.
+    private func extendWakeSkip() {
+        let now = Date.now.timeIntervalSince1970
+        if now < wakeSkippedUntil { wakeSkippedUntil = now + Self.wakeSkip }
+    }
+
+    private var asksWake: Bool {
+        store.canEdit && Date.now.timeIntervalSince1970 >= wakeSkippedUntil
+            && Sleep.needsWake(store.data, now: .now, calendar: .current)
+    }
+
+    /// The tab bar and the round assistant button over it; `body` adds what sits above them.
+    private var tabs: some View {
+        TabView(selection: Binding(get: { tab }, set: { new in
+            // The middle tab is only a placeholder under the round button: it opens the assistant.
+            if new == .assistant { showingAssistant = true } else { tab = new }
+        })) {
+            NavigationStack {
+                TodayView(start: { zoomFromCard = true; start($0) },
+                          resumeFocus: { zoomFromCard = true; showingFocus = true },
+                          zoomSource: { focusZoom = $0 })
+            }
+                .tabItem { Image(systemName: "sun.max").accessibilityLabel("今日") }.tag(Tab.today)
+            NavigationStack { CalendarView(start: { zoomFromCard = false; start($0) }) }
+                .tabItem { Image(systemName: "calendar").accessibilityLabel("日历") }.tag(Tab.calendar)
+            Color.clear
+                .tabItem { Image(uiImage: UIImage()) }.tag(Tab.assistant)
+                .accessibilityHidden(true)
+            NavigationStack { TasksView(start: { zoomFromCard = false; start($0) }) }
+                .tabItem { Image(systemName: "checklist").accessibilityLabel("任务") }.tag(Tab.tasks)
+            NavigationStack { HistoryView() }
+                .tabItem { Image(uiImage: UIImage(systemName: "book") ?? UIImage()).accessibilityLabel("日志") }
+                .tag(Tab.history)
+        }
+        .overlay(alignment: .bottom) {
+            Button { showingAssistant = true } label: {
+                Image(systemName: "bubble.left.fill")
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundStyle(Orbital.ink)
+                    .frame(width: 58, height: 58)
+                    .background(Orbital.mint, in: Circle())
+                    .shadow(color: .black.opacity(0.10), radius: 5, y: 2)
+            }
+            .accessibilityLabel("AI 排程助手")
+            .padding(.bottom, 6)
+            .ignoresSafeArea(.keyboard)
+            .opacity(asksWake ? 0 : 1)
+        }
+        .allowsHitTesting(!asksWake)
+        .accessibilityHidden(asksWake)
+    }
 
     var body: some Scene {
         WindowGroup {
-            TabView(selection: Binding(get: { tab }, set: { new in
-                // The middle tab is only a placeholder under the round button: it opens the assistant.
-                if new == .assistant { showingAssistant = true } else { tab = new }
-            })) {
-                NavigationStack {
-                    TodayView(start: { zoomFromCard = true; start($0) },
-                              resumeFocus: { zoomFromCard = true; showingFocus = true },
-                              zoomSource: { focusZoom = $0 })
-                }
-                    .tabItem { Image(systemName: "sun.max").accessibilityLabel("今日") }.tag(Tab.today)
-                NavigationStack { CalendarView(start: { zoomFromCard = false; start($0) }) }
-                    .tabItem { Image(systemName: "calendar").accessibilityLabel("日历") }.tag(Tab.calendar)
-                Color.clear
-                    .tabItem { Image(uiImage: UIImage()) }.tag(Tab.assistant)
-                    .accessibilityHidden(true)
-                NavigationStack { TasksView(start: { zoomFromCard = false; start($0) }) }
-                    .tabItem { Image(systemName: "checklist").accessibilityLabel("任务") }.tag(Tab.tasks)
-                NavigationStack { HistoryView() }
-                    .tabItem { Image(uiImage: UIImage(systemName: "book") ?? UIImage()).accessibilityLabel("日志") }
-                    .tag(Tab.history)
-            }
-            .overlay(alignment: .bottom) {
-                Button { showingAssistant = true } label: {
-                    Image(systemName: "bubble.left.fill")
-                        .font(.system(size: 24, weight: .semibold))
-                        .foregroundStyle(Orbital.ink)
-                        .frame(width: 58, height: 58)
-                        .background(Orbital.mint, in: Circle())
-                        .shadow(color: .black.opacity(0.10), radius: 5, y: 2)
-                }
-                .accessibilityLabel("AI 排程助手")
-                .padding(.bottom, 6)
-                .ignoresSafeArea(.keyboard)
-                .opacity(asksWake ? 0 : 1)
-            }
-            .allowsHitTesting(!asksWake)
-            .accessibilityHidden(asksWake)
+            tabs
             .overlay(alignment: .bottom) { NoticeBanner(store: store) }
             // The first open of each day asks for the wake-up time before anything else.
             .overlay {
-                if asksWake { WakeView().transition(.opacity) }
+                if asksWake {
+                    WakeView(skip: skipWake)
+                        .transition(.opacity)
+                }
             }
             .sheet(isPresented: $showingAssistant) { AssistantView().environmentObject(login) }
             .onOpenURL { url in
@@ -84,6 +109,7 @@ struct ParcelApp: App {
             .environmentObject(login)
             .environmentObject(autoSync)
             .onChange(of: scenePhase, initial: true) { if scenePhase == .active { store.tidy() } }
+            .onChange(of: scenePhase) { if scenePhase == .background { extendWakeSkip() } }
             .modifier(SyncTriggers(store: store, login: login, autoSync: autoSync, phase: scenePhase))
             .onChange(of: store.data.active, initial: true) { FocusAudio.shared.sync(store.data.active, sound: focusSound) }
             .onChange(of: store.data.active) { old, new in celebrate(after: old, now: new) }

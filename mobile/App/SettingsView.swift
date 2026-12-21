@@ -260,6 +260,8 @@ struct ManualView: View {
 /// The first open of each day (from 04:00) asks when the user got up. A page, not a dismissable alert.
 struct WakeView: View {
     @EnvironmentObject private var store: ParcelStore
+    /// Not up yet (awake in the night, say): get into the app now, be asked again later.
+    var skip: () -> Void = {}
     @State private var hour = 7
     @State private var minute = 30
     private let minutes = [0, 15, 30, 45]
@@ -299,7 +301,13 @@ struct WakeView: View {
                     .background(Color(red: 0.09, green: 0.24, blue: 0.18), in: RoundedRectangle(cornerRadius: 16))
             }
             .buttonStyle(.plain)
-            .padding(.bottom, 24)
+            Button("还没起床，暂时跳过", action: skip)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .padding(.vertical, 12)
+                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .padding(.bottom, 6)
         }
         .padding(.horizontal, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
