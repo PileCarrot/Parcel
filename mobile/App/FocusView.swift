@@ -24,7 +24,6 @@ struct FocusView: View {
 
     private var inbox: [InboxNote] { InboxNote.decode(inboxData) }
     private var working: Bool { (store.data.active ?? lastSession)?.mode == .work }
-    private var backdrop: Color { working ? Scheduler.pressure(store.data).cardColor : Orbital.paper }
 
     private func saveCapture() {
         dictation.stop()
@@ -79,13 +78,19 @@ struct FocusView: View {
                                 Text(project.title).font(.subheadline).foregroundStyle(.secondary)
                             }
                             ZStack {
-                                Circle().strokeBorder(resting ? Orbital.ink.opacity(0.13) : Color.white.opacity(0.55), lineWidth: 11)
-                                Circle().trim(from: 0, to: remaining / total)
-                                    .stroke(resting ? Orbital.mint : Orbital.deep, style: StrokeStyle(lineWidth: 11, lineCap: .round))
-                                    .rotationEffect(.degrees(-90))
-                                    .padding(5.5)
+                                // Focus has no ring: the whole background fills up instead (FocusFill).
+                                if resting {
+                                    Circle().strokeBorder(Orbital.ink.opacity(0.13), lineWidth: 11)
+                                    Circle().trim(from: 0, to: remaining / total)
+                                        .stroke(Orbital.mint, style: StrokeStyle(lineWidth: 11, lineCap: .round))
+                                        .rotationEffect(.degrees(-90))
+                                        .padding(5.5)
+                                } else {
+                                    Color.clear  // keeps the square the ring used to fill
+                                }
                                 Text(String(format: "%02d:%02d", left / 60, left % 60))
-                                    .font(.system(size: 53, weight: .semibold, design: .monospaced))
+                                    .font(.system(size: resting ? 53 : 64, weight: .semibold, design: .monospaced))
+                                    .lineLimit(1)
                                     .minimumScaleFactor(0.5)
                                     .padding()
                             }
@@ -93,7 +98,7 @@ struct FocusView: View {
                             .frame(maxWidth: 255)
                             .accessibilityLabel("剩余 \(left / 60) 分钟 \(left % 60) 秒")
                             if !resting, let last = store.data.nextStep(for: session.taskID) {
-                                NextStepCard(text: last.text, at: last.at, fill: Color.white.opacity(0.5))
+                                NextStepCard(text: last.text, at: last.at, fill: Color.white.opacity(0.3))
                             }
                             if resting, !inbox.isEmpty {
                                 Button { showingInbox = true } label: {
@@ -212,7 +217,14 @@ struct FocusView: View {
         }
         .overlay { CelebrationOverlay() }
         // Focus keeps the colour of the Today card it grew out of; a rest goes back to paper.
-        .background(backdrop.ignoresSafeArea())
+        .background {
+            if working, let session = store.data.active ?? lastSession {
+                FocusFill(session: session, running: store.data.active != nil,
+                          base: Scheduler.pressure(store.data).cardColor)
+            } else {
+                Orbital.paper.ignoresSafeArea()
+            }
+        }
         .animation(.easeInOut(duration: 0.6), value: working)
         .toolbar(.hidden, for: .navigationBar)
         .interactiveDismissDisabled()
@@ -761,5 +773,31 @@ private struct Confetti: View {
             }
         }
         .ignoresSafeArea()
+    }
+}
+
+/// Focus progress as the whole screen: a paler shade of the card colour comes down from the top,
+/// and when the time is up the screen is all pale.
+private struct FocusFill: View {
+    let session: FocusSession
+    let running: Bool
+    let base: Color
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.5)) { context in
+            let total = max(1, Double(session.total))
+            let done = running ? min(1, session.elapsed(at: context.date) / total) : 1
+            GeometryReader { geometry in
+                ZStack(alignment: .top) {
+                    base
+                    base.mix(with: .white, by: 0.45)
+                        .frame(height: geometry.size.height * done)
+                        .frame(maxWidth: .infinity)
+                }
+                .animation(.linear(duration: 0.5), value: done)
+            }
+        }
+        .ignoresSafeArea()
+        .accessibilityHidden(true)
     }
 }

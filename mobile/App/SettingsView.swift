@@ -24,7 +24,7 @@ struct SettingsView: View {
     @AppStorage("syncLifeRecords") private var syncLife = false
     @AppStorage(AutoSync.key) private var syncAutomatically = true
     @State private var settings = Settings()
-    @AppStorage(FocusChime.key) private var chime = FocusChime.bowl
+    @AppStorage(FocusChime.key) private var chime = FocusChime.cheer
     @State private var loaded = false
     @State private var askSave = false
     @Environment(\.dismiss) private var dismiss
