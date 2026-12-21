@@ -4,13 +4,14 @@ import UserNotifications
 
 /// Sound under a focus session. The files are synthesized by Tools/make_sounds.swift, so there is nothing to license.
 enum FocusSound: String, CaseIterable, Identifiable {
-    case off, bamboo, calm
+    case off, bamboo, hearth, calm
     static let key = "parcel.focus.sound"
     var id: Self { self }
     var label: String {
         switch self {
         case .off: "不放声音"
-        case .bamboo: "竹林"
+        case .bamboo: "风吹竹林"
+        case .hearth: "雪夜炉火"
         case .calm: "轻音乐"
         }
     }

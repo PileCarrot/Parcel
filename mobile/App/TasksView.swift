@@ -10,6 +10,7 @@ struct TasksView: View {
     @State private var showingDone = false
     /// Show only tasks with this tag, e.g. 通勤可做 on the way to school.
     @State private var filter: TaskTag?
+    @State private var deleting: WorkTask?
     let start: (WorkTask) -> Void
 
     /// 必须做 and 想做 (optional tasks) are two lists of the same cards.
@@ -69,6 +70,17 @@ struct TasksView: View {
         }
         .sheet(item: $draft) { TaskEditor(task: $0) }
         .sheet(isPresented: $showingDone) { DoneTasksView() }
+        .confirmationDialog(deleting.map { "删除「\($0.title)」？" } ?? "", isPresented: Binding(
+            get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible, presenting: deleting) { task in
+            if store.data.subtasks(of: task).isEmpty {
+                Button("删除", role: .destructive) { store.change { $0.removeTask(task.id) } }
+            } else {
+                Button("连同步骤一起删除", role: .destructive) { store.change { $0.removeTask(task.id, withSubtasks: true) } }
+                Button("只删项目，步骤留下", role: .destructive) { store.change { $0.removeTask(task.id) } }
+            }
+        } message: { task in
+            if !store.data.subtasks(of: task).isEmpty { Text("留下的步骤会变成单独的任务。") }
+        }
     }
 
     private func list(wishes: Bool) -> some View {
@@ -122,6 +134,7 @@ struct TasksView: View {
                 .padding(.vertical, 4)
                 .modifier(Finished(done: done))
                 .swipeActions(edge: .leading) { doneButton(task, done: done) }
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) { editButtons(task) }
                 // Subtasks are list rows of their own, so the parent row never changes height.
                 if isOpen {
                     ForEach(steps) { step in
@@ -132,6 +145,13 @@ struct TasksView: View {
                             }
                             .modifier(Finished(done: step.status == .done))
                             .swipeActions(edge: .leading) { doneButton(step, done: step.status == .done) }
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) { editButtons(step) }
+                    }
+                    // Long-press a step and drag it to another place.
+                    .onMove { source, destination in
+                        var kept = true
+                        store.change { kept = $0.moveSteps(of: task, from: source, to: destination) }
+                        if !kept { store.notice = "有前置步骤，只能排在它后面" }
                     }
                 }
             }
@@ -176,6 +196,23 @@ struct TasksView: View {
         .tint(done ? .gray : Orbital.mint)
     }
 
+    @ViewBuilder private func editButtons(_ task: WorkTask) -> some View {
+        let timing = store.data.active.map { $0.taskID == task.id || store.data.projectID(of: $0.taskID) == task.id } ?? false
+        Button("删除", systemImage: "trash") {
+            if timing { store.error = "正在计时，先结束再删除" } else { deleting = task }
+        }
+        .tint(.red)
+        Button("编辑", systemImage: "pencil") { draft = task }.tint(Orbital.orange)
+    }
+
+    /// A step was tapped: straight to its timer.
+    private func tapped(_ step: WorkTask, done: Bool) {
+        if done { store.notice = "这一步已经做完了" }
+        else if store.isBlocked(step) { store.notice = "先做完它前面的步骤" }
+        else if store.data.remaining(step) == 0 { store.notice = "预计的番茄用完了，左滑「编辑」可以加" }
+        else { start(step) }
+    }
+
     /// A first-level task: progress bar over all its steps, and the one start button.
     private func taskRow(_ task: WorkTask, done: Bool) -> some View {
         let planned = store.data.plannedPomodoros(for: task)
@@ -189,7 +226,7 @@ struct TasksView: View {
                 TagChips(tags: task.sortedTags)
                 if let due = task.due {
                     Text("截止 \(due.formatted(.dateTime.year().month().day().locale(Locale(identifier: "zh_CN"))))")
-                        .font(.caption).foregroundStyle(due < .now && !done ? Color(red: 0.67, green: 0.27, blue: 0.12) : Color(white: 0.55))
+                        .font(.caption).foregroundStyle(Orbital.orange)
                 }
                 GeometryReader { geometry in
                     Capsule().fill(Orbital.ink.opacity(0.13))
@@ -219,7 +256,7 @@ struct TasksView: View {
         }
     }
 
-    /// A step: just its title and a progress ring; it is started from its parent.
+    /// A step: its title and a progress ring. Tap starts it, swipe left edits or deletes, long-press drags.
     private func stepRow(_ step: WorkTask, done: Bool) -> some View {
         let planned = step.plannedPomodoros(work: store.data.settings.work)
         let progress = store.data.progress(of: step)
@@ -250,7 +287,9 @@ struct TasksView: View {
         }
         .padding(.vertical, 2)
         .contentShape(Rectangle())
-        .onTapGesture { draft = step }
+        .onTapGesture { tapped(step, done: done) }
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint("开始这一步的番茄钟")
         .accessibilityAction(named: Text("编辑任务")) { draft = step }
     }
 }
@@ -336,6 +375,12 @@ struct TaskEditor: View {
         return store.data.isUnfamiliar(task) ? "第一次做 · 预估 × \(factor)" : "预估 × \(factor)"
     }
 
+    private var locked: String? { store.data.lockedCategory(project: task.parentTaskID) }
+
+    private var incomplete: Bool {
+        (locked ?? task.category) == nil || task.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private var categories: [String] {
         let custom = Set(store.data.tasks.compactMap(\.category) + [task.category].compactMap { $0 })
             .subtracting(TaskCategory.defaults)
@@ -347,13 +392,26 @@ struct TaskEditor: View {
             Form {
                 Section {
                     TextField("标题", text: $task.title)
-                    Picker("大类", selection: $task.category) {
-                        Text("请选择").tag(String?.none)
-                        ForEach(categories, id: \.self) { Text($0).tag(Optional($0)) }
+                    if store.data.subtasks(of: task).isEmpty {
+                        Picker("项目", selection: $task.parentTaskID) {
+                            Text("无").tag(UUID?.none)
+                            ForEach(store.data.tasks.filter { $0.id != task.id && $0.parentTaskID == nil }) {
+                                Text($0.displayTitle).tag(Optional($0.id))
+                            }
+                        }
                     }
-                    Button("新增大类", systemImage: "plus") {
-                        newCategory = ""
-                        addingCategory = true
+                    // Inside a project the 大类 is the project's; there is nothing to pick.
+                    if let locked {
+                        LabeledContent("大类", value: locked)
+                    } else {
+                        Picker("大类", selection: $task.category) {
+                            Text("请选择").tag(String?.none)
+                            ForEach(categories, id: \.self) { Text($0).tag(Optional($0)) }
+                        }
+                        Button("新增大类", systemImage: "plus") {
+                            newCategory = ""
+                            addingCategory = true
+                        }
                     }
                     if store.data.subtasks(of: task).isEmpty {
                         Stepper("预计 \(task.plannedPomodoros(work: store.data.settings.work)) 个番茄", value: Binding(
@@ -365,17 +423,9 @@ struct TaskEditor: View {
                     }
                     // Steps work to their project's deadline unless given one of their own.
                     OptionalDateField(title: task.parentTaskID == nil ? "截止日期" : "单独的截止日期", date: $task.due)
-                    if store.data.subtasks(of: task).isEmpty {
-                        Picker("项目", selection: $task.parentTaskID) {
-                            Text("无").tag(UUID?.none)
-                            ForEach(store.data.tasks.filter { $0.id != task.id && $0.parentTaskID == nil }) {
-                                Text($0.displayTitle).tag(Optional($0.id))
-                            }
-                        }
-                    }
                 } footer: {
                     if store.data.subtasks(of: task).isEmpty {
-                        Text("选了项目，这件事就是那个项目里的一步，会出现在分支图上。")
+                        Text("选了项目，这件事就是那个项目里的一步，大类跟着项目走。")
                     }
                 }
                 Section {
@@ -438,7 +488,7 @@ struct TaskEditor: View {
                                 task.isOptional = task.isOptional == true ? nil : true
                                 save()
                             }
-                            .disabled(task.category == nil || task.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabled(incomplete)
                         }
                         Button("删除任务", role: .destructive) { delete = true }.disabled(store.data.active?.taskID == task.id)
                     }
@@ -449,7 +499,7 @@ struct TaskEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存", action: save)
-                        .disabled(task.category == nil || task.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(incomplete)
                 }
             }
             .alert("新增大类", isPresented: $addingCategory) {
@@ -467,6 +517,7 @@ struct TaskEditor: View {
     }
 
     private func save() {
+        if let locked { task.category = locked }
         guard task.category != nil else { return }
         task.estimate = task.plannedPomodoros(work: store.data.settings.work) * store.data.settings.work
         task.completedAt = task.status == .done ? task.completedAt ?? .now : nil
@@ -482,9 +533,10 @@ struct TaskEditor: View {
             let old = data.tasks.first(where: { $0.id == task.id })
             if let index = data.tasks.firstIndex(where: { $0.id == task.id }) { data.tasks[index] = task }
             else { data.tasks.append(task) }
-            // Steps follow their project between 必须做 and 想做.
+            // Steps follow their project between 必须做 and 想做, and in its 大类.
             for index in data.tasks.indices where data.tasks[index].parentTaskID == task.id {
                 data.tasks[index].isOptional = task.isOptional
+                data.tasks[index].category = task.category
             }
             let parentNode = task.parentTaskID.flatMap { id in data.nodes.first { $0.taskID == id }?.id }
             if let index = data.nodes.firstIndex(where: { $0.taskID == task.id }) {

@@ -1,6 +1,6 @@
 // Synthesizes Parcel's focus sounds, so the repo holds no third-party audio to license.
 //   swiftc -O Tools/make_sounds.swift -o /tmp/make_sounds && /tmp/make_sounds /tmp/parcel-sounds
-// Writes bamboo.wav and calm.wav (seamless loops), focus-end.wav and chime-*.wav. Convert the end sounds with
+// Writes bamboo.wav, hearth.wav and calm.wav (seamless loops), focus-end.wav and chime-*.wav. Convert the end sounds with
 //   afconvert -f caff -d ima4 x.wav App/Sounds/x.caf   (loops: afconvert -f m4af -d aac)
 import Foundation
 
@@ -108,99 +108,98 @@ func place(_ voice: [Double], at: Double, pan: Double, into out: inout Stereo, p
     }
 }
 
-// MARK: 竹林: wind through a bamboo grove, leaves, stalks knocking now and then.
+/// Slow swells, 0–1, that repeat with the loop.
+func swell(_ t: Double, period: Double, _ waves: [(Double, Double, Double)]) -> Double {
+    let x = 2 * .pi * t / period
+    return min(1, max(0, 0.45 + waves.reduce(0) { $0 + $1.1 * sin($1.0 * x + $1.2) }))
+}
+
+// MARK: 风吹竹林: only wind and leaves, quiet; gusts pass slowly from one side to the other.
 
 func bamboo() -> Stereo {
     let L = 90.0, pre = 4.0, fade = 3.0
     let n = Int((pre + L + fade) * rate)
     var rng = RNG(s: 0x9E3779B97F4A7C15)
-    func gust(_ t: Double) -> Double {
-        let x = 2 * .pi * t / L
-        return min(1, max(0, 0.5 + 0.22 * sin(3 * x + 0.7) + 0.18 * sin(5 * x + 2.1) + 0.1 * sin(11 * x + 4)))
-    }
-
-    var knocks: Stereo = ([Double](repeating: 0, count: n), [Double](repeating: 0, count: n))
-    var t = 1.5
-    while t < L {
-        if rng.next() < gust(t) + 0.25 {
-            let base = rng.range(420, 700), pan = rng.range(-0.6, 0.6)
-            var at = t
-            for _ in 0..<Int(rng.range(2, 4.99)) {
-                let f = base * (rng.next() < 0.5 ? 1 : 1.19) * rng.range(0.98, 1.02)
-                let amp = rng.range(0.3, 1) * (0.6 + 0.4 * gust(t))
-                let voice = (0..<Int(0.4 * rate)).map { i -> Double in
-                    let s = Double(i) / rate
-                    var v = 0.0
-                    for (ratio, gain, decay) in [(1.0, 1.0, 0.12), (2.32, 0.5, 0.06), (4.25, 0.25, 0.035)] {
-                        v += gain * exp(-s / decay) * sin(2 * .pi * f * ratio * s)
-                    }
-                    return amp * min(1, s / 0.001) * v
-                }
-                place(voice, at: at, pan: pan + rng.range(-0.1, 0.1), into: &knocks, pre: pre, period: L)
-                at += rng.range(0.11, 0.32)
-            }
-        }
-        t += rng.range(3.5, 9)
-    }
-
-    var windL = [Double](repeating: 0, count: n), windR = windL
-    var whistleL = windL, whistleR = windL, leavesL = windL, leavesR = windL
-    var lp = [OnePole(300), OnePole(300), OnePole(300), OnePole(300)]
-    var bp = [SVF(), SVF()]
-    var hp = [OnePole(1500), OnePole(1500)], top = [OnePole(4500), OnePole(4500)], soft = [OnePole(5000), OnePole(5000)]
-    var flutter = 0.5, target = 0.5, nextChange = 0
-    var grain = 0, grainLength = 1, grainAmp = 0.0, grainPan = 0.0
+    var windL = [Double](repeating: 0, count: n), windR = windL, leavesL = windL, leavesR = windL
+    var lp = (0..<4).map { _ in OnePole(260) }
+    var hp = [OnePole(900), OnePole(900)], top = [OnePole(3200), OnePole(3200)], soft = [OnePole(3600), OnePole(3600)]
+    var flutter = [0.5, 0.5], target = [0.5, 0.5], next = [0, 0]
     for i in 0..<n {
-        let g = gust(Double(i) / rate - pre)
+        let t = Double(i) / rate - pre
+        // The right side hears each gust a moment later.
+        let gl = swell(t, period: L, [(3, 0.2, 0.7), (5, 0.16, 2.1), (8, 0.08, 4)])
+        let gr = swell(t - 1.3, period: L, [(3, 0.2, 0.7), (5, 0.16, 2.1), (8, 0.08, 4)])
         let shared = rng.white()
-        let nl = 0.6 * shared + 0.4 * rng.white(), nr = 0.6 * shared + 0.4 * rng.white()
-        windL[i] = lp[1].low(lp[0].low(nl)) * (0.45 + 0.55 * g)
-        windR[i] = lp[3].low(lp[2].low(nr)) * (0.45 + 0.55 * g)
-        let cutoff = 350 + 700 * g
-        whistleL[i] = bp[0].band(nl, cutoff: cutoff, q: 1.6) * pow(g, 1.5)
-        whistleR[i] = bp[1].band(nr, cutoff: cutoff * 1.06, q: 1.6) * pow(g, 1.5)
-        if i >= nextChange { target = rng.range(0.2, 1); nextChange = i + Int(rng.range(0.04, 0.12) * rate) }
-        flutter += (target - flutter) * 0.0008
-        let env = (0.2 + 0.8 * g * g) * flutter
-        var cl = rng.white() * env, cr = rng.white() * env
-        if grain == 0, rng.next() < g * g * 60 / rate {
-            grain = Int(rng.range(0.003, 0.008) * rate); grainLength = grain
-            grainAmp = rng.range(1.5, 3.5); grainPan = rng.range(-0.8, 0.8)
-        }
-        if grain > 0 {
-            // Hann-shaped, so a crackle never starts with a click.
-            let v = rng.white() * grainAmp * env * sin(.pi * Double(grain) / Double(grainLength))
-            cl += v * sqrt(0.5 * (1 - grainPan)); cr += v * sqrt(0.5 * (1 + grainPan))
-            grain -= 1
-        }
-        leavesL[i] = soft[0].low(top[0].low(hp[0].high(cl))); leavesR[i] = soft[1].low(top[1].low(hp[1].high(cr)))
-    }
-
-    let parts: [(Stereo, Double)] = [((windL, windR), 0.10), ((whistleL, whistleR), 0.045),
-                                     ((leavesL, leavesR), 0.02)]
-    var mix: Stereo = ([Double](repeating: 0, count: n), [Double](repeating: 0, count: n))
-    var send: Stereo = mix
-    for (index, (part, level)) in parts.enumerated() {
-        let l = scaled(part.l, to: level), r = scaled(part.r, to: level)
-        let wet = index >= 2 ? 1.0 : 0.15
-        for i in 0..<n {
-            mix.l[i] += l[i]; mix.r[i] += r[i]
-            send.l[i] += l[i] * wet; send.r[i] += r[i] * wet
+        windL[i] = lp[1].low(lp[0].low(0.6 * shared + 0.4 * rng.white())) * (0.4 + 0.6 * gl)
+        windR[i] = lp[3].low(lp[2].low(0.6 * shared + 0.4 * rng.white())) * (0.4 + 0.6 * gr)
+        for side in 0..<2 {
+            // Leaves rustle: noise whose loudness trembles, much more in a gust.
+            if i >= next[side] { target[side] = rng.range(0.45, 1); next[side] = i + Int(rng.range(0.08, 0.25) * rate) }
+            flutter[side] += (target[side] - flutter[side]) * 0.0004
+            let g = side == 0 ? gl : gr
+            let v = soft[side].low(top[side].low(hp[side].high(rng.white() * (0.08 + 0.92 * g * g) * flutter[side])))
+            if side == 0 { leavesL[i] = v } else { leavesR[i] = v }
         }
     }
-    // Knocks are sparse: set them by their peak, not their average, so none stands out.
-    let knockPeak = max(knocks.l.map(abs).max() ?? 1, knocks.r.map(abs).max() ?? 1)
-    for i in 0..<n {
-        let kl = knocks.l[i] / knockPeak * 0.16, kr = knocks.r[i] / knockPeak * 0.16
-        mix.l[i] += kl; mix.r[i] += kr
-        send.l[i] += kl; send.r[i] += kr
-    }
+    var mix: Stereo = (scaled(windL, to: 0.06), scaled(windR, to: 0.06))
+    let l = scaled(leavesL, to: 0.05), r = scaled(leavesR, to: 0.05)
     let rl = Reverb(spread: 0), rr = Reverb(spread: 23)
     for i in 0..<n {
-        mix.l[i] += rl.process(send.l[i]) * 0.5
-        mix.r[i] += rr.process(send.r[i]) * 0.5
+        mix.l[i] += l[i] + rl.process(l[i]) * 0.5
+        mix.r[i] += r[i] + rr.process(r[i]) * 0.5
     }
-    return master(loop(mix, pre: pre, seconds: L, fade: fade), rms: 0.11)
+    return master(loop(mix, pre: pre, seconds: L, fade: fade), rms: 0.06)
+}
+
+// MARK: 雪夜炉火: a fire close by, crackling now and then, and snow wind muffled behind a window.
+
+func hearth() -> Stereo {
+    let L = 90.0, pre = 4.0, fade = 3.0
+    let n = Int((pre + L + fade) * rate)
+    var rng = RNG(s: 0xD1B54A32D192ED03)
+    var wind = [Double](repeating: 0, count: n), flameL = wind, flameR = wind
+    var howl = SVF(), muffle = OnePole(500)
+    var body = (0..<4).map { _ in OnePole(170) }, air = [OnePole(700), OnePole(700)]
+    var lick = 0.6, lickTarget = 0.6, nextLick = 0
+    for i in 0..<n {
+        let t = Double(i) / rate - pre
+        let g = swell(t, period: L, [(2, 0.2, 1.1), (5, 0.15, 3.0), (9, 0.08, 0.4)])
+        wind[i] = muffle.low(howl.band(rng.white(), cutoff: 260 + 240 * g, q: 2.2)) * (0.15 + 0.85 * g)
+        // Flames: low noise that licks up and down a few times a second.
+        if i >= nextLick { lickTarget = rng.range(0.35, 1); nextLick = i + Int(rng.range(0.06, 0.3) * rate) }
+        lick += (lickTarget - lick) * 0.0005
+        let nl = rng.white(), nr = rng.white()
+        flameL[i] = (body[1].low(body[0].low(nl)) + 0.05 * air[0].low(nl)) * lick
+        flameR[i] = (body[3].low(body[2].low(nr)) + 0.05 * air[1].low(nr)) * lick
+    }
+    var crackle: Stereo = ([Double](repeating: 0, count: n), [Double](repeating: 0, count: n))
+    var t = 0.2
+    while t < L {
+        // Mostly tiny ticks in little runs; a woody pop every so often.
+        let pop = rng.next() < 0.10
+        for k in 0..<(pop ? 1 : Int(rng.range(1, 5.99))) {
+            let f = pop ? rng.range(500, 1100) : rng.range(1400, 3800)
+            let decay = pop ? rng.range(0.010, 0.022) : rng.range(0.0015, 0.005)
+            let amp = pop ? rng.range(0.5, 0.9) : 0.6 * pow(rng.next(), 2) + 0.06
+            var tone = SVF()
+            let voice = (0..<Int(decay * 9 * rate)).map { i -> Double in
+                let s = Double(i) / rate
+                return amp * min(1, s / 0.0004) * exp(-s / decay) * tone.band(rng.white(), cutoff: f, q: 1.8)
+            }
+            place(voice, at: t + Double(k) * rng.range(0.02, 0.09), pan: rng.range(-0.45, 0.45), into: &crackle, pre: pre, period: L)
+        }
+        t += -log(max(1e-6, rng.next())) * 0.33 + 0.03
+    }
+    let w = scaled(wind, to: 0.022), fl = scaled(flameL, to: 0.055), fr = scaled(flameR, to: 0.055)
+    let peak = max(crackle.l.map(abs).max() ?? 1, crackle.r.map(abs).max() ?? 1)
+    var mix: Stereo = (w, w)
+    let rl = Reverb(spread: 0, feedback: 0.7, damping: 0.5), rr = Reverb(spread: 23, feedback: 0.7, damping: 0.5)
+    for i in 0..<n {
+        let cl = crackle.l[i] / peak * 0.42, cr = crackle.r[i] / peak * 0.42
+        mix.l[i] += fl[i] + cl + rl.process(cl) * 0.4
+        mix.r[i] += fr[i] + cr + rr.process(cr) * 0.4
+    }
+    return master(loop(mix, pre: pre, seconds: L, fade: fade), rms: 0.07)
 }
 
 // MARK: 轻音乐: a slow pad in D, soft plucked notes over it.
@@ -404,6 +403,8 @@ let dir = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arg
 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 let b = bamboo()
 try writeWAV([b.l, b.r], to: dir.appendingPathComponent("bamboo.wav"))
+let h = hearth()
+try writeWAV([h.l, h.r], to: dir.appendingPathComponent("hearth.wav"))
 let c = calm()
 try writeWAV([c.l, c.r], to: dir.appendingPathComponent("calm.wav"))
 try writeWAV([focusEnd()], to: dir.appendingPathComponent("focus-end.wav"))
@@ -413,4 +414,4 @@ try writeWAV([chimeMarimba()], to: dir.appendingPathComponent("chime-marimba.wav
 try writeWAV([chimeCheer()], to: dir.appendingPathComponent("chime-cheer.wav"))
 try writeWAV([tick()], to: dir.appendingPathComponent("tick.wav"))
 try writeWAV([alarm()], to: dir.appendingPathComponent("alarm.wav"))
-print("Wrote bamboo.wav, calm.wav, focus-end.wav and the chime-*.wav files to \(dir.path)")
+print("Wrote bamboo.wav, hearth.wav, calm.wav, focus-end.wav and the chime-*.wav files to \(dir.path)")

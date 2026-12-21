@@ -686,6 +686,7 @@ struct CoreChecks {
         try stepChecks(calendar: calendar, day: calendar.startOfDay(for: start))
         try pressureChecks(calendar: calendar, day: calendar.startOfDay(for: start))
         try moodChecks(calendar: calendar, day: calendar.startOfDay(for: start))
+        try inboxChecks(calendar: calendar, day: calendar.startOfDay(for: start))
         try mealChecks(calendar: calendar, day: calendar.startOfDay(for: start))
         try sleepChecks(calendar: calendar, day: calendar.startOfDay(for: start))
         try mealPlanChecks(calendar: calendar, day: calendar.startOfDay(for: start))
@@ -1047,6 +1048,54 @@ struct CoreChecks {
         precondition(data.subtasks(of: parent).allSatisfy { $0.status == .done })
         precondition(data.tasks.first { $0.id == read.id }!.completedAt == at(10))
         precondition(data.tasks.first { $0.id == write.id }!.completedAt == at(16))
+    }
+
+    /// Dragged step order, blocks nobody worked on, and the timer's quick first minutes.
+    static func inboxChecks(calendar: Calendar, day: Date) throws {
+        func at(_ hour: Double) -> Date { day.addingTimeInterval(hour * 3600) }
+        let project = WorkTask(title: "作品集", category: "学业")
+        let a = WorkTask(title: "A", parentTaskID: project.id, estimate: 25)
+        let b = WorkTask(title: "B", parentTaskID: project.id, estimate: 25)
+        let c = WorkTask(title: "C", parentTaskID: project.id, estimate: 25, dependencies: [a.id])
+        var settings = Settings()
+        settings.meals = []
+        settings.estimateFactor = 1
+        var data = ParcelData(tasks: [project, a, b, c], settings: settings)
+        func order(_ d: ParcelData) -> [String] { d.steps(of: project).map(\.title) }
+        precondition(order(data) == ["A", "B", "C"])
+        precondition(data.moveSteps(of: project, from: [1], to: 0) && order(data) == ["B", "A", "C"])
+        precondition(data.moveSteps(of: project, from: [0], to: 3) && order(data) == ["A", "C", "B"])
+        // C needs A first: it stays behind A, and the caller is told.
+        precondition(!data.moveSteps(of: project, from: [1], to: 0) && order(data) == ["A", "C", "B"])
+        precondition(!data.moveSteps(of: project, from: [7], to: 0))
+        try data.validate()
+        let reopened = try ParcelData.decode(data.encoded())
+        precondition(order(reopened) == ["A", "C", "B"])
+        // The plan follows the dragged order when nothing else tells the steps apart.
+        data.tasks.removeAll { $0.id == c.id }
+        for (from, to, first) in [(1, 0, b.id), (0, 2, a.id)] {
+            precondition(data.moveSteps(of: project, from: [from], to: to))
+            precondition(Scheduler.generate(data, now: at(10), calendar: calendar).blocks.first?.taskID == first)
+        }
+        precondition(data.lockedCategory(project: project.id) == "学业" && data.lockedCategory(project: nil) == nil)
+
+        let block = PlanBlock(taskID: a.id, start: at(10), end: at(10.5))
+        precondition(!data.isMissed(block, now: at(10.25)) && data.isMissed(block, now: at(11)))
+        data.records = [FocusRecord(taskID: b.id, date: at(10), seconds: 1500), FocusRecord(taskID: a.id, date: at(12), seconds: 1500)]
+        precondition(data.isMissed(block, now: at(13)))
+        data.records.append(FocusRecord(taskID: a.id, date: at(10.2), seconds: 600))
+        precondition(!data.isMissed(block, now: at(13)))
+
+        func shown(_ t: Double, _ total: Double = 1500) -> Double { FocusSession.shownProgress(elapsed: t, total: total) }
+        precondition(shown(0) == 0 && abs(shown(30) - 0.05) < 1e-9 && abs(shown(120) - 0.1) < 1e-9 && shown(1500) == 1)
+        for total in [60.0, 300, 1200, 1500, 3000] {
+            var last = 0.0
+            for t in stride(from: 0, through: total, by: 5) {
+                precondition(shown(t, total) >= last && shown(t, total) >= t / total - 1e-9)
+                last = shown(t, total)
+            }
+            precondition(last == 1)
+        }
     }
 
     static func moodChecks(calendar: Calendar, day: Date) throws {

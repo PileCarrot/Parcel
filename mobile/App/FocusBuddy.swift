@@ -41,6 +41,8 @@ struct FocusBuddy: View {
     var perch: CGRect? = nil
     /// A tap beside it while it is up on the perch (puts the note bar away).
     var onBlank: (() -> Void)? = nil
+    /// Snow is falling: it piles up a little along the bottom and on its head.
+    var snowy = false
     @AppStorage(BuddyTone.key) private var tone = BuddyTone.gentle
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sim = CatSim()
@@ -48,8 +50,14 @@ struct FocusBuddy: View {
     @State private var saying: String?
     @State private var bubbleX: CGFloat = 0
 
-    /// Its floor sits this far above the bottom of the screen, clear of the note button.
-    static let groundInset: CGFloat = 76
+    /// Its floor is the bottom edge of the screen, or the snow lying there.
+    static let groundInset: CGFloat = 8
+
+    /// The snow gets deeper as the session goes on.
+    private func snowDepth(at date: Date) -> CGFloat {
+        guard snowy else { return 0 }
+        return 12 + 14 * CGFloat(min(1, session.elapsed(at: date) / max(1, Double(session.total))))
+    }
     private static let tapStrip: CGFloat = 70
     private static let space = "buddy"
 
@@ -57,13 +65,14 @@ struct FocusBuddy: View {
         GeometryReader { geometry in
             let frame = geometry.frame(in: .global)
             let local = perch.map { $0.offsetBy(dx: -frame.minX, dy: -frame.minY) }
-            let ground = geometry.size.height - Self.groundInset
+            let ground = geometry.size.height - Self.groundInset - snowDepth(at: .now)
             let up = local.map { $0.minY < ground - 4 } ?? false
             let surface = up ? local!.minY : ground
             ZStack(alignment: .topLeading) {
                 TimelineView(.animation(minimumInterval: 1 / 60, paused: reduceMotion)) { context in
                     Canvas { canvas, size in
-                        sim.step(to: context.date, size: size, ground: ground, perch: local, still: reduceMotion)
+                        let floor = size.height - Self.groundInset - snowDepth(at: context.date)
+                        sim.step(to: context.date, size: size, ground: floor, perch: local, still: reduceMotion, snowy: snowy)
                         sim.draw(in: &canvas)
                     }
                 }
@@ -148,6 +157,29 @@ final class CatSim {
     private var perch: CGRect?
     enum Tap { case poke, hop, blank }
 
+    /// Snow on its head, 0–1. It settles while it sits still; a hop shakes some off, a poke all of it.
+    private var cap: CGFloat = 0
+    private var snowy = false
+    private struct Fleck { var x, y, vx, vy, size: CGFloat; var life: Double }
+    private var flecks: [Fleck] = []
+
+    private func scatter(_ count: Int, x: ClosedRange<CGFloat>, y: CGFloat, up: ClosedRange<CGFloat>) {
+        guard snowy else { return }
+        for _ in 0..<count {
+            let at = CGFloat.random(in: x)
+            flecks.append(Fleck(x: at, y: y, vx: (at - self.x) * .random(in: 1.5...4), vy: -.random(in: up),
+                                size: .random(in: 2...4.5), life: .random(in: 0.5...0.9)))
+        }
+    }
+
+    private func shake(keep: CGFloat) {
+        let lost = cap * (1 - keep)
+        if lost > 0.05 {
+            scatter(4 + Int(lost * 16), x: (x - halfWidth * 0.7)...(x + halfWidth * 0.7), y: feet - bodyHeight * 0.9, up: 60...190)
+        }
+        cap *= keep
+    }
+
     private var scaleX: CGFloat = 1, scaleY: CGFloat = 1
     private var vScaleX: CGFloat = 0, vScaleY: CGFloat = 0
     private var targetScaleX: CGFloat = 1, targetScaleY: CGFloat = 1
@@ -203,6 +235,7 @@ final class CatSim {
 
     private func leap(_ j: (vx: CGFloat, vy: CGFloat, double: Bool)) {
         anticipating = 0
+        shake(keep: 0.7)
         onGround = false
         perched = false
         vx = j.vx; vy = j.vy; doubleHop = j.double
@@ -235,8 +268,11 @@ final class CatSim {
     /// Where it may walk: the screen, or the perch it stands on.
     private var bounds: (CGFloat, CGFloat) {
         if perched, let perch { return (perch.minX + halfWidth + 4, perch.maxX - halfWidth - 4) }
-        return (halfWidth + 6, size.width - halfWidth - 6)
+        return screen
     }
+
+    /// Kept off the sides, where the screen's round corners would cut its feet.
+    private var screen: (CGFloat, CGFloat) { (halfWidth + 18, size.width - halfWidth - 18) }
 
     /// The perch, if it is up above the ground and wide enough to stand on where it is.
     private var usablePerch: CGRect? {
@@ -263,6 +299,7 @@ final class CatSim {
         anticipating = 0
         pending = nil
         idle = 0
+        shake(keep: 0)
         setFace(Bool.random() || Bool.random() ? .happy : .wink, for: 1.35)
         squish(-0.34, kick: -4.5)
         if onGround {
@@ -296,6 +333,10 @@ final class CatSim {
     private func land(at surface: CGFloat, perch: Bool) {
         let impact = vy / k
         feet = surface
+        // A puff of snow from under its feet.
+        if !perch, impact > 200 {
+            scatter(min(14, Int(impact / 60)), x: (x - halfWidth * 0.8)...(x + halfWidth * 0.8), y: surface, up: 40...120)
+        }
         if impact > 680 {
             vy = -vy * (0.22 + jelly * 0.25)
             vx *= 0.72
@@ -317,8 +358,9 @@ final class CatSim {
 
     // MARK: Time
 
-    func step(to now: Date, size: CGSize, ground: CGFloat, perch: CGRect?, still: Bool) {
+    func step(to now: Date, size: CGSize, ground: CGFloat, perch: CGRect?, still: Bool, snowy: Bool = false) {
         self.size = size
+        self.snowy = snowy
         self.ground = ground
         self.perch = perch
         if x < 0 { x = size.width * 0.3; feet = ground }
@@ -326,12 +368,22 @@ final class CatSim {
         last = now
         if still { feet = ground; return }
 
+        cap = snowy ? min(1, cap + dt / 28) : 0
+        for i in flecks.indices {
+            flecks[i].vy += 420 * dt
+            flecks[i].x += flecks[i].vx * dt
+            flecks[i].y += flecks[i].vy * dt
+            flecks[i].life -= Double(dt)
+        }
+        flecks.removeAll { $0.life <= 0 || $0.y > ground + 6 }
+        // On the floor it goes up with the snow.
+        if onGround, !perched { feet = ground }
+
         if anticipating > 0 {
             anticipating -= Double(dt)
             if anticipating <= 0, let j = pending { pending = nil; leap(j) }
         }
 
-        let screen = (halfWidth + 6, size.width - halfWidth - 6)
         if onGround {
             if perched {
                 if let p = usablePerch, x > p.minX, x < p.maxX {
@@ -504,7 +556,54 @@ final class CatSim {
 
         var blink: CGFloat = 1
         if blinkPhase > 0 { blink = max(0.08, 1 - CGFloat(sin(blinkPhase))) }
+        if cap > 0.02 {
+            // A white rim standing up over its ears and head...
+            var rim = c
+            rim.translateBy(x: 0, y: -4.5 * cap)
+            rim.clip(to: Path(CGRect(x: 0, y: -10, width: 120, height: 48)))
+            rim.fill(Self.body, with: .color(.white))
+        }
         Self.figure(&c, lookX: lookX, lookY: lookY, blink: blink, face: face)
+        if cap > 0.02 {
+            // ... and a soft scalloped edge lying on its brow.
+            var brow = c
+            // A hair higher than the body, so no dark line shows between rim and brow.
+            brow.clip(to: Self.body.applying(CGAffineTransform(translationX: 0, y: -1.5)))
+            var snow = Path()
+            snow.move(to: CGPoint(x: 0, y: -10))
+            snow.addLine(to: CGPoint(x: 120, y: -10))
+            let low = 10 + 17 * cap
+            snow.addLine(to: CGPoint(x: 120, y: low))
+            for i in 0..<6 {
+                let from = 120 - CGFloat(i) * 20
+                snow.addQuadCurve(to: CGPoint(x: from - 20, y: low), control: CGPoint(x: from - 10, y: low + (i % 2 == 0 ? 7 : 11) * cap))
+            }
+            snow.closeSubpath()
+            brow.fill(snow, with: .color(.white))
+        }
+
+        if snowy { drawGround(in: canvas) }
+        for fleck in flecks {
+            var f = canvas
+            f.opacity = min(1, fleck.life / 0.3)
+            f.fill(Path(ellipseIn: CGRect(x: fleck.x, y: fleck.y, width: fleck.size, height: fleck.size)), with: .color(.white))
+        }
+    }
+
+    /// The snow along the bottom edge, in front of its feet so they sink in a little.
+    private func drawGround(in canvas: GraphicsContext) {
+        func drift(_ lift: CGFloat, _ phase: CGFloat) -> Path {
+            var p = Path()
+            p.move(to: CGPoint(x: 0, y: size.height))
+            for x in stride(from: 0, through: size.width + 6, by: 6) {
+                p.addLine(to: CGPoint(x: x, y: ground - lift + 2.2 * sin(x / 47 + phase) + 1.2 * sin(x / 19 + phase * 2)))
+            }
+            p.addLine(to: CGPoint(x: size.width + 6, y: size.height))
+            p.closeSubpath()
+            return p
+        }
+        canvas.fill(drift(2, 0.6), with: .color(.white.opacity(0.55)))
+        canvas.fill(drift(-3, 2.4), with: .color(.white.opacity(0.95)))
     }
 
     /// The cat itself, in the prototype's 120×108 box: body, eyes and headset.

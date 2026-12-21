@@ -35,7 +35,8 @@ struct PlanEntry: Identifiable {
 
     static func all(_ data: ParcelData, now: Date = .now, calendar: Calendar = .current) -> [PlanEntry] {
         let fixed = data.events.map { PlanEntry(id: $0.id.uuidString, title: $0.title, start: $0.start, end: $0.end, event: $0) }
-        let work = data.plan.compactMap { block in
+        // Planned work whose time went by without being done leaves no ghost behind.
+        let work = data.plan.filter { !data.isMissed($0, now: now) }.compactMap { block in
             data.tasks.first { $0.id == block.taskID }.map {
                 PlanEntry(id: block.id.uuidString, title: $0.title, start: block.start, end: block.end, block: block, task: $0)
             }
