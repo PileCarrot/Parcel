@@ -687,6 +687,7 @@ struct CoreChecks {
         try pressureChecks(calendar: calendar, day: calendar.startOfDay(for: start))
         try moodChecks(calendar: calendar, day: calendar.startOfDay(for: start))
         try confessionChecks()
+        greetingChecks()
         try inboxChecks(calendar: calendar, day: calendar.startOfDay(for: start))
         try mealChecks(calendar: calendar, day: calendar.startOfDay(for: start))
         try sleepChecks(calendar: calendar, day: calendar.startOfDay(for: start))
@@ -1162,6 +1163,14 @@ struct CoreChecks {
             seen.insert(next!)
         }
         precondition(seen.count == 6)
+        // The Today card shows the line the next pomodoro will, and looking doesn't use it up.
+        let later = now.addingTimeInterval(86400)
+        let peek = data.nextConfession(now: later)
+        precondition(peek != nil && peek?.id != last && data.nextConfession(now: later) == peek)
+        var drawn = data
+        precondition(drawn.drawConfession(now: later) == peek?.id && drawn.nextConfession(now: later)?.id != peek?.id)
+        precondition(calendar.dateComponents([.day, .hour, .minute], from: WorkTask.endOfDay(now, calendar: calendar))
+                     == DateComponents(day: 1, hour: 23, minute: 59))
         // Newer and more helpful lines weigh more, the second only a little.
         let old = Confession(text: "旧", at: now.addingTimeInterval(-365 * 86400)), fresh = Confession(text: "新", at: now)
         var helped = old
@@ -1184,6 +1193,20 @@ struct CoreChecks {
         precondition(!sent.contains("confession") && !sent.contains("第1句"))
         let merged = try data.merging(ParcelData())
         precondition(merged.confessions == data.confessions)
+    }
+
+    static func greetingChecks() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        func at(_ hour: Int) -> Date { calendar.date(from: DateComponents(year: 2026, month: 3, day: 1, hour: hour))! }
+        func hello(_ style: AssistantTone.Style, _ hour: Int, name: String = "", done: Int = 0, next: (title: String, start: Date)? = nil) -> String {
+            AssistantPreferences(tone: .init(style: style), name: name).greeting(now: at(hour), doneToday: done, next: next, calendar: calendar)
+        }
+        precondition(hello(.butler, 8) == "指挥官，早上好。您有什么任务需要记录吗？")
+        precondition(hello(.standard, 20, name: "小圆", done: 2).hasPrefix("小圆，今天辛苦了！"))
+        precondition(hello(.standard, 20).hasPrefix("指挥官，晚上好！"))
+        precondition(hello(.cat, 14, next: ("组会", at(15))) == "指挥官，下午好喵！15:00 有「组会」。有什么要记的喵？")
+        for style in AssistantTone.Style.allCases { precondition(hello(style, 1).contains("夜") && hello(style, 23).contains("夜")) }
     }
 
     static func pressureChecks(calendar: Calendar, day: Date) throws {

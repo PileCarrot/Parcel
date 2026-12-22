@@ -13,6 +13,7 @@ struct TodayView: View {
     @Namespace private var zoom
     /// The card is pulled up, showing what comes next.
     @State private var peeking = false
+    @AppStorage(ConfessionRoom.showKey) private var showConfession = true
     @GestureState(resetTransaction: Transaction(animation: .snappy)) private var pulled: CGFloat = 0
 
     var body: some View {
@@ -104,7 +105,7 @@ struct TodayView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu("添加", systemImage: "plus") {
-                    Button("任务") { task = WorkTask() }
+                    Button("任务") { task = WorkTask(due: WorkTask.endOfDay()) }
                     Button("固定事件") { event = FixedEvent() }
                     Button("导入", systemImage: "square.and.arrow.down") { importing = true }
                 }
@@ -154,6 +155,13 @@ struct TodayView: View {
         .onTapGesture { withAnimation(.snappy) { peeking.toggle() } }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("接下来 \(PlanEntry.dayTime(entry.start, now: now)) \(entry.title)")
+    }
+
+    /// The same line the timer shows: this session's while one runs, otherwise the next one's.
+    private func confession(at date: Date) -> Confession? {
+        guard showConfession else { return nil }
+        if let active = store.data.active { return active.mode == .work ? store.data.confession(active.confessionID) : nil }
+        return store.data.nextConfession(now: date)
     }
 
     /// Card color by how tight the schedule is: mint when deadlines are comfortable,
@@ -215,6 +223,15 @@ struct TodayView: View {
                     .lineLimit(2)
                     .padding(.top, 6)
                     .accessibilityLabel("上次留给自己：\(last.text)")
+            }
+            if let words = confession(at: date) {
+                Text("「\(words.text)」")
+                    .font(.system(.footnote, design: .serif))
+                    .foregroundStyle(Orbital.ink.opacity(0.65))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .padding(.top, 10)
+                    .accessibilityLabel("你曾经说过：\(words.text)")
             }
             Button(action: action) {
                 Label(actionTitle, systemImage: "arrow.up.right")

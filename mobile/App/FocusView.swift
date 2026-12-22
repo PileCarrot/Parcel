@@ -26,9 +26,9 @@ struct FocusView: View {
     @State private var captureOpen = false
     @AppStorage(FocusGoal.key) private var goal = ""
     @AppStorage(SeasonalSky.key) private var snow = true
-    /// Where the open note bar is, so 团子 can sit on it.
+    /// Where the open note bar is, so 小P can sit on it.
     @State private var barFrame: CGRect?
-    /// Set for a moment before the bar goes down, so 团子 hops off first.
+    /// Set for a moment before the bar goes down, so 小P hops off first.
     @State private var catLeaving = false
     /// The work session paused because the timer was put away; going back resumes it.
     @AppStorage("parcel.focus.pausedOnLeave") private var pausedOnLeave = ""
@@ -55,7 +55,7 @@ struct FocusView: View {
         putAway()
     }
 
-    /// Puts the note bar away; when 团子 is sitting on it, it hops down first.
+    /// Puts the note bar away; when 小P is sitting on it, it hops down first.
     private func putAway() {
         let catUp = captureOpen && !catLeaving && store.data.active?.mode == .work && !reduceMotion
         guard catUp else { capturing = false; captureOpen = false; return }
@@ -220,7 +220,7 @@ struct FocusView: View {
                 Color.black.opacity(0.001).ignoresSafeArea().onTapGesture(perform: closeCapture)
             }
         }
-        // 团子 lives along the bottom; when the note bar comes up it gets lifted onto it, and hops off before it goes.
+        // 小P lives along the bottom; when the note bar comes up it gets lifted onto it, and hops off before it goes.
         .overlay {
             if let session = store.data.active, session.mode == .work {
                 FocusBuddy(session: session,
@@ -346,7 +346,7 @@ struct FocusView: View {
                     .accessibilityLabel("随手记")
                 }
                 .padding(.horizontal, 20)
-                .padding(.bottom, 52) // above 团子, who lives on the bottom edge
+                .padding(.bottom, 52) // above 小P, who lives on the bottom edge
                 .transition(.opacity)
             }
         }
@@ -520,6 +520,8 @@ struct HistoryView: View {
     @State private var customStart = Calendar.current.startOfDay(for: .now)
     @State private var customEnd = Calendar.current.startOfDay(for: .now)
     @State private var draft: FocusRecord?
+    @AppStorage(ConfessionRoom.nameKey) private var roomName = ""
+    @AppStorage(ConfessionRoom.iconKey) private var roomIcon = ConfessionRoom.defaultIcon
 
     private enum Period: String, CaseIterable {
         case day = "日", week = "周", month = "月", custom = "自定"
@@ -564,11 +566,8 @@ struct HistoryView: View {
                 .background(.white, in: RoundedRectangle(cornerRadius: 18))
                 NavigationLink { ConfessionView() } label: {
                     HStack(spacing: 12) {
-                        Image(systemName: "moon.stars").font(.title3).frame(width: 28)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("忏悔室").font(.headline)
-                            Text("痛苦、野心、给自己的话，专注时会还给你").font(.caption).foregroundStyle(.secondary)
-                        }
+                        Image(systemName: roomIcon).font(.title3).frame(width: 28)
+                        Text(ConfessionRoom.shown(roomName)).font(.headline)
                         Spacer()
                         Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                     }

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// How 团子, the cat on the timer, talks, picked in Settings.
+/// How 小P, the cat on the timer, talks, picked in Settings.
 enum BuddyTone: String, CaseIterable, Identifiable {
     case gentle, tease, quiet
     var id: String { rawValue }
@@ -31,10 +31,10 @@ enum BuddyTone: String, CaseIterable, Identifiable {
     }
 }
 
-/// 团子, a round black cat with a white headset, living along the bottom of the focus screen.
+/// 小P, a round black cat with a white headset, living along the bottom of the focus screen.
 /// It breathes, blinks, glances about, hops now and then with a springy squash and stretch, and now
 /// and then says something. Tap it to squish it; tap beside it and it hops over.
-/// Shape and motion follow the 黑猫团子 prototype (q.html).
+/// Shape and motion follow the 黑猫小P prototype (q.html).
 struct FocusBuddy: View {
     let session: FocusSession
     /// Something it can stand on, in global coordinates: the note bar while it is open.
@@ -90,7 +90,7 @@ struct FocusBuddy: View {
                     }
                     .position(x: geometry.size.width / 2, y: surface + 10 - Self.tapStrip / 2)
                     .accessibilityElement()
-                    .accessibilityLabel("团子")
+                    .accessibilityLabel("小P")
                     .accessibilityHint("点一下，它会说句话")
                     .accessibilityAddTraits(.isButton)
                     .accessibilityAction { pokes += 1; sim.poke(); say(force: true) }
@@ -651,7 +651,7 @@ final class CatSim {
     }
 }
 
-/// 团子 as a round avatar, for the assistant's messages.
+/// 小P as a round avatar, for the assistant's messages.
 struct CatAvatar: View {
     var size: CGFloat = 36
     var face: CatSim.Face = .normal

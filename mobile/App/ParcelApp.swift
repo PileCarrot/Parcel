@@ -61,7 +61,7 @@ struct ParcelApp: App {
             NavigationStack { CalendarView(start: { zoomFromCard = false; start($0) }) }
                 .tabItem { Label("日历", systemImage: "calendar") }.tag(Tab.calendar)
             Color.clear
-                .tabItem { Label { Text("团子") } icon: { Image(uiImage: UIImage()) } }.tag(Tab.assistant)
+                .tabItem { Label { Text("小P") } icon: { Image(uiImage: UIImage()) } }.tag(Tab.assistant)
                 .accessibilityHidden(true)
             NavigationStack { TasksView(start: { zoomFromCard = false; start($0) }) }
                 .tabItem { Label("任务", systemImage: "checklist") }.tag(Tab.tasks)
@@ -70,7 +70,7 @@ struct ParcelApp: App {
                 .tag(Tab.history)
         }
         .overlay(alignment: .bottom) {
-            // 团子 opens the assistant; its name sits under it like the other tabs.
+            // 小P opens the assistant; its name sits under it like the other tabs.
             Button { showingAssistant = true } label: {
                 CatAvatar(size: 58)
                     .shadow(color: .black.opacity(0.10), radius: 5, y: 2)
@@ -198,9 +198,11 @@ private struct SyncTriggers: ViewModifier {
 struct OptionalDateField: View {
     let title: String
     @Binding var date: Date?
+    /// What it is set to when switched on.
+    var initial: () -> Date = { Date() }
 
     var body: some View {
-        Toggle(title, isOn: Binding(get: { date != nil }, set: { date = $0 ? Date() : nil }))
+        Toggle(title, isOn: Binding(get: { date != nil }, set: { date = $0 ? initial() : nil }))
         if date != nil {
             DatePicker(title, selection: Binding(get: { date ?? .now }, set: { date = $0 }))
         }

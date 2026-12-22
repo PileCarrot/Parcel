@@ -52,9 +52,6 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section {
-                NavigationLink("助手设置") { AssistantSettingsView() }
-            }
-            Section {
                 NavigationLink(destination: ManualView()) {
                     LabeledContent("我的说明书", value: "\((store.data.manual ?? "").count)/\(ParcelData.manualLimit)")
                 }
@@ -70,7 +67,7 @@ struct SettingsView: View {
                 }
                 .onChange(of: chime) { FocusAudio.shared.chime(chime) }
                 Toggle("开始前的启动清单", isOn: $launchEnabled)
-                Picker("团子说话", selection: $buddyTone) {
+                Picker("小P说话", selection: $buddyTone) {
                     ForEach(BuddyTone.allCases) { Text($0.label).tag($0) }
                 }
                 Toggle("冬天飘雪", isOn: $snow)
@@ -364,6 +361,10 @@ struct AssistantSettingsView: View {
             } footer: {
                 Text("本地示例，不消耗额度。称呼仅在本机显示。保存后下次发送生效，排程规则不变。")
             }
+            Section {
+                Text("AI 会收到最近对话、待确认草稿和未完成的当前计划与目标。已保存的饮食计划仅在设置中授权后分享。用「忏悔：」开头的话只存进这台手机，不发给 AI。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            } header: { Text("隐私") }
             Button("保存助手设置") {
                 do {
                     try draft.save()
