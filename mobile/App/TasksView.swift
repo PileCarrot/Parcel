@@ -65,7 +65,10 @@ struct TasksView: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button("新建任务", systemImage: "plus") { draft = WorkTask(isOptional: mode == .wish ? true : nil) }
+                Button("新建任务", systemImage: "plus") {
+                    // 想做 past its deadline gets deleted, so it starts without one.
+                    draft = mode == .wish ? WorkTask(isOptional: true) : WorkTask(due: WorkTask.endOfDay())
+                }
             }
         }
         .sheet(item: $draft) { TaskEditor(task: $0) }
@@ -368,6 +371,8 @@ struct TaskEditor: View {
     @State private var addingCategory = false
     @State private var newCategory = ""
     @State private var more = false
+    /// The deadline a new task starts out with, taken off while it is a step: steps follow their project's.
+    @State private var droppedDue: Date?
 
     private var bufferText: String {
         if task.kind == .chore { return "按预估" }
@@ -422,7 +427,8 @@ struct TaskEditor: View {
                         LabeledContent("预计番茄", value: "\(store.data.plannedPomodoros(for: task)) 个（各步骤合计）")
                     }
                     // Steps work to their project's deadline unless given one of their own.
-                    OptionalDateField(title: task.parentTaskID == nil ? "截止日期" : "单独的截止日期", date: $task.due)
+                    OptionalDateField(title: task.parentTaskID == nil ? "截止日期" : "单独的截止日期", date: $task.due,
+                                      initial: { WorkTask.endOfDay() })
                 } footer: {
                     if store.data.subtasks(of: task).isEmpty {
                         Text("选了项目，这件事就是那个项目里的一步，大类跟着项目走。")
@@ -501,6 +507,11 @@ struct TaskEditor: View {
                     Button("保存", action: save)
                         .disabled(incomplete)
                 }
+            }
+            .onChange(of: task.parentTaskID) { _, project in
+                guard !store.data.tasks.contains(where: { $0.id == task.id }) else { return }
+                if project != nil, task.due == WorkTask.endOfDay(task.createdAt) { droppedDue = task.due; task.due = nil }
+                else if project == nil, task.due == nil, let due = droppedDue { task.due = due; droppedDue = nil }
             }
             .alert("新增大类", isPresented: $addingCategory) {
                 TextField("大类名称", text: $newCategory)

@@ -22,9 +22,12 @@ struct AssistantView: View {
     @State private var mailCode = ""
     @Environment(\.openURL) private var openURL
     @State private var local = false
-    @State private var messages: [Message] = [
-        Message(fromUser: false, text: "可以新建或修改任务，也可以告诉我先做什么、再做什么。确认后才会保存。"),
-    ]
+    @State private var messages: [Message] = []
+    /// The introduction, examples and what the AI receives: only the first time the chat is opened.
+    @AppStorage("parcel.assistant.introduced") private var introduced = false
+    @State private var introducing = false
+    /// 小P is typing its hello.
+    @State private var greeting = false
     @State private var draft = ""
     @StateObject private var dictation = Dictation()
     /// What was in the box when dictation started; the words heard are added after it.
@@ -51,7 +54,7 @@ struct AssistantView: View {
                 if login.signedIn || local { conversation }
                 else { loginForm }
             }
-            .navigationTitle("团子 · 排程助手").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("小P · 排程助手").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -74,6 +77,7 @@ struct AssistantView: View {
                 }
             }
             .interactiveDismissDisabled(busy)
+            .scrollDismissesKeyboard(.interactively)
         }
         .task {
             guard let opening, !openingSent else { return }
@@ -85,7 +89,32 @@ struct AssistantView: View {
     private func resetConversation() {
         resetBatch()
         draft = ""
-        messages = [Message(fromUser:false,text:"告诉我新的任务安排。")]
+        messages = []
+        introducing = false
+        Task { await greet() }
+    }
+
+    /// The first time, who 小P is and what it can do. After that, three dots and a hello that fits the hour.
+    private func greet() async {
+        guard messages.isEmpty, !greeting, !busy, opening == nil || openingSent else { return }
+        if !introduced {
+            introduced = true
+            introducing = true
+            messages = [Message(fromUser: false, text: "我是小P，也可以叫我 Parcel 或小珀。可以新建或修改任务，也可以告诉我先做什么、再做什么。确认后才会保存。")]
+            return
+        }
+        greeting = true
+        defer { greeting = false }
+        try? await Task.sleep(for: .seconds(0.9))
+        // Something was sent meanwhile: no hello on top of it.
+        guard messages.isEmpty else { return }
+        let now = Date.now
+        let next = PlanEntry.all(store.data, now: now)
+            .filter { $0.meal == nil && $0.sleep == nil && $0.start > now && $0.start.timeIntervalSince(now) < 2 * 3600 }
+            .min { $0.start < $1.start }
+        let done = store.data.records.filter { Calendar.current.isDateInToday($0.date) }.count
+        messages = [Message(fromUser: false, text: AssistantPreferences.load()
+            .greeting(now: now, doneToday: done, next: next.map { ($0.title, $0.start) }))]
     }
 
     private var loginForm: some View {
@@ -144,12 +173,12 @@ struct AssistantView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
-                            // The avatar only on the first of 团子's messages in a row, like a chat app.
+                            // The avatar only on the first of 小P's messages in a row, like a chat app.
                             bubble(message, avatar: !message.fromUser && (index == 0 || messages[index - 1].fromUser))
                         }
-                        if busy { typingBubble.id("typing") }
+                        if busy || greeting { typingBubble.id("typing") }
                         if hasDrafts { confirmationCard.padding(.leading, 44) }
-                        if messages.count == 1 {
+                        if introducing && messages.count == 1 {
                             VStack(alignment: .leading, spacing: 8) {
                                 ForEach(suggestions, id: \.self) { text in
                                     Button(text) { send(text) }.disabled(busy)
@@ -161,13 +190,17 @@ struct AssistantView: View {
                             }
                             .padding(.top, 4)
                             .padding(.leading, 44)
-                            Text("AI 会收到最近对话、待确认草稿和未完成的当前计划与目标。已保存的饮食计划仅在设置中授权后分享。想说说心里话，用「忏悔：」开头，只存进这台手机的忏悔室，不发给 AI。")
+                            Text("AI 会收到最近对话、待确认草稿和未完成的当前计划与目标。已保存的饮食计划仅在设置中授权后分享。想说说心里话，用「忏悔：」开头，只存进这台手机的\(ConfessionRoom.name)，不发给 AI。")
                                 .font(.caption).foregroundStyle(.secondary)
                                 .padding(.leading, 44)
                         }
                     }
                     .padding()
                 }
+                // Tapping anywhere outside the input box puts the keyboard away.
+                .contentShape(Rectangle())
+                .onTapGesture { typing = false }
+                .task { await greet() }
                 .onChange(of: messages.count) {
                     if let last = messages.last { withAnimation { proxy.scrollTo(last.id, anchor: .bottom) } }
                 }
@@ -182,7 +215,7 @@ struct AssistantView: View {
             }
     }
 
-    /// A chat bubble: 团子's on the left with its avatar, the user's on the right in mint.
+    /// A chat bubble: 小P's on the left with its avatar, the user's on the right in mint.
     private func bubble(_ message: Message, avatar: Bool) -> some View {
         HStack(alignment: .top, spacing: 8) {
             if message.fromUser {
@@ -202,7 +235,7 @@ struct AssistantView: View {
                 .contextMenu {
                     if message.fromUser {
                         Button("写进我的说明书", systemImage: "book.closed") { addToManual(message.text) }
-                        Button("放进忏悔室", systemImage: "moon.stars") { confess(message.text) }
+                        Button("放进\(ConfessionRoom.name)", systemImage: ConfessionRoom.icon) { confess(message.text) }
                     }
                 }
             if !message.fromUser { Spacer(minLength: 56) }
@@ -211,7 +244,7 @@ struct AssistantView: View {
         .id(message.id)
     }
 
-    /// 团子 thinking: three dots that rise in turn.
+    /// 小P thinking: three dots that rise in turn.
     private var typingBubble: some View {
         HStack(alignment: .top, spacing: 8) {
             CatAvatar(face: .happy)
@@ -231,7 +264,7 @@ struct AssistantView: View {
             Spacer()
         }
         .accessibilityElement()
-        .accessibilityLabel("团子正在想")
+        .accessibilityLabel("小P正在想")
     }
 
     private var inputBar: some View {
@@ -419,7 +452,7 @@ struct AssistantView: View {
 
     /// 「忏悔：…」 is kept in 忏悔室 on this phone and not sent to the AI.
     private static func confession(in text: String) -> String? {
-        for word in ["忏悔室", "忏悔录", "忏悔"] where text.hasPrefix(word) {
+        for word in [ConfessionRoom.name, "忏悔室", "忏悔录", "忏悔"] where text.hasPrefix(word) {
             let rest = text.dropFirst(word.count)
             guard let mark = rest.first, "：:，, \n".contains(mark) else { return nil }
             return rest.dropFirst().trimmingCharacters(in: .whitespacesAndNewlines)
@@ -431,7 +464,7 @@ struct AssistantView: View {
         let text = Self.confession(in: text) ?? text
         guard text.count <= Confession.limit else {
             draft = "忏悔：" + text
-            messages.append(Message(fromUser: false, text: "这句有 \(text.count) 个字，忏悔室一句最多 \(Confession.limit) 个字。我放回输入框了，留下最要紧的那句再发。"))
+            messages.append(Message(fromUser: false, text: "这句有 \(text.count) 个字，\(ConfessionRoom.name)一句最多 \(Confession.limit) 个字。我放回输入框了，留下最要紧的那句再发。"))
             return
         }
         var kept = false

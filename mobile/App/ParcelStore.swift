@@ -127,9 +127,8 @@ final class ParcelStore: ObservableObject {
             $0.active = FocusSession(taskID: task?.id, projectID: data.projectID(of: task?.id),
                                      title: task?.displayTitle ?? mode.rawValue, mode: mode,
                                      created: now, total: minutes * 60, runningSince: now)
-            if mode == .work, UserDefaults.standard.object(forKey: ConfessionView.showKey) as? Bool ?? true {
-                var random = SystemRandomNumberGenerator()
-                let line = $0.drawConfession(now: now, using: &random)
+            if mode == .work, UserDefaults.standard.object(forKey: ConfessionRoom.showKey) as? Bool ?? true {
+                let line = $0.drawConfession(now: now)
                 $0.active?.confessionID = line
             }
             if let task, let index = $0.tasks.firstIndex(where: { $0.id == task.id }) {

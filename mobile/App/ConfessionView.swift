@@ -1,10 +1,24 @@
 import SwiftUI
 
+/// What the user calls 忏悔室 and the icon it has. Kept on this device.
+enum ConfessionRoom {
+    static let showKey = "parcel.confessions.show", nameKey = "parcel.confessions.name", iconKey = "parcel.confessions.icon"
+    static let defaultName = "忏悔室", defaultIcon = "window.casement"
+    static let nameLimit = 8
+    static let icons = ["window.casement", "door.left.hand.open", "building.columns", "house", "envelope", "tree", "book.closed", "moon.stars"]
+
+    static func shown(_ name: String) -> String {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? defaultName : name
+    }
+    static var name: String { shown(UserDefaults.standard.string(forKey: nameKey) ?? "") }
+    static var icon: String { UserDefaults.standard.string(forKey: iconKey) ?? defaultIcon }
+}
+
 /// 忏悔室: one short line at a time, about what hurts or what is wanted. A pomodoro shows one back.
 struct ConfessionView: View {
-    static let showKey = "parcel.confessions.show"
     @EnvironmentObject private var store: ParcelStore
-    @AppStorage(showKey) private var show = true
+    @AppStorage(ConfessionRoom.nameKey) private var name = ""
     @State private var text = ""
     @FocusState private var writing: Bool
 
@@ -36,13 +50,6 @@ struct ConfessionView: View {
                     Spacer()
                     Button("放进去", action: save).disabled(!fits)
                 }
-            } footer: {
-                Text("难受、迷茫、野心，或者给自己的建议，都可以。只存在这台手机和你导出的备份里，不同步，也不发给 AI。")
-            }
-            Section {
-                Toggle("专注时拿一句出来", isOn: $show)
-            } footer: {
-                Text("每个番茄换一句。最近写的、陪你做完番茄多的，会更常出现。")
             }
             Section {
                 ForEach((store.data.confessions ?? []).sorted { $0.at > $1.at }) { item in
@@ -68,12 +75,53 @@ struct ConfessionView: View {
                 if store.data.confessions?.isEmpty == false { Text("向右滑可以让某一句只留在这里，向左滑删除。") }
             }
         }
-        .navigationTitle("忏悔室").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(ConfessionRoom.shown(name)).navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink(destination: ConfessionSettingsView()) { Label("设置", systemImage: "gearshape") }
+            }
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
                 Button("完成") { writing = false }
             }
         }
+    }
+}
+
+struct ConfessionSettingsView: View {
+    @AppStorage(ConfessionRoom.showKey) private var show = true
+    @AppStorage(ConfessionRoom.nameKey) private var name = ""
+    @AppStorage(ConfessionRoom.iconKey) private var icon = ConfessionRoom.defaultIcon
+
+    var body: some View {
+        Form {
+            Section("名字") {
+                TextField(ConfessionRoom.defaultName, text: $name)
+                    .onChange(of: name) { _, value in
+                        if value.count > ConfessionRoom.nameLimit { name = String(value.prefix(ConfessionRoom.nameLimit)) }
+                    }
+            }
+            Section("图标") {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 12) {
+                    ForEach(ConfessionRoom.icons, id: \.self) { symbol in
+                        Button { icon = symbol } label: {
+                            Image(systemName: symbol).font(.title2)
+                                .frame(maxWidth: .infinity, minHeight: 52)
+                                .background(icon == symbol ? Orbital.mint.opacity(0.5) : Color(.tertiarySystemFill),
+                                            in: RoundedRectangle(cornerRadius: 12))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(icon == symbol ? .isSelected : [])
+                    }
+                }
+                .padding(.vertical, 6)
+            }
+            Section {
+                Toggle("首页和专注时拿一句出来", isOn: $show)
+            } footer: {
+                Text("每个番茄换一句。写下的话只存在这台手机和你导出的备份里，不同步，也不发给 AI。")
+            }
+        }
+        .navigationTitle("设置").navigationBarTitleDisplayMode(.inline)
     }
 }

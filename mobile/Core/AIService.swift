@@ -507,6 +507,45 @@ struct AssistantPreferences: Codable, Equatable {
         let prefix = name.trimmingCharacters(in: .whitespacesAndNewlines)
         return prefix.isEmpty ? reply : prefix + "，" + reply
     }
+
+    /// What 小P says when the chat opens: written here, not by the AI. `next` is something starting soon.
+    func greeting(now: Date = .now, doneToday: Int, next: (title: String, start: Date)?,
+                  calendar: Calendar = .current) -> String {
+        let clock = calendar.dateComponents([.hour, .minute], from: now)
+        let who = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let call = (who.isEmpty ? "指挥官" : who) + "，"
+        let hello: String
+        switch clock.hour ?? 12 {
+        case 23, 0..<5:
+            let line = switch tone.style {
+            case .companion: "夜深了，先去睡觉吧咪。放不下的事说一句，我帮你记着。"
+            case .cat: "夜深啦，先去睡觉喵！要记的说一句就好。"
+            case .butler: "夜深了，请早些歇息。要记的事交给我就好。"
+            case .secretary: "已经是深夜，建议先休息。要记的事可以现在说。"
+            case .mentor: "夜深了，睡够了明天才想得清楚。放不下的先写给我。"
+            case .standard: "夜深了，先去睡觉吧。要记的事说一句就好。"
+            }
+            return call + line
+        case 5..<11: hello = "早上好"
+        case 11..<14: hello = "中午好"
+        case 14..<18: hello = "下午好"
+        default: hello = doneToday > 0 ? "今天辛苦了" : "晚上好"
+        }
+        var soon = ""
+        if let next {
+            let at = calendar.dateComponents([.hour, .minute], from: next.start)
+            soon = String(format: "%02d:%02d 有「", at.hour ?? 0, at.minute ?? 0) + next.title + "」。"
+        }
+        let (end, ask) = switch tone.style {
+        case .companion: ("咪～", "有什么想让我帮你记下来的吗？")
+        case .cat: ("喵！", "有什么要记的喵？")
+        case .butler: ("。", "您有什么任务需要记录吗？")
+        case .secretary: ("。", "有需要安排的任务吗？")
+        case .mentor: ("。", "现在最想推进哪一件？")
+        case .standard: ("！", "有什么任务需要记录吗？")
+        }
+        return call + hello + end + soon + ask
+    }
 }
 
 extension ParcelData {

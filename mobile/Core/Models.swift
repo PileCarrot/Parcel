@@ -100,6 +100,11 @@ struct WorkTask: ParcelRecord {
 
     static let nextStepLimit = 300
 
+    /// 23:59 of the day, the deadline a new task starts out with.
+    static func endOfDay(_ now: Date = .now, calendar: Calendar = .current) -> Date {
+        calendar.date(bySettingHour: 23, minute: 59, second: 0, of: now) ?? now
+    }
+
     func has(_ tag: TaskTag) -> Bool { tags?.contains(tag) ?? false }
 
     /// Adds or removes a tag. A place replaces the other place.
@@ -1180,6 +1185,19 @@ extension ParcelData {
         return pick.id
     }
 
+    /// Same hour and same history, same draw: the line on the Today card is the one the next pomodoro shows.
+    mutating func drawConfession(now: Date = .now) -> UUID? {
+        let last = (confessions ?? []).compactMap(\.lastShown).max()?.timeIntervalSince1970 ?? 0
+        var random = SeededRandom(state: UInt64(max(0, now.timeIntervalSince1970 / 3600)) &* 1_000_003 &+ UInt64(max(0, last)))
+        return drawConfession(now: now, using: &random)
+    }
+
+    /// The line the next pomodoro would show, without noting it as shown.
+    func nextConfession(now: Date = .now) -> Confession? {
+        var copy = self
+        return confession(copy.drawConfession(now: now))
+    }
+
     mutating func creditConfession(_ id: UUID?) {
         guard let index = confessions?.firstIndex(where: { $0.id == id }) else { return }
         confessions?[index].finished += 1
@@ -1187,6 +1205,18 @@ extension ParcelData {
 
     func confession(_ id: UUID?) -> Confession? {
         confessions?.first { $0.id == id && $0.hidden != true }
+    }
+}
+
+/// SplitMix64.
+struct SeededRandom: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state &+= 0x9E3779B97F4A7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
+        z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
+        return z ^ (z >> 31)
     }
 }
 
