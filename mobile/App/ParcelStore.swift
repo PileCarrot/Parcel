@@ -127,6 +127,11 @@ final class ParcelStore: ObservableObject {
             $0.active = FocusSession(taskID: task?.id, projectID: data.projectID(of: task?.id),
                                      title: task?.displayTitle ?? mode.rawValue, mode: mode,
                                      created: now, total: minutes * 60, runningSince: now)
+            if mode == .work, UserDefaults.standard.object(forKey: ConfessionView.showKey) as? Bool ?? true {
+                var random = SystemRandomNumberGenerator()
+                let line = $0.drawConfession(now: now, using: &random)
+                $0.active?.confessionID = line
+            }
             if let task, let index = $0.tasks.firstIndex(where: { $0.id == task.id }) {
                 $0.tasks[index].status = .active
             }
@@ -266,7 +271,10 @@ final class ParcelStore: ObservableObject {
         change(source: source) {
             $0.active = nil
             // A pomodoro done (most of it) moves 状态 one step towards normal.
-            if session.mode == .work && seconds * 5 >= session.total * 4 { $0.easeMood(now: now) }
+            if session.mode == .work && seconds * 5 >= session.total * 4 {
+                $0.easeMood(now: now)
+                $0.creditConfession(session.confessionID)
+            }
             if session.mode == .work && seconds >= 60 {
                 let end = min(now, session.deadline ?? now)
                 $0.records.append(FocusRecord(id: session.id, taskID: session.taskID, projectID: session.projectID,

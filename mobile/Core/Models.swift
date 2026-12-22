@@ -217,6 +217,8 @@ struct FocusSession: Codable, Identifiable, Equatable {
     var total: Int
     var elapsedBeforeRun: Double = 0
     var runningSince: Date?
+    /// The 忏悔室 line shown during this session.
+    var confessionID: UUID?
 
     var deadline: Date? { runningSince?.addingTimeInterval(Double(total) - elapsedBeforeRun) }
 
@@ -414,6 +416,8 @@ struct ParcelData: Codable, Equatable {
     var planItems: [PlanItem]?
     /// How the user feels today (状态条). Another day's counts as normal.
     var mood: MoodLog?
+    /// 忏悔室: short lines from the user's lower and bolder moments. On this device and in backups only, never synced or sent to AI.
+    var confessions: [Confession]?
 
     static let manualLimit = 800
 
@@ -1116,6 +1120,73 @@ extension ParcelData {
         let level = mood(now: now, calendar: calendar)
         guard level != 0 else { return }
         setMood(level - level.signum(), now: now, calendar: calendar)
+    }
+}
+
+/// One line in 忏悔室, written by the user and shown back to them during a later pomodoro.
+struct Confession: Codable, Identifiable, Equatable {
+    static let limit = 30
+    var id = UUID()
+    var text: String
+    var at = Date()
+    /// Pomodoros finished while it was on screen.
+    var finished = 0
+    var lastShown: Date?
+    /// Kept in 忏悔室 but never shown on the timer.
+    var hidden: Bool?
+
+    /// Newer lines come up more often (three times as likely when fresh, fading over weeks), and ones that saw
+    /// pomodoros through a little more (at most half again). Every line keeps a chance.
+    func weight(now: Date) -> Double {
+        let days = max(0, now.timeIntervalSince(at) / 86400)
+        return (1 + 2 * pow(0.5, days / 14)) * (1 + 0.1 * Double(min(max(0, finished), 5)))
+    }
+
+    /// 「12月3日的夜晚，你曾经说过：」, with the year when it was another year.
+    func intro(now: Date = .now, calendar: Calendar = .current) -> String {
+        let c = calendar.dateComponents([.year, .month, .day, .hour], from: at)
+        let part = switch c.hour ?? 12 {
+        case 5..<11: "早上"
+        case 11..<14: "中午"
+        case 14..<18: "下午"
+        case 18...23: "夜晚"
+        default: "深夜"
+        }
+        let year = c.year == calendar.component(.year, from: now) ? "" : "\(c.year ?? 0)年"
+        return "\(year)\(c.month ?? 0)月\(c.day ?? 0)日的\(part)，你曾经说过："
+    }
+}
+
+extension ParcelData {
+    /// False when there is nothing to keep or it is over the limit.
+    @discardableResult
+    mutating func confess(_ text: String, at now: Date = .now) -> Bool {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.count <= Confession.limit else { return false }
+        confessions = (confessions ?? []) + [Confession(text: text, at: now)]
+        return true
+    }
+
+    /// Draws the line for a new pomodoro and notes that it was shown. The last few shown sit out, so it always changes.
+    mutating func drawConfession(now: Date = .now, using random: inout some RandomNumberGenerator) -> UUID? {
+        let shown = (confessions ?? []).filter { $0.hidden != true }
+        let resting = Set(shown.filter { $0.lastShown != nil }.sorted { $0.lastShown! > $1.lastShown! }
+            .prefix(max(0, min(3, shown.count - 1))).map(\.id))
+        let pool = shown.filter { !resting.contains($0.id) }
+        guard !pool.isEmpty else { return nil }
+        var mark = Double.random(in: 0..<pool.reduce(0) { $0 + $1.weight(now: now) }, using: &random)
+        let pick = pool.first { mark -= $0.weight(now: now); return mark < 0 } ?? pool[pool.count - 1]
+        if let index = confessions?.firstIndex(where: { $0.id == pick.id }) { confessions?[index].lastShown = now }
+        return pick.id
+    }
+
+    mutating func creditConfession(_ id: UUID?) {
+        guard let index = confessions?.firstIndex(where: { $0.id == id }) else { return }
+        confessions?[index].finished += 1
+    }
+
+    func confession(_ id: UUID?) -> Confession? {
+        confessions?.first { $0.id == id && $0.hidden != true }
     }
 }
 

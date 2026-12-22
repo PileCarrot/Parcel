@@ -136,6 +136,16 @@ struct FocusView: View {
                             if !resting, let last = store.data.nextStep(for: session.taskID) {
                                 NextStepCard(text: last.text, at: last.at, fill: Color.white.opacity(0.3))
                             }
+                            if !resting, let words = store.data.confession(session.confessionID) {
+                                VStack(spacing: 4) {
+                                    Text(words.intro(now: context.date)).font(.caption).foregroundStyle(Orbital.ink.opacity(0.55))
+                                    Text("「\(words.text)」").font(.system(.callout, design: .serif))
+                                        .foregroundStyle(Orbital.ink.opacity(0.8))
+                                }
+                                .multilineTextAlignment(.center)
+                                .padding(.top, 4)
+                                .accessibilityElement(children: .combine)
+                            }
                             if resting, !inbox.isEmpty {
                                 Button { showingInbox = true } label: {
                                     Label("随手记了 \(inbox.count) 件事，现在处理一下？", systemImage: "tray.full")
@@ -552,6 +562,21 @@ struct HistoryView: View {
                 }
                 .padding(.vertical, 16)
                 .background(.white, in: RoundedRectangle(cornerRadius: 18))
+                NavigationLink { ConfessionView() } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "moon.stars").font(.title3).frame(width: 28)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("忏悔室").font(.headline)
+                            Text("痛苦、野心、给自己的话，专注时会还给你").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                    }
+                    .padding(16)
+                    .background(.white, in: RoundedRectangle(cornerRadius: 18))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
                 card("专注时长分布") {
                     Picker("范围", selection: $period) {
                         ForEach(Period.allCases, id: \.self) { Text($0.rawValue) }

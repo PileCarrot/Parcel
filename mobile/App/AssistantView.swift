@@ -161,7 +161,7 @@ struct AssistantView: View {
                             }
                             .padding(.top, 4)
                             .padding(.leading, 44)
-                            Text("AI 会收到最近对话、待确认草稿和未完成的当前计划与目标。已保存的饮食计划仅在设置中授权后分享。")
+                            Text("AI 会收到最近对话、待确认草稿和未完成的当前计划与目标。已保存的饮食计划仅在设置中授权后分享。想说说心里话，用「忏悔：」开头，只存进这台手机的忏悔室，不发给 AI。")
                                 .font(.caption).foregroundStyle(.secondary)
                                 .padding(.leading, 44)
                         }
@@ -202,6 +202,7 @@ struct AssistantView: View {
                 .contextMenu {
                     if message.fromUser {
                         Button("写进我的说明书", systemImage: "book.closed") { addToManual(message.text) }
+                        Button("放进忏悔室", systemImage: "moon.stars") { confess(message.text) }
                     }
                 }
             if !message.fromUser { Spacer(minLength: 56) }
@@ -416,6 +417,28 @@ struct AssistantView: View {
             : saved ? "已写进你的说明书。" : "没能保存，请检查本地数据。"))
     }
 
+    /// 「忏悔：…」 is kept in 忏悔室 on this phone and not sent to the AI.
+    private static func confession(in text: String) -> String? {
+        for word in ["忏悔室", "忏悔录", "忏悔"] where text.hasPrefix(word) {
+            let rest = text.dropFirst(word.count)
+            guard let mark = rest.first, "：:，, \n".contains(mark) else { return nil }
+            return rest.dropFirst().trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return nil
+    }
+
+    private func confess(_ text: String) {
+        let text = Self.confession(in: text) ?? text
+        guard text.count <= Confession.limit else {
+            draft = "忏悔：" + text
+            messages.append(Message(fromUser: false, text: "这句有 \(text.count) 个字，忏悔室一句最多 \(Confession.limit) 个字。我放回输入框了，留下最要紧的那句再发。"))
+            return
+        }
+        var kept = false
+        let saved = store.change { kept = $0.confess(text) }
+        messages.append(Message(fromUser: false, text: kept && saved ? "我收好了。以后你专注的时候，会拿出来给你看。" : "没能保存。写成「忏悔：」加一句话再试试。"))
+    }
+
     private func resetBatch() {
         pending = []
         originalTasks = []
@@ -436,6 +459,7 @@ struct AssistantView: View {
         }
         messages.append(Message(fromUser: true, text: text))
         draft = ""
+        if let words = Self.confession(in: text) { confess(words); return }
         busy = true
         Task {
             defer { busy = false }
