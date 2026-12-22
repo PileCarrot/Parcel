@@ -686,6 +686,7 @@ struct CoreChecks {
         try stepChecks(calendar: calendar, day: calendar.startOfDay(for: start))
         try pressureChecks(calendar: calendar, day: calendar.startOfDay(for: start))
         try moodChecks(calendar: calendar, day: calendar.startOfDay(for: start))
+        try confessionChecks()
         try inboxChecks(calendar: calendar, day: calendar.startOfDay(for: start))
         try mealChecks(calendar: calendar, day: calendar.startOfDay(for: start))
         try sleepChecks(calendar: calendar, day: calendar.startOfDay(for: start))
@@ -1138,6 +1139,51 @@ struct CoreChecks {
         // Old backups decode without it.
         let reopened = try ParcelData.decode(ParcelData().encoded())
         precondition(reopened.mood == nil)
+    }
+
+    static func confessionChecks() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let now = calendar.date(from: DateComponents(year: 2026, month: 3, day: 1, hour: 12))!
+        var random = SystemRandomNumberGenerator()
+        var data = ParcelData()
+        precondition(data.drawConfession(now: now, using: &random) == nil)
+        precondition(!data.confess("  ") && !data.confess(String(repeating: "字", count: 31)))
+        precondition(data.confess(String(repeating: "字", count: 30), at: now))
+        // A single line may repeat; with more, it always changes and everything comes up.
+        let only = data.drawConfession(now: now, using: &random)
+        precondition(only != nil && data.drawConfession(now: now, using: &random) == only)
+        for i in 0..<5 { data.confess("第\(i)句", at: now.addingTimeInterval(-Double(i) * 90 * 86400)) }
+        var last = only, seen = Set<UUID>()
+        for i in 1...600 {
+            let next = data.drawConfession(now: now.addingTimeInterval(Double(i) * 60), using: &random)
+            precondition(next != nil && next != last)
+            last = next
+            seen.insert(next!)
+        }
+        precondition(seen.count == 6)
+        // Newer and more helpful lines weigh more, the second only a little.
+        let old = Confession(text: "旧", at: now.addingTimeInterval(-365 * 86400)), fresh = Confession(text: "新", at: now)
+        var helped = old
+        helped.finished = 100
+        precondition(fresh.weight(now: now) > helped.weight(now: now) && helped.weight(now: now) > old.weight(now: now))
+        precondition(helped.weight(now: now) <= old.weight(now: now) * 1.5 + 0.001)
+        data.creditConfession(only)
+        precondition(data.confession(only)?.finished == 1)
+        // A hidden line never comes up.
+        for i in data.confessions!.indices { data.confessions![i].hidden = true }
+        precondition(data.drawConfession(now: now, using: &random) == nil && data.confession(only) == nil)
+        func intro(_ y: Int, _ m: Int, _ d: Int, _ h: Int) -> String {
+            Confession(text: "", at: calendar.date(from: DateComponents(year: y, month: m, day: d, hour: h))!).intro(now: now, calendar: calendar)
+        }
+        precondition(intro(2026, 2, 3, 8) == "2月3日的早上，你曾经说过：" && intro(2025, 12, 3, 22) == "2025年12月3日的夜晚，你曾经说过：")
+        // In backups, not in what is synced; a sync leaves them alone.
+        let reopened = try ParcelData.decode(data.encoded())
+        precondition(reopened.confessions?.count == 6)
+        let sent = String(decoding: try ParcelCodec.encoder().encode(ParcelSnapshot(data, includeLife: true)), as: UTF8.self)
+        precondition(!sent.contains("confession") && !sent.contains("第1句"))
+        let merged = try data.merging(ParcelData())
+        precondition(merged.confessions == data.confessions)
     }
 
     static func pressureChecks(calendar: Calendar, day: Date) throws {
