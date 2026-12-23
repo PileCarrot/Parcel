@@ -48,7 +48,16 @@ struct TodayView: View {
                     Text(greeting(at: context.date)).font(.largeTitle.bold())
                 }
                 .padding(.top, 8)
-                Spacer(minLength: 24)
+                Spacer(minLength: 16).frame(maxHeight: 28)
+                // The card and the next one tucked under it share a fixed space: pulling moves only the
+                // card's bottom edge up, and what it uncovers is the next one.
+                GeometryReader { space in
+                let shown = after == nil ? 0 : peek
+                ZStack(alignment: .top) {
+                if let after {
+                    nextStrip(after, now: context.date)
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                }
                 // One stable frame around whichever card shows: starting a task swaps the card for
                 // 返回倒计时 at the very moment the timer opens, and the timer grows out of this frame.
                 Group {
@@ -78,19 +87,20 @@ struct TodayView: View {
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
                     .padding(24)
-                    .frame(maxWidth: .infinity, minHeight: 230, alignment: .bottomLeading)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                     .background(featuredColor, in: RoundedRectangle(cornerRadius: 24))
                 }
                 }
+                .frame(height: max(0, space.size.height - shown))
                 .matchedTransitionSource(id: FocusZoom.id, in: zoom) { $0.clipShape(RoundedRectangle(cornerRadius: 26)) }
-                .zIndex(1)
                 // Before the card's own taps, so a pull that starts on a button doesn't press it.
                 .highPriorityGesture(pull, including: after == nil ? .subviews : .all)
-                // Only an edge of the next thing shows, tucked under the card; pull the card up to read it.
-                if let after { nextStrip(after, now: context.date) }
+                }
+                }
+                .frame(minHeight: 270, maxHeight: 420)
                 // How today feels: sliding it re-plans the day to match.
                 MoodBar(level: store.data.mood(now: context.date)) { store.setMood($0) }
-                    .padding(.top, 12)
+                    .padding(.top, 16)
                 // Room for the round assistant button that sticks up out of the tab bar.
                 Spacer(minLength: 30).frame(maxHeight: 60)
             }
@@ -130,27 +140,28 @@ struct TodayView: View {
             }
     }
 
+    /// How much of the next thing shows under the card right now.
+    private var peek: CGFloat { min(Self.peekOpen, max(Self.peekEdge, (peeking ? Self.peekOpen : Self.peekEdge) + pulled)) }
+
+    /// The next thing, light gray because its turn hasn't come. It stays put; the card covers all but an edge of it.
     private func nextStrip(_ entry: PlanEntry, now: Date) -> some View {
-        let shown = min(Self.peekOpen, max(Self.peekEdge, (peeking ? Self.peekOpen : Self.peekEdge) + pulled))
-        let open = (shown - Self.peekEdge) / (Self.peekOpen - Self.peekEdge)
+        let open = (peek - Self.peekEdge) / (Self.peekOpen - Self.peekEdge)
         return HStack(spacing: 8) {
-            Text(PlanEntry.dayTime(entry.start, now: now)).monospacedDigit().foregroundStyle(.secondary)
-            if entry.event != nil { Image(systemName: "lock").font(.caption).foregroundStyle(.secondary) }
-            if entry.meal != nil { Image(systemName: "fork.knife").font(.caption).foregroundStyle(.secondary) }
+            Text(PlanEntry.dayTime(entry.start, now: now)).monospacedDigit()
+            if entry.event != nil { Image(systemName: "lock").font(.caption) }
+            if entry.meal != nil { Image(systemName: "fork.knife").font(.caption) }
             Text(entry.title).lineLimit(1)
             Spacer(minLength: 0)
         }
         .font(.subheadline)
+        .foregroundStyle(.secondary)
         .opacity(open)
         .padding(.horizontal, 18)
         .frame(height: Self.peekOpen)
-        // Starts behind the card, so its square top never shows.
+        // Reaches up behind the card's rounded corners.
         .padding(.top, 30)
-        .frame(height: shown + 30, alignment: .top)
-        .background(Color(.secondarySystemGroupedBackground))
-        .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 20, bottomTrailingRadius: 20))
+        .background(Color(.systemGray5), in: UnevenRoundedRectangle(bottomLeadingRadius: 24, bottomTrailingRadius: 24))
         .padding(.horizontal, 14 * (1 - open))
-        .padding(.top, -30)
         .contentShape(Rectangle())
         .onTapGesture { withAnimation(.snappy) { peeking.toggle() } }
         .accessibilityElement(children: .ignore)
@@ -246,7 +257,7 @@ struct TodayView: View {
             .padding(.top, 20)
         }
         .padding(22)
-        .frame(maxWidth: .infinity, minHeight: 250, maxHeight: 340, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(featuredColor, in: RoundedRectangle(cornerRadius: 26))
         // The whole card starts it, not only the button.
         .contentShape(RoundedRectangle(cornerRadius: 26))
@@ -297,7 +308,7 @@ struct TodayView: View {
             .padding(.top, 20)
         }
         .padding(22)
-        .frame(maxWidth: .infinity, minHeight: 250, maxHeight: 340, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(CalendarView.mealTint, in: RoundedRectangle(cornerRadius: 26))
     }
 
@@ -322,7 +333,7 @@ struct TodayView: View {
         }
         .foregroundStyle(.white)
         .padding(22)
-        .frame(maxWidth: .infinity, minHeight: 250, maxHeight: 340, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(red: 0.20, green: 0.22, blue: 0.42), in: RoundedRectangle(cornerRadius: 26))
     }
 
@@ -353,7 +364,7 @@ struct TodayView: View {
             .padding(.top, 20)
         }
         .padding(22)
-        .frame(maxWidth: .infinity, minHeight: 250, maxHeight: 340, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(CalendarView.sleepTint, in: RoundedRectangle(cornerRadius: 26))
     }
 
