@@ -169,11 +169,14 @@ struct TodayView: View {
     }
 
     /// The same line the timer shows: this session's while one runs, otherwise the next one's.
-    private func confession(at date: Date) -> Confession? {
+    private func confession(at date: Date, for task: WorkTask?) -> Confession? {
         guard showConfession else { return nil }
         if let active = store.data.active { return active.mode == .work ? store.data.confession(active.confessionID) : nil }
-        return store.data.nextConfession(now: date)
+        return store.data.nextConfession(for: task.map(focusTarget)?.id, now: date)
     }
+
+    /// Starting a project starts its current step, so the line is drawn for that step.
+    private func focusTarget(_ task: WorkTask) -> WorkTask { store.data.currentStep(of: task) ?? task }
 
     /// Card color by how tight the schedule is: mint when deadlines are comfortable,
     /// soft amber when they're getting tight, muted coral when work doesn't fit or an exam is near.
@@ -235,7 +238,7 @@ struct TodayView: View {
                     .padding(.top, 6)
                     .accessibilityLabel("上次留给自己：\(last.text)")
             }
-            if let words = confession(at: date) {
+            if let words = confession(at: date, for: task) {
                 Text("「\(words.text)」")
                     .font(.system(.footnote, design: .serif))
                     .foregroundStyle(Orbital.ink.opacity(0.65))

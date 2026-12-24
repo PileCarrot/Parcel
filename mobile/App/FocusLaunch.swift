@@ -17,7 +17,9 @@ struct LaunchView: View {
     @State private var checked = false
     @State private var shownAt = Date()
     @State private var bursts: [Burst] = []
-    @State private var cardFrame = CGRect.zero
+    @State private var tickFrame = CGRect.zero
+    /// Read once: the tone doesn't change while this is open.
+    @State private var line = AssistantPreferences.load().launchLine
     @FocusState private var typingGoal: Bool
 
     static let enabledKey = "parcel.launch.enabled"
@@ -63,36 +65,47 @@ struct LaunchView: View {
         .onDisappear { LaunchSound.shared.stopAlarm() }
     }
 
+    /// 「2 分钟启动」: the whole list as one card, a step at a time, with a line in the assistant's tone.
     private var stepCard: some View {
         VStack(spacing: 22) {
-            Text("开始前 · \(step + 1) / \(Self.steps.count)")
-                .font(.subheadline.weight(.medium)).foregroundStyle(Orbital.ink.opacity(0.6))
-            Text(task.displayTitle).font(.footnote).foregroundStyle(Orbital.ink.opacity(0.5))
-                .lineLimit(1)
-            HStack(spacing: 14) {
-                Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 30))
-                    .foregroundStyle(checked ? Orbital.deep : Orbital.ink.opacity(0.3))
-                    .contentTransition(.symbolEffect(.replace))
-                Text(Self.steps[step]).font(.title3.weight(.semibold))
-                    .strikethrough(checked, color: Orbital.ink.opacity(0.4))
-                    .foregroundStyle(checked ? Orbital.ink.opacity(0.5) : Orbital.ink)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 18) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("\(Self.steps.count * Self.seconds / 60) 分钟启动").font(.title2.bold())
+                    Spacer()
+                    Text("\(step + 1) / \(Self.steps.count)").font(.subheadline.monospacedDigit())
+                        .foregroundStyle(Orbital.ink.opacity(0.5))
+                }
+                Text(line).font(.subheadline).foregroundStyle(Orbital.ink.opacity(0.6))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, -10)
+                Divider()
+                HStack(spacing: 14) {
+                    Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 30))
+                        .foregroundStyle(checked ? Orbital.deep : Orbital.ink.opacity(0.3))
+                        .contentTransition(.symbolEffect(.replace))
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { tickFrame = $0 }
+                    Text(Self.steps[step]).font(.title3.weight(.semibold))
+                        .strikethrough(checked, color: Orbital.ink.opacity(0.4))
+                        .foregroundStyle(checked ? Orbital.ink.opacity(0.5) : Orbital.ink)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                TimelineView(.periodic(from: shownAt, by: 1)) { context in
+                    let left = max(0, Self.seconds - Int(context.date.timeIntervalSince(shownAt)))
+                    let late = left == 0 && !checked
+                    Text(late ? "还在吗？做完点一下" : String(format: "0:%02d", left))
+                        .font(.system(size: late ? 17 : 40, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(late ? Orbital.orange : Orbital.ink.opacity(checked ? 0.3 : 0.8))
+                        .contentTransition(.numericText(countsDown: true))
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                }
             }
-            .padding(.horizontal, 20).padding(.vertical, 26)
-            .background(Color.white.opacity(checked ? 0.35 : 0.6), in: RoundedRectangle(cornerRadius: 22))
+            .padding(22)
+            .background(Color.white.opacity(checked ? 0.45 : 0.65), in: RoundedRectangle(cornerRadius: 26))
             .scaleEffect(checked ? 0.97 : 1)
             .animation(.spring(duration: 0.3, bounce: 0.5), value: checked)
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { cardFrame = $0 }
-            TimelineView(.periodic(from: shownAt, by: 1)) { context in
-                let left = max(0, Self.seconds - Int(context.date.timeIntervalSince(shownAt)))
-                let late = left == 0 && !checked
-                Text(late ? "还在吗？做完点一下" : String(format: "0:%02d", left))
-                    .font(.system(size: late ? 17 : 40, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(late ? Orbital.orange : Orbital.ink.opacity(checked ? 0.3 : 0.8))
-                    .contentTransition(.numericText(countsDown: true))
-                    .frame(height: 50)
-            }
+            Text("接着做：\(task.displayTitle)").font(.footnote).foregroundStyle(Orbital.ink.opacity(0.5))
+                .lineLimit(1)
             Button(action: complete) {
                 Text("完成").font(.headline).foregroundStyle(.white)
                     .frame(maxWidth: .infinity, minHeight: 56)
@@ -133,7 +146,7 @@ struct LaunchView: View {
         LaunchSound.shared.stopAlarm()
         checked = true
         LaunchSound.shared.tick(step + 1)
-        let burst = Burst(at: CGPoint(x: cardFrame.minX + 36, y: cardFrame.midY))
+        let burst = Burst(at: CGPoint(x: tickFrame.midX, y: tickFrame.midY))
         bursts.append(burst)
         Task {
             try? await Task.sleep(for: .seconds(1.2))

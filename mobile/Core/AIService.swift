@@ -508,6 +508,18 @@ struct AssistantPreferences: Codable, Equatable {
         return prefix.isEmpty ? reply : prefix + "，" + reply
     }
 
+    /// Under 「2 分钟启动」, before the first pomodoro. Light on purpose: no promises, no pressure.
+    var launchLine: String {
+        switch tone.style {
+        case .companion: "先照顾一下自己咪，慢慢来就好。"
+        case .cat: "先舔舔毛，再出发喵～"
+        case .butler: "请先进行今日的机体护理，祝您任务顺利。"
+        case .secretary: "开始前有几项准备，请逐一确认。"
+        case .mentor: "先把环境理顺，开始会轻松一点。"
+        case .standard: "先做几件小事，再开始。"
+        }
+    }
+
     /// What 小P says when the chat opens: written here, not by the AI. `next` is something starting soon.
     func greeting(now: Date = .now, doneToday: Int, next: (title: String, start: Date)?,
                   calendar: Calendar = .current) -> String {

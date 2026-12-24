@@ -59,6 +59,20 @@ enum CategoryColor: String, Codable, CaseIterable {
     }
 }
 
+/// How close a deadline is, in calendar days; the task list colours the date by it.
+enum DueUrgency: Equatable {
+    /// More than a week away, within a week, within three days, past.
+    case far, week, soon, overdue
+
+    init(due: Date, now: Date = .now, calendar: Calendar = .current) {
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: due)).day ?? 0
+        if due < now { self = .overdue }
+        else if days <= 3 { self = .soon }
+        else if days <= 7 { self = .week }
+        else { self = .far }
+    }
+}
+
 struct WorkTask: ParcelRecord {
     var createdAt = Date()
     var updatedAt = Date()
@@ -1128,6 +1142,25 @@ extension ParcelData {
     }
 }
 
+/// What a line or a task is roughly about, from plain keywords on the device. Empty when nothing matches.
+enum Topic: CaseIterable {
+    case pursuit, social, health, home
+
+    private var words: [String] {
+        switch self {
+        case .pursuit: ["学习", "想学", "学会", "学业", "科研", "课程", "上课", "作业", "复习", "考试", "论文", "读书", "看书", "背单词", "英语",
+                        "设计", "画画", "作品", "写作", "编程", "代码", "软件", "开发", "工作", "实习", "求职", "职业", "简历", "面试", "上班"]
+        case .social: ["社交", "朋友", "聚会", "聚餐", "约会", "约饭", "聊天", "见面", "派对", "打电话", "恋爱"]
+        case .health: ["运动", "健身", "跑步", "减肥", "瑜伽", "锻炼", "游泳", "看病", "医院"]
+        case .home: ["家务", "打扫", "洗衣", "洗碗", "收拾", "做饭", "买菜", "倒垃圾"]
+        }
+    }
+
+    static func of(_ text: String) -> Set<Topic> {
+        Set(allCases.filter { topic in topic.words.contains { text.contains($0) } })
+    }
+}
+
 /// One line in 忏悔室, written by the user and shown back to them during a later pomodoro.
 struct Confession: Codable, Identifiable, Equatable {
     static let limit = 30
@@ -1172,9 +1205,23 @@ extension ParcelData {
         return true
     }
 
+    /// What a task is about: its title, its project's and its category.
+    func topics(of taskID: UUID?) -> Set<Topic> {
+        guard let task = tasks.first(where: { $0.id == taskID }) else { return [] }
+        let project = task.parentTaskID.flatMap { id in tasks.first { $0.id == id }?.title }
+        return Topic.of([task.title, project, category(of: task)].compactMap { $0 }.joined(separator: " "))
+    }
+
     /// Draws the line for a new pomodoro and notes that it was shown. The last few shown sit out, so it always changes.
-    mutating func drawConfession(now: Date = .now, using random: inout some RandomNumberGenerator) -> UUID? {
-        let shown = (confessions ?? []).filter { $0.hidden != true }
+    /// A line about something else than the task (「想学设计」 while seeing friends) isn't drawn; when either
+    /// isn't clearly about anything, it may be.
+    mutating func drawConfession(for taskID: UUID? = nil, now: Date = .now, using random: inout some RandomNumberGenerator) -> UUID? {
+        let about = topics(of: taskID)
+        let shown = (confessions ?? []).filter { line in
+            guard line.hidden != true else { return false }
+            let topics = Topic.of(line.text)
+            return about.isEmpty || topics.isEmpty || !about.isDisjoint(with: topics)
+        }
         let resting = Set(shown.filter { $0.lastShown != nil }.sorted { $0.lastShown! > $1.lastShown! }
             .prefix(max(0, min(3, shown.count - 1))).map(\.id))
         let pool = shown.filter { !resting.contains($0.id) }
@@ -1186,16 +1233,16 @@ extension ParcelData {
     }
 
     /// Same hour and same history, same draw: the line on the Today card is the one the next pomodoro shows.
-    mutating func drawConfession(now: Date = .now) -> UUID? {
+    mutating func drawConfession(for taskID: UUID? = nil, now: Date = .now) -> UUID? {
         let last = (confessions ?? []).compactMap(\.lastShown).max()?.timeIntervalSince1970 ?? 0
         var random = SeededRandom(state: UInt64(max(0, now.timeIntervalSince1970 / 3600)) &* 1_000_003 &+ UInt64(max(0, last)))
-        return drawConfession(now: now, using: &random)
+        return drawConfession(for: taskID, now: now, using: &random)
     }
 
     /// The line the next pomodoro would show, without noting it as shown.
-    func nextConfession(now: Date = .now) -> Confession? {
+    func nextConfession(for taskID: UUID? = nil, now: Date = .now) -> Confession? {
         var copy = self
-        return confession(copy.drawConfession(now: now))
+        return confession(copy.drawConfession(for: taskID, now: now))
     }
 
     mutating func creditConfession(_ id: UUID?) {

@@ -229,7 +229,7 @@ struct TasksView: View {
                 TagChips(tags: task.sortedTags)
                 if let due = task.due {
                     Text("截止 \(due.formatted(.dateTime.year().month().day().locale(Locale(identifier: "zh_CN"))))")
-                        .font(.caption).foregroundStyle(Orbital.orange)
+                        .font(.caption).foregroundStyle(DueUrgency(due: due).color)
                 }
                 GeometryReader { geometry in
                     Capsule().fill(Orbital.ink.opacity(0.13))
@@ -294,6 +294,18 @@ struct TasksView: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityHint("开始这一步的番茄钟")
         .accessibilityAction(named: Text("编辑任务")) { draft = step }
+    }
+}
+
+private extension DueUrgency {
+    /// Dark enough to read as small text on white.
+    var color: Color {
+        switch self {
+        case .far: Color(red: 0.16, green: 0.55, blue: 0.34)
+        case .week: Color(red: 0.72, green: 0.52, blue: 0.0)
+        case .soon: Color(red: 0.88, green: 0.20, blue: 0.18)
+        case .overdue: Color(red: 0.50, green: 0.08, blue: 0.10)
+        }
     }
 }
 
