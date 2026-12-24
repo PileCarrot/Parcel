@@ -128,7 +128,7 @@ final class ParcelStore: ObservableObject {
                                      title: task?.displayTitle ?? mode.rawValue, mode: mode,
                                      created: now, total: minutes * 60, runningSince: now)
             if mode == .work, UserDefaults.standard.object(forKey: ConfessionRoom.showKey) as? Bool ?? true {
-                let line = $0.drawConfession(now: now)
+                let line = $0.drawConfession(for: task?.id, now: now)
                 $0.active?.confessionID = line
             }
             if let task, let index = $0.tasks.firstIndex(where: { $0.id == task.id }) {

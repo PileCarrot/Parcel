@@ -1179,6 +1179,27 @@ struct CoreChecks {
         precondition(helped.weight(now: now) <= old.weight(now: now) * 1.5 + 0.001)
         data.creditConfession(only)
         precondition(data.confession(only)?.finished == 1)
+        // A line about something else than the task stays away; vague lines and tasks go with anything.
+        var topical = ParcelData()
+        topical.confess("我很想学设计", at: now)
+        let party = WorkTask(title: "周末吃火锅", category: "社交"), study = WorkTask(title: "作品集排版"), vague = WorkTask(title: "整理一下")
+        topical.tasks = [party, study, vague]
+        precondition(topical.nextConfession(for: party.id, now: now) == nil)
+        precondition(topical.nextConfession(for: study.id, now: now) != nil && topical.nextConfession(for: vague.id, now: now) != nil
+                     && topical.nextConfession(now: now) != nil)
+        // A step without a category goes by its project's.
+        var step = WorkTask(title: "订位子")
+        step.parentTaskID = party.id
+        topical.tasks.append(step)
+        precondition(topical.nextConfession(for: step.id, now: now) == nil)
+        topical.confess("好累", at: now)
+        for i in 0..<20 {
+            precondition(topical.confession(topical.drawConfession(for: party.id, now: now.addingTimeInterval(Double(i) * 3600)))?.text == "好累")
+        }
+        // Deadline colours go by calendar days.
+        func urgency(_ days: Double) -> DueUrgency { DueUrgency(due: now.addingTimeInterval(days * 86400), now: now, calendar: calendar) }
+        precondition(urgency(-0.01) == .overdue && urgency(0.1) == .soon && urgency(3) == .soon && urgency(3.4) == .soon)
+        precondition(urgency(4) == .week && urgency(7) == .week && urgency(8) == .far)
         // A hidden line never comes up.
         for i in data.confessions!.indices { data.confessions![i].hidden = true }
         precondition(data.drawConfession(now: now, using: &random) == nil && data.confession(only) == nil)
