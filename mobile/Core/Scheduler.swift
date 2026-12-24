@@ -49,7 +49,7 @@ enum Scheduler {
         }
 
         let groupIDs = Set(data.tasks.compactMap(\.parentTaskID))
-        let tasks = data.tasks.filter { !groupIDs.contains($0.id) && data.remaining($0) > 0 }
+        let tasks = data.tasks.filter { !groupIDs.contains($0.id) && data.remaining($0) > 0 && data.isPlanned($0) }
         var remaining = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, data.remaining($0)) })
         // Real deadlines, even past the horizon, rank ahead of tasks without one.
         // A subtask without its own deadline works to its parent's.
@@ -362,7 +362,7 @@ enum Scheduler {
 
         let groupIDs = Set(data.tasks.compactMap(\.parentTaskID))
         let work = data.tasks.compactMap { task -> (due: Date, minutes: Int)? in
-            guard !groupIDs.contains(task.id), task.isOptional != true, task.kind != .chore,
+            guard !groupIDs.contains(task.id), task.isOptional != true, task.kind != .chore, data.isPlanned(task),
                   let due = data.due(of: task), due > now, due < horizon else { return nil }
             let minutes = data.remaining(task)
             return minutes > 0 ? (due, minutes) : nil
@@ -418,7 +418,7 @@ enum Scheduler {
         guard let horizon = calendar.date(byAdding: .day, value: horizonDays, to: today) else { return true }
         let groupIDs = Set(data.tasks.compactMap(\.parentTaskID))
         let work = data.tasks.compactMap { task -> (due: Date, minutes: Int)? in
-            guard !groupIDs.contains(task.id), task.isOptional != true, task.kind != .chore, task.status != .done,
+            guard !groupIDs.contains(task.id), task.isOptional != true, task.kind != .chore, task.status != .done, data.isPlanned(task),
                   let due = data.due(of: task), due > now, due < horizon else { return nil }
             let left = max(0, task.estimate - data.workedSeconds(for: task) / 60)
             return left > 0 ? (due, left) : nil

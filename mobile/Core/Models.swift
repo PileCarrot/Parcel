@@ -109,8 +109,12 @@ struct WorkTask: ParcelRecord {
     /// 给下一次的自己: where to pick up next time, written during a rest. Kept on first-level tasks.
     var nextStep: String?
     var nextStepAt: Date?
-    /// Place among its siblings, set by dragging steps in the list; nil until they are first dragged.
+    /// Place among its siblings (steps of a project, or first-level tasks of a 大类), set by dragging; nil until then.
     var order: Int?
+    /// 这次真的要去: scheduled even though its 大类 isn't (`CategoryInfo.planned`).
+    var pinned: Bool?
+    /// When a 打卡 or 记次数 task was done, oldest first.
+    var checks: [Date]?
 
     static let nextStepLimit = 300
 
@@ -437,6 +441,10 @@ struct ParcelData: Codable, Equatable {
     var mood: MoodLog?
     /// 忏悔室: short lines from the user's lower and bolder moments. On this device and in backups only, never synced or sent to AI.
     var confessions: [Confession]?
+    /// The task page's lists, and every 大类 with its settings, both in display order. On this device and in backups
+    /// only. Nil until `fileCategories` first runs.
+    var lists: [CategoryList]?
+    var categories: [CategoryInfo]?
 
     static let manualLimit = 800
 
@@ -694,7 +702,7 @@ struct ParcelData: Codable, Equatable {
     /// or given a 给下一次的自己 note. A project with one started step stays whole.
     func unstartedTasks() -> [UUID] {
         var touched = Set<UUID>()
-        for task in tasks where task.status != .pending || task.nextStep != nil { touched.insert(task.id) }
+        for task in tasks where task.status != .pending || task.nextStep != nil || task.checks?.isEmpty == false { touched.insert(task.id) }
         for record in records {
             if let id = record.taskID { touched.insert(id) }
             if let id = record.projectID { touched.insert(id) }
@@ -729,6 +737,8 @@ struct ParcelData: Codable, Equatable {
         guard settings.wishExpiryDays >= 0 else { return [] }
         return tasks.filter { task in
             guard task.isOptional == true, task.parentTaskID == nil, !isDone(task), active?.taskID != task.id,
+                  // 种草 and habits are kept until the user removes them.
+                  isPlanned(task), task.pinned != true,
                   !subtasks(of: task).contains(where: { $0.id == active?.taskID }), let due = task.due,
                   let cutoff = calendar.date(byAdding: .day, value: settings.wishExpiryDays + 1,
                                              to: Meals.day(of: due, calendar: calendar))
