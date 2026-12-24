@@ -579,7 +579,133 @@ struct CoreChecks {
         precondition(back.events.first { $0.id == far.id }?.reminders == nil)
     }
 
+    static func checkLists() throws {
+        precondition("课内作业".railLabel == "课内" && "Side projects".railLabel == "Sid" && "吃".railLabel == "吃" && " App 开发".railLabel == "App")
+        let calendar = Calendar.current
+        let now = calendar.date(from: DateComponents(year: 2027, month: 3, day: 10, hour: 10))!
+        let essay = WorkTask(title: "写报告", category: "课内作业", estimate: 100, due: now.addingTimeInterval(3 * 86400))
+        let tidyUp = WorkTask(title: "收拾", category: "家务", estimate: 25)
+        let film = WorkTask(title: "看电影", category: "家务", estimate: 50, isOptional: true)
+        let cafe = WorkTask(title: "咖啡店", category: "餐厅", estimate: 50, isOptional: true, notes: "靠窗")
+        var data = ParcelData(tasks: [essay, tidyUp, film, cafe])
+        precondition(data.needsFiling)
+        data.fileCategories()
+        precondition(!data.needsFiling && data.lists?.map(\.name) == ["学习工作", "生活", "想做"])
+        let ids = data.lists!.map(\.id)
+        // Only-optional 大类 start in 想做 as 收藏; the rest by suggested colour. Nothing else changes.
+        precondition(data.info("课内作业").listID == ids[0] && data.info("家务").listID == ids[1])
+        precondition(data.info("餐厅").listID == ids[2] && data.info("餐厅").type == .saved && data.info("餐厅").planned)
+        precondition(data.tasks == [essay, tidyUp, film, cafe])
+        var again = data
+        again.fileCategories()
+        precondition(again == data)
+        // An optional task of another 大类 shows in 想做, not in its own list, and as 收藏.
+        precondition(data.sections(.list(ids[1]), now: now).map(\.tasks) == [[tidyUp]])
+        precondition(Set(data.sections(.list(ids[2]), now: now).flatMap(\.tasks).map(\.id)) == [film.id, cafe.id])
+        precondition(data.sections(.category("家务"), now: now)[0].tasks.count == 2 && data.type(of: film) == .saved)
+        precondition(data.sections(.due, now: now)[0].tasks == [essay] && data.sections(.all, now: now)[0].tasks.count == 4)
+
+        // 计入安排 off: never scheduled, out of the plan and the deadline sums. Pinning one brings only that one back.
+        func planned(_ data: ParcelData) -> Set<UUID> { Set(Scheduler.generate(data, now: now).blocks.map(\.taskID)) }
+        precondition(planned(data) == [essay.id, tidyUp.id, film.id, cafe.id])
+        data.plan = Scheduler.generate(data, now: now).blocks
+        var info = data.info("餐厅")
+        info.planned = false
+        precondition(data.saveCategory(info, replacing: "餐厅", now: now))
+        precondition(!data.plan.contains { $0.taskID == cafe.id } && data.plan.contains { $0.taskID == essay.id })
+        precondition(!planned(data).contains(cafe.id))
+        data.tasks[3].pinned = true
+        precondition(planned(data).contains(cafe.id))
+        data.tasks[3].pinned = nil
+        var study = data.info("课内作业")
+        study.planned = false
+        var idle = data
+        idle.tasks[0].estimate = 5000
+        precondition(Scheduler.pressure(idle, now: now) == .critical)
+        precondition(idle.saveCategory(study, replacing: "课内作业", now: now))
+        precondition(Scheduler.pressure(idle, now: now) == .calm && idle.sections(.due, now: now)[0].tasks.isEmpty)
+        // 种草 past a date stays; scheduled 想做 still expire.
+        var old = data
+        for index in [2, 3] { old.tasks[index].due = now.addingTimeInterval(-30 * 86400) }
+        precondition(old.expiredWishes(now: now) == [film.id])
+
+        // 打卡 and 记次数. Days change at 04:00.
+        info = data.info("家务")
+        info.type = .checkIn
+        var habits = data
+        precondition(habits.saveCategory(info, replacing: "家务", now: now))
+        precondition(!planned(habits).contains(tidyUp.id) && habits.sections(.today, now: now)[0].tasks.contains { $0.id == tidyUp.id })
+        habits.toggleCheck(tidyUp.id, at: now)
+        let night = calendar.date(from: DateComponents(year: 2027, month: 3, day: 11, hour: 2))!
+        let day = Meals.day(of: now, calendar: calendar)
+        precondition(habits.tasks[1].isChecked(on: day) && habits.tasks[1].checkCount(in: .weekOfYear, now: night) == 1)
+        let restored = try ParcelData.decode(habits.encoded())
+        precondition(restored == habits)
+        precondition(!habits.unstartedTasks().contains(tidyUp.id))
+        habits.toggleCheck(tidyUp.id, at: night)
+        precondition(!habits.tasks[1].isChecked(on: day))
+        habits.addCheck(tidyUp.id, at: now); habits.addCheck(tidyUp.id, at: now)
+        precondition(habits.tasks[1].checkCount(in: .month, now: now) == 2)
+        habits.removeLastCheck(tidyUp.id)
+        precondition(habits.tasks[1].checks?.count == 1)
+
+        // Renaming takes tasks and colour along; a taken name is refused.
+        var renamed = data
+        renamed.settings.categoryColors["家务"] = .purple
+        info = renamed.info("家务")
+        info.name = "餐厅"
+        precondition(!renamed.saveCategory(info, replacing: "家务"))
+        info.name = "家里的事"
+        precondition(renamed.saveCategory(info, replacing: "家务"))
+        precondition(renamed.tasks[1].category == "家里的事" && renamed.settings.color(for: "家里的事") == .purple && !renamed.needsFiling)
+        renamed.removeCategory("家里的事")
+        precondition(renamed.tasks.count == 4 && renamed.tasks[1].category == TaskCategory.unsorted)
+        renamed.removeList(ids[0]); renamed.removeList(ids[2])
+        precondition(renamed.lists?.map(\.id) == [ids[1], ids[2]] && renamed.info("课内作业").listID == nil)
+
+        // Dragging in the sidebar: a 大类 joins the list it lands under, a list takes its 大类 along.
+        var sidebar = data
+        let lone = CategoryInfo(name: "待分类"), other = CategoryInfo(name: "杂项")
+        sidebar.saveCategory(lone, replacing: nil); sidebar.saveCategory(other, replacing: nil)
+        let c = { SidebarRow.category($0) }, l = { SidebarRow.list(ids[$0]) }
+        precondition(sidebar.sidebarRows(folded: false) == [c("待分类"), c("杂项"), l(0), c("课内作业"), l(1), c("家务"), l(2), c("餐厅")])
+        sidebar.moveSidebar(folded: false, from: 1, to: 3)
+        precondition(sidebar.sidebarRows(folded: false) == [c("待分类"), l(0), c("杂项"), c("课内作业"), l(1), c("家务"), l(2), c("餐厅")])
+        sidebar.moveSidebar(folded: false, from: 1, to: 6)
+        precondition(sidebar.sidebarRows(folded: false) == [c("待分类"), l(1), c("家务"), l(0), c("杂项"), c("课内作业"), l(2), c("餐厅")])
+        // Folded, a lone 大类 dropped among the lists stays on its own.
+        sidebar.moveSidebar(folded: true, from: 0, to: 3)
+        precondition(sidebar.info("待分类").listID == nil && sidebar.sidebarRows(folded: true) == [c("待分类"), l(1), l(0), l(2)])
+        // Into 想做: its tasks turn optional, and one already past its date keeps living without it.
+        sidebar.tasks[0].due = Date.now.addingTimeInterval(-86400)
+        sidebar.moveSidebar(folded: false, from: 5, to: 8)
+        precondition(sidebar.info("课内作业").listID == ids[2] && sidebar.tasks[0].isOptional == true && sidebar.tasks[0].due == nil)
+        sidebar.moveSidebar(folded: false, from: 7, to: 0)
+        precondition(sidebar.info("课内作业").listID == nil && sidebar.tasks[0].isOptional == nil)
+        // A task added to a 大类 in 想做 is optional; one that leaves it isn't.
+        sidebar.tasks.append(WorkTask(title: "新店", category: "餐厅"))
+        sidebar.fileCategories()
+        precondition(sidebar.tasks[4].isOptional == true)
+        var moved = sidebar.tasks[4]
+        moved.category = "家务"
+        precondition(sidebar.optional(for: moved, was: sidebar.tasks[4]) == nil && sidebar.optional(for: film, was: film) == true)
+
+        // Dragged tasks keep their place.
+        var order = ParcelData(tasks: ["甲", "乙", "丙"].map { WorkTask(title: $0, category: "家务", estimate: 25) })
+        let abc = order.tasks.map(\.id)
+        order.moveTask(abc[2], in: abc, to: 0)
+        precondition(order.sections(.category("家务"), now: now)[0].tasks.map(\.title) == ["丙", "甲", "乙"])
+        // Lists stay on this device.
+        let sent = String(decoding: try ParcelCodec.encoder().encode(ParcelSnapshot(data)), as: UTF8.self)
+        precondition(!sent.contains("listID"))
+        // A new user starts with the default 大类.
+        var empty = ParcelData()
+        empty.fileCategories()
+        precondition(Set(empty.categories!.map(\.name)) == Set(TaskCategory.defaults) && !empty.needsFiling)
+    }
+
     static func main() throws {
+        try checkLists()
         try checkEventAlerts()
         try checkUndoImport()
         try checkClearUnstarted()

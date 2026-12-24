@@ -72,6 +72,7 @@ final class ParcelStore: ObservableObject {
         guard canEdit else { return false }
         var copy = data
         edit(&copy)
+        copy.fileCategories()
         do { try copy.recordChanges(from: data, source: source) }
         catch { self.error = error.localizedDescription; return false }
         return save(copy)
@@ -143,6 +144,8 @@ final class ParcelStore: ObservableObject {
         let expired = data.expiredWishes(now: now)
         if canEdit, !expired.isEmpty || data.deletions?.contains(where: { $0.archived != nil && now.timeIntervalSince($0.deletedAt) >= 30 * 86400 }) == true {
             change(source: .system) { data in for id in expired { data.removeTask(id, withSubtasks: true) } }
+        } else if canEdit, data.needsFiling {
+            change(source: .system) { $0.fileCategories() }
         } else {
             updateMealNotifications()
         }
