@@ -600,10 +600,25 @@ struct CoreChecks {
         again.fileCategories()
         precondition(again == data)
         // An optional task of another 大类 shows in 想做, not in its own list, and as 收藏.
-        precondition(data.sections(.list(ids[1]), now: now).map(\.tasks) == [[tidyUp]])
-        precondition(Set(data.sections(.list(ids[2]), now: now).flatMap(\.tasks).map(\.id)) == [film.id, cafe.id])
-        precondition(data.sections(.category("家务"), now: now)[0].tasks.count == 2 && data.type(of: film) == .saved)
-        precondition(data.sections(.due, now: now)[0].tasks == [essay] && data.sections(.all, now: now)[0].tasks.count == 4)
+        precondition(data.shown(.list(ids[1]), now: now) == [tidyUp])
+        precondition(Set(data.shown(.list(ids[2]), now: now).map(\.id)) == [film.id, cafe.id])
+        precondition(data.shown(.category("家务"), now: now).count == 2 && data.type(of: film) == .saved)
+        precondition(data.shown(.all, now: now).count == 4)
+        // 本周: due before the week ends, overdue ones too; not next week, not without a date unless it is in the plan.
+        precondition(data.shown(.week, now: now, calendar: calendar) == [essay])
+        var week = data
+        week.tasks[0].due = now.addingTimeInterval(-3 * 86400)
+        precondition(week.shown(.week, now: now, calendar: calendar).map(\.id) == [essay.id])
+        week.tasks[0].due = now.addingTimeInterval(8 * 86400)
+        precondition(week.shown(.week, now: now, calendar: calendar).isEmpty)
+        week.plan = [PlanBlock(taskID: tidyUp.id, start: now.addingTimeInterval(86400), end: now.addingTimeInterval(86400 + 1500))]
+        precondition(week.shown(.week, now: now, calendar: calendar) == [tidyUp])
+        // A list shows its 大类 together, by deadline across them.
+        var mixed = data
+        mixed.categories?.append(CategoryInfo(name: "体检", listID: ids[1]))
+        let checkup = WorkTask(title: "预约", category: "体检", estimate: 25, due: now)
+        mixed.tasks.append(checkup)
+        precondition(mixed.shown(.list(ids[1]), now: now) == [checkup, tidyUp])
 
         // 计入安排 off: never scheduled, out of the plan and the deadline sums. Pinning one brings only that one back.
         func planned(_ data: ParcelData) -> Set<UUID> { Set(Scheduler.generate(data, now: now).blocks.map(\.taskID)) }
@@ -623,7 +638,7 @@ struct CoreChecks {
         idle.tasks[0].estimate = 5000
         precondition(Scheduler.pressure(idle, now: now) == .critical)
         precondition(idle.saveCategory(study, replacing: "课内作业", now: now))
-        precondition(Scheduler.pressure(idle, now: now) == .calm && idle.sections(.due, now: now)[0].tasks.isEmpty)
+        precondition(Scheduler.pressure(idle, now: now) == .calm && !idle.shown(.week, now: now).contains { $0.id == essay.id })
         // 种草 past a date stays; scheduled 想做 still expire.
         var old = data
         for index in [2, 3] { old.tasks[index].due = now.addingTimeInterval(-30 * 86400) }
@@ -634,7 +649,7 @@ struct CoreChecks {
         info.type = .checkIn
         var habits = data
         precondition(habits.saveCategory(info, replacing: "家务", now: now))
-        precondition(!planned(habits).contains(tidyUp.id) && habits.sections(.today, now: now)[0].tasks.contains { $0.id == tidyUp.id })
+        precondition(!planned(habits).contains(tidyUp.id) && habits.shown(.week, now: now).contains { $0.id == tidyUp.id })
         habits.toggleCheck(tidyUp.id, at: now)
         let night = calendar.date(from: DateComponents(year: 2027, month: 3, day: 11, hour: 2))!
         let day = Meals.day(of: now, calendar: calendar)
@@ -694,7 +709,7 @@ struct CoreChecks {
         var order = ParcelData(tasks: ["甲", "乙", "丙"].map { WorkTask(title: $0, category: "家务", estimate: 25) })
         let abc = order.tasks.map(\.id)
         order.moveTask(abc[2], in: abc, to: 0)
-        precondition(order.sections(.category("家务"), now: now)[0].tasks.map(\.title) == ["丙", "甲", "乙"])
+        precondition(order.shown(.category("家务"), now: now).map(\.title) == ["丙", "甲", "乙"])
         // Lists stay on this device.
         let sent = String(decoding: try ParcelCodec.encoder().encode(ParcelSnapshot(data)), as: UTF8.self)
         precondition(!sent.contains("listID"))
