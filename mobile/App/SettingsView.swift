@@ -57,22 +57,26 @@ struct SettingsView: View {
 
     @State private var leaving = false
 
+    private var accountSection: some View {
+        Section {
+            if login.signedIn {
+                LabeledContent("已登录", value: login.email ?? "")
+                Button("退出登录") { leaving = true }
+            } else {
+                NavigationLink("登录") { AccountView() }
+            }
+        } header: { Text("账号") } footer: {
+            if !login.signedIn { Text("不登录也能用。同步和小P需要登录。") }
+        }
+        .confirmationDialog("退出登录？", isPresented: $leaving, titleVisibility: .visible) {
+            Button("退出登录") { login.signOut() }
+            Button("取消", role: .cancel) {}
+        } message: { Text("任务和记录会留在这台手机上，只是不再同步。") }
+    }
+
     var body: some View {
         Form {
-            Section {
-                if login.signedIn {
-                    LabeledContent("已登录", value: login.email ?? "")
-                    Button("退出登录") { leaving = true }
-                } else {
-                    NavigationLink("登录") { AccountView() }
-                }
-            } header: { Text("账号") } footer: {
-                if !login.signedIn { Text("不登录也能用。同步和小P需要登录。") }
-            }
-            .confirmationDialog("退出登录？", isPresented: $leaving, titleVisibility: .visible) {
-                Button("退出登录") { login.signOut() }
-                Button("取消", role: .cancel) {}
-            } message: { Text("任务和记录会留在这台手机上，只是不再同步。") }
+            if Onboarding.enabled { accountSection }
             Section {
                 NavigationLink(destination: ManualView()) {
                     LabeledContent("我的说明书", value: "\((store.data.manual ?? "").count)/\(ParcelData.manualLimit)")
@@ -187,7 +191,7 @@ struct SettingsView: View {
             } header: { Text("隐私与同步") } footer: {
                 Text(login.signedIn
                      ? "登录后，打开 App、离开 App 和修改后几秒会自动合并任务、分支、事件、专注记录和目标。关闭生活记录同步不会清除已上传的副本。聊天中主动输入的内容仍会发送给 AI。"
-                     : "登录后才能同步。")
+                     : Onboarding.enabled ? "登录后才能同步。" : "在小P里登录后才能同步。")
             }
             Section("备份") {
                 Button("导出备份") {

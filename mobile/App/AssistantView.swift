@@ -18,7 +18,9 @@ struct AssistantView: View {
     @State private var needsClarification = false
     @State private var showPreview = false
     @EnvironmentObject private var login: CloudLogin
-    @AppStorage(AIConsent.key) private var consent = false
+    /// Only watched, so the page changes with the answer; `AIConsent.given` decides.
+    @AppStorage(AIConsent.key) private var agreed = false
+    private var consent: Bool { agreed || AIConsent.given }
     @State private var local = false
     @State private var messages: [Message] = []
     /// The introduction, examples and what the AI receives: only the first time the chat is opened.

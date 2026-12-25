@@ -1,5 +1,16 @@
 import SwiftUI
 
+/// The pages for people new to Parcel: the welcome pages, 账号 in Settings and the yes to AI. Written, but kept out of
+/// the daily app until the rest has settled; change `enabled` to bring them in. Signing in stays in 小P meanwhile.
+enum Onboarding {
+    #if DEBUG
+    /// To look at them before then: launch a debug build with `-onboarding YES`.
+    static let enabled = UserDefaults.standard.bool(forKey: "onboarding")
+    #else
+    static let enabled = false
+    #endif
+}
+
 /// Signing in by email, as Form sections: the welcome pages, Settings and the assistant all show the same ones.
 struct LoginSections: View {
     @EnvironmentObject private var login: CloudLogin
@@ -78,7 +89,7 @@ struct LoginSections: View {
 /// The user's yes to sending what they tell 小P to DeepSeek. Asked once per account on this phone.
 enum AIConsent {
     static let key = "parcel.ai.consent"
-    static var given: Bool { UserDefaults.standard.bool(forKey: key) }
+    static var given: Bool { !Onboarding.enabled || UserDefaults.standard.bool(forKey: key) }
 }
 
 struct AIConsentView: View {

@@ -40,7 +40,7 @@ final class ParcelStore: ObservableObject {
                 try data.encoded().write(to: file, options: .atomic)
             }
         } catch let failure as CocoaError where failure.code == .fileReadNoSuchFile {
-            welcoming = !UserDefaults.standard.bool(forKey: Self.welcomedKey)
+            welcoming = Onboarding.enabled && !UserDefaults.standard.bool(forKey: Self.welcomedKey)
             return
         } catch {
             canEdit = false
