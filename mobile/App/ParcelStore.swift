@@ -14,6 +14,9 @@ final class ParcelStore: ObservableObject {
     /// The data as the last sync left it, so automatic sync can skip the save that sync itself made.
     private(set) var lastSynced: ParcelData?
     private var newerFile = false
+    /// A new phone, still on the welcome pages. A phone that already has data never sees them.
+    @Published private(set) var welcoming = false
+    private static let welcomedKey = "parcel.welcomed"
     private let file = URL.applicationSupportDirectory.appending(path: "ParcelMobile/state.json")
     private let center = UNUserNotificationCenter.current()
     private var notificationTask: Task<Void, Never>?
@@ -37,11 +40,27 @@ final class ParcelStore: ObservableObject {
                 try data.encoded().write(to: file, options: .atomic)
             }
         } catch let failure as CocoaError where failure.code == .fileReadNoSuchFile {
+            welcoming = !UserDefaults.standard.bool(forKey: Self.welcomedKey)
             return
         } catch {
             canEdit = false
             self.error = "本地数据读取失败。原文件已保留，可通过备份恢复。"
         }
+    }
+
+    /// The welcome pages are done or skipped. Reminders are set up now, so the system asks about them only here.
+    func finishWelcome() {
+        UserDefaults.standard.set(true, forKey: Self.welcomedKey)
+        // They were just asked about their mornings: the wake-up page waits until tomorrow.
+        let calendar = Calendar.current
+        let today = Meals.day(of: .now, calendar: calendar)
+        if let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) {
+            UserDefaults.standard.set(tomorrow.addingTimeInterval(Double(Meals.dayStart * 60)).timeIntervalSince1970,
+                                      forKey: "parcel.wakeSkippedUntil")
+        }
+        change(source: .system) { $0.skipEarlierMeals() }
+        withAnimation { welcoming = false }
+        tidy()
     }
 
     /// Plans again from now and applies it at once; the old plan stays as `previousPlan`.
@@ -175,6 +194,7 @@ final class ParcelStore: ObservableObject {
     /// Reminders before fixed events (default 15 and 5 minutes) and their alarms, for the next 7 days.
     /// Runs on every change to events and once at launch, so the window moves forward.
     func updateEventAlerts() {
+        guard !welcoming else { return }
         eventTask?.cancel()
         let now = Date()
         let reminders = EventAlerts.reminders(data, now: now)
@@ -205,6 +225,7 @@ final class ParcelStore: ObservableObject {
     }
 
     private func updateMealNotifications() {
+        guard !welcoming else { return }
         mealTask?.cancel()
         let now = Date()
         let end = now.addingTimeInterval(36 * 3600)
@@ -329,6 +350,46 @@ final class ParcelNotifications: NSObject, UIApplicationDelegate, UNUserNotifica
     }
 }
 
+/// Whose data is on this phone. It only ever syncs with that account.
+extension ParcelStore {
+    private static let ownerKey = "parcel.account.owner"
+    /// Private to a person but kept outside `ParcelData`.
+    private static let personalKeys = [InboxNote.key, "shareMealPlansAI", ManualView.shareKey, "syncLifeRecords", AIConsent.key,
+                                       AssistantPreferences.key, FocusGoal.key, ConfessionRoom.nameKey, ConfessionRoom.iconKey]
+
+    var owner: UUID? { UserDefaults.standard.string(forKey: Self.ownerKey).flatMap(UUID.init(uuidString:)) }
+
+    /// Data made before signing in goes to the first account that signs in.
+    func claim(for account: UUID) {
+        if owner == nil { UserDefaults.standard.set(account.uuidString, forKey: Self.ownerKey) }
+    }
+
+    private func shelf(_ account: UUID) -> URL {
+        file.deletingLastPathComponent().appending(path: "account-\(account.uuidString).json")
+    }
+
+    /// Puts the current account's data away on this phone and brings out the other's, or starts it empty.
+    func switchAccount(to account: UUID) throws {
+        guard let owner, owner != account else { return claim(for: account) }
+        guard canEdit else { throw DataError.invalid("请先从备份恢复数据") }
+        guard data.active == nil else { throw DataError.invalid("请先结束正在进行的计时，再换账号。") }
+        let next = FileManager.default.fileExists(atPath: shelf(account).path)
+            ? try ParcelData.decode(Data(contentsOf: shelf(account))) : ParcelData()
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.encoded().write(to: shelf(owner), options: .atomic)
+        guard save(next) else { throw DataError.invalid("换账号没有成功，数据没有变。") }
+        let defaults = UserDefaults.standard
+        defaults.set(account.uuidString, forKey: Self.ownerKey)
+        lastSynced = nil
+        let kept = defaults.dictionary(forKey: "parcel.account.\(account.uuidString)") ?? [:]
+        defaults.set(defaults.dictionaryRepresentation().filter { Self.personalKeys.contains($0.key) },
+                     forKey: "parcel.account.\(owner.uuidString)")
+        for key in Self.personalKeys {
+            if let value = kept[key] { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+        }
+    }
+}
+
 extension ParcelStore {
     private struct SyncRequest: Encodable {
         let include_life: Bool
@@ -342,6 +403,9 @@ extension ParcelStore {
 
     func sync(token: String, includeLife: Bool) async throws {
         guard canEdit else { throw DataError.invalid("请先检查本机数据。") }
+        guard let account = ParcelAuth.account(token)?.id else { throw AIError.login }
+        claim(for: account)
+        guard owner == account else { throw DataError.invalid("这台手机上是另一个账号的数据，请退出后重新登录。") }
         func rpc(_ body: SyncRequest) async throws -> SyncReply? {
             var request = URLRequest(url: URL(string: ParcelAuth.base + "/rest/v1/rpc/parcel_sync_v2")!)
             request.httpMethod = "POST"
@@ -350,6 +414,8 @@ extension ParcelStore {
             request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
             request.httpBody = try ParcelCodec.encoder().encode(body)
             let (bytes,response) = try await URLSession.shared.data(for: request)
+            // The account was switched meanwhile: this reply is not for the data now on the phone.
+            guard owner == account else { throw CancellationError() }
             let status = (response as? HTTPURLResponse)?.statusCode
             if status == 426 { throw DataError.invalid("请更新 Parcel 后再同步。") }
             if status == 409 { return nil }
@@ -419,7 +485,7 @@ final class AutoSync: ObservableObject {
             try await store.sync(token: token, includeLife: UserDefaults.standard.bool(forKey: "syncLifeRecords"))
             status = "已同步 " + Date.now.formatted(date: .omitted, time: .shortened)
         } catch AIError.login {
-            status = "登录已失效，请在助手里重新登录"
+            status = "登录已失效，请在设置里重新登录"
         } catch is CancellationError {
             status = ""
         } catch {

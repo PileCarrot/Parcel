@@ -49,8 +49,24 @@ struct SettingsView: View {
     @State private var backup: ParcelData?
     @State private var confirm = false
 
+    @State private var leaving = false
+
     var body: some View {
         Form {
+            Section {
+                if login.signedIn {
+                    LabeledContent("已登录", value: login.email ?? "")
+                    Button("退出登录") { leaving = true }
+                } else {
+                    NavigationLink("登录") { AccountView() }
+                }
+            } header: { Text("账号") } footer: {
+                if !login.signedIn { Text("不登录也能用。同步和小P需要登录。") }
+            }
+            .confirmationDialog("退出登录？", isPresented: $leaving, titleVisibility: .visible) {
+                Button("退出登录") { login.signOut() }
+                Button("取消", role: .cancel) {}
+            } message: { Text("任务和记录会留在这台手机上，只是不再同步。") }
             Section {
                 NavigationLink(destination: ManualView()) {
                     LabeledContent("我的说明书", value: "\((store.data.manual ?? "").count)/\(ParcelData.manualLimit)")
@@ -165,7 +181,7 @@ struct SettingsView: View {
             } header: { Text("隐私与同步") } footer: {
                 Text(login.signedIn
                      ? "登录后，打开 App、离开 App 和修改后几秒会自动合并任务、分支、事件、专注记录和目标。关闭生活记录同步不会清除已上传的副本。聊天中主动输入的内容仍会发送给 AI。"
-                     : "在助手中登录后才能同步。聊天中主动输入的内容仍会发送给 AI。")
+                     : "登录后才能同步。")
             }
             Section("备份") {
                 Button("导出备份") {
@@ -180,6 +196,8 @@ struct SettingsView: View {
         .navigationTitle("设置")
         // Load once: coming back from a sub-page must not wipe edits not saved yet.
         .onAppear { if !loaded { settings = store.data.settings; loaded = true } }
+        // Another account's settings came in underneath: follow them, unless there are edits here.
+        .onChange(of: store.data.settings) { old, new in if settings == old { settings = new } }
         .navigationBarBackButtonHidden(unsaved)
         .toolbar {
             if unsaved {
@@ -231,8 +249,23 @@ struct SettingsView: View {
     }
 }
 
+/// Signing in from Settings; goes back once it is done.
+private struct AccountView: View {
+    @EnvironmentObject private var login: CloudLogin
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        Form { LoginSections() }
+            .navigationTitle("登录").navigationBarTitleDisplayMode(.inline)
+            .onChange(of: login.signedIn) { if login.signedIn { dismiss() } }
+    }
+}
+
 /// 我的说明书: what helps the user, in their own words.
 struct ManualView: View {
+    /// Off until the user turns it on: the manual is personal, and it goes to DeepSeek.
+    static let shareKey = "shareManualAI"
+    @AppStorage(Self.shareKey) private var share = false
     @EnvironmentObject private var store: ParcelStore
     @State private var text = ""
 
@@ -246,6 +279,11 @@ struct ManualView: View {
                         .foregroundStyle(text.count > ParcelData.manualLimit ? Orbital.orange : .secondary)
                     Text("比如：做完难的任务后想听到哪句话；状态差的时候先做什么会好一点。在排程助手里长按你说的话，也可以写进这里。")
                 }
+            }
+            Section {
+                Toggle("让小P参考说明书", isOn: $share)
+            } footer: {
+                Text("打开后，每次和小P说话都会把已保存的说明书一起发给 DeepSeek，小P会照着你写的方式回应你。它不会因此改动任务或排程。关掉后不再发送。")
             }
         }
         .navigationTitle("我的说明书").navigationBarTitleDisplayMode(.inline)
@@ -362,7 +400,7 @@ struct AssistantSettingsView: View {
                 Text("本地示例，不消耗额度。称呼仅在本机显示。保存后下次发送生效，排程规则不变。")
             }
             Section {
-                Text("AI 会收到最近对话、待确认草稿和未完成的当前计划与目标。已保存的饮食计划仅在设置中授权后分享。用「忏悔：」开头的话只存进这台手机，不发给 AI。")
+                Text("AI 会收到最近对话、待确认草稿和未完成的当前计划与目标。已保存的饮食计划和「我的说明书」仅在设置中授权后分享。用「忏悔：」开头的话只存进这台手机，不发给 AI。")
                     .font(.footnote).foregroundStyle(.secondary)
             } header: { Text("隐私") }
             Button("保存助手设置") {

@@ -25,7 +25,7 @@
 | nights · NightLog | day Day 归属，bedtime Instant 入睡 |
 | wakes · WakeLog | day Day 归属，at Instant 起床 |
 
-本地根对象含 version Int、上述九组（后五组可缺省）和 deletions [Deletion]?。另有只留本机的 settings Settings（番茄、排程、饭点、作息偏好），manual String? 说明书，sleepDeferral?（day Day、until Instant），active FocusSession?（id UUID、taskID/projectID UUID?、title/mode String、created Instant、total Int 秒、elapsedBeforeRun Double 秒、runningSince Instant?），plan [PlanBlock] 和 previousPlan [PlanBlock]?（id、taskID UUID，start、end Instant）。排程结果不参与记录合并。
+本地根对象含 version Int、上述九组（后五组可缺省）和 deletions [Deletion]?。另有只留本机的 settings Settings（番茄、排程、饭点、作息偏好），manual String? 说明书（不同步；用户打开开关后，随解析请求以 userManual 发给 AI），sleepDeferral?（day Day、until Instant），active FocusSession?（id UUID、taskID/projectID UUID?、title/mode String、created Instant、total Int 秒、elapsedBeforeRun Double 秒、runningSince Instant?），plan [PlanBlock] 和 previousPlan [PlanBlock]?（id、taskID UUID，start、end Instant）。排程结果不参与记录合并。
 
 ## 迁移与删除
 

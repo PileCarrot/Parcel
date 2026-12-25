@@ -2,9 +2,30 @@ import json
 import os
 import unittest
 from unittest.mock import patch, MagicMock
-from server import parse
+from server import MANUAL_SYSTEM, parse
 
 class ParserTest(unittest.TestCase):
+    def test_user_manual(self):
+        payload = dict(text="写不动了", now="2026-12-17T12:00:00Z", focusMinutes=25, taskVersion=4)
+        with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "test"}), patch("urllib.request.urlopen") as call:
+            call.return_value.__enter__.return_value.read.side_effect = lambda: json.dumps({
+                "choices": [{"finish_reason": "stop", "message": {"content": '{"tasks":[],"reply":"ok"}'}}]})
+            def sent():
+                system, user = json.loads(call.call_args.args[0].data)["messages"]
+                return system["content"], json.loads(user["content"])
+            parse(dict(payload, userManual=" 累的时候先吃饭 "))
+            system, user = sent()
+            self.assertEqual(user["userManual"], "累的时候先吃饭")
+            self.assertTrue(system.endswith(MANUAL_SYSTEM))
+            for other in [payload, dict(payload, userManual=" "), dict(payload, userManual="x", taskVersion=3)]:
+                parse(other)
+                system, user = sent()
+                self.assertNotIn("userManual", user)
+                self.assertNotIn("userManual", system)
+            for invalid in [["x"], "x"*2001]:
+                with self.assertRaises(ValueError):
+                    parse(dict(payload, userManual=invalid))
+
     def test_goal_protocol(self):
         goals = {"week": ["🌱"*60]*10, "month": ["阅读"]*10, "year": ["学习"]*5, "longTerm": ["设计"]*5}
         plans = [{"scope": "year", "text": "写作"}]

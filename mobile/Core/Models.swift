@@ -769,6 +769,14 @@ struct ParcelData: Codable, Equatable {
         mealPlans = plans
     }
 
+    /// 我的说明书 as the AI gets it, only when the user allows it. The gateway takes 2000 code points;
+    /// `manualLimit` counts characters, and one emoji can be several code points.
+    var manualContext: String? {
+        let text = (manual ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        return String(String.UnicodeScalarView(text.unicodeScalars.prefix(2000)))
+    }
+
     /// Adds a line to 我的说明书. False when it would go over the limit.
     mutating func appendToManual(_ text: String) -> Bool {
         let line = text.trimmingCharacters(in: .whitespacesAndNewlines)

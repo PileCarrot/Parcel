@@ -38,11 +38,11 @@ struct ParcelApp: App {
     /// A skip in force counts its half hour from when the app is left.
     private func extendWakeSkip() {
         let now = Date.now.timeIntervalSince1970
-        if now < wakeSkippedUntil { wakeSkippedUntil = now + Self.wakeSkip }
+        if now < wakeSkippedUntil { wakeSkippedUntil = max(wakeSkippedUntil, now + Self.wakeSkip) }
     }
 
     private var asksWake: Bool {
-        store.canEdit && Date.now.timeIntervalSince1970 >= wakeSkippedUntil
+        store.canEdit && !store.welcoming && Date.now.timeIntervalSince1970 >= wakeSkippedUntil
             && Sleep.needsWake(store.data, now: .now, calendar: .current)
     }
 
@@ -78,10 +78,10 @@ struct ParcelApp: App {
             .accessibilityLabel("AI 排程助手")
             .padding(.bottom, 20)
             .ignoresSafeArea(.keyboard)
-            .opacity(asksWake ? 0 : 1)
+            .opacity(asksWake || store.welcoming ? 0 : 1)
         }
-        .allowsHitTesting(!asksWake)
-        .accessibilityHidden(asksWake)
+        .allowsHitTesting(!asksWake && !store.welcoming)
+        .accessibilityHidden(asksWake || store.welcoming)
     }
 
     var body: some Scene {
@@ -95,10 +95,12 @@ struct ParcelApp: App {
                         .transition(.opacity)
                 }
             }
+            .overlay { if store.welcoming { WelcomeView().transition(.opacity) } }
             .sheet(isPresented: $showingAssistant) { AssistantView().environmentObject(login) }
             .onOpenURL { url in
                 guard url.absoluteString.hasPrefix(ParcelAuth.callback) else { return }
-                showingAssistant = true
+                // Signing in goes on where it was started; the assistant is only for a link opened out of nowhere.
+                if login.forms == 0 && !store.welcoming { showingAssistant = true }
                 Task { await login.receive(url) }
             }
             .fullScreenCover(isPresented: $showingFocus, onDismiss: { launching = nil }) {
@@ -216,6 +218,17 @@ final class CloudLogin: ObservableObject {
     @Published var notice = ""
     @Published var busy = false
     private var current: ParcelAuth.Session?
+    /// How many sign-in forms are on screen.
+    var forms = 0
+
+    /// Signed in by email, but the phone holds another account's data: waits for the user's word.
+    struct Pending {
+        let session: ParcelAuth.Session
+        let account: ParcelAuth.Account
+        var email: String? { account.email }
+    }
+    @Published private(set) var switching: Pending?
+    @Published private(set) var email = ParcelAuth.stored("email")
     private var expires = Date.distantPast
 
     private static let mailKey = "parcel.login.sends"
@@ -274,7 +287,7 @@ final class CloudLogin: ObservableObject {
         do {
             guard let code = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?
                 .first(where:{$0.name == "code"})?.value else { throw AIError.link }
-            _ = try await exchange("pkce", ["auth_code":code,"code_verifier":verifier])
+            try signIn(try await exchange("pkce", ["auth_code":code,"code_verifier":verifier]))
             ParcelAuth.clear("verifier")
             notice = ""
         } catch { notice = error.localizedDescription }
@@ -290,23 +303,57 @@ final class CloudLogin: ObservableObject {
         do {
             let data = try await ParcelAuth.request("verify", body:["type":"email",
                 "email":email.trimmingCharacters(in:.whitespacesAndNewlines),"token":digits])
-            _ = try adopt(data)
+            try signIn(data)
             ParcelAuth.clear("verifier")
             notice = ""
         } catch AIError.wait {
             flash("试得太频繁了，等一分钟再输。")
+        } catch AIError.storage {
+            notice = AIError.storage.localizedDescription
+        } catch is URLError {
+            flash("连不上网络，请稍后再试。")
         } catch {
             flash("验证码不对或已过期。用最新一封邮件里的验证码，10 分钟内有效。")
         }
     }
 
-    private func exchange(_ grant:String, _ body:[String:String]) async throws -> String {
-        try adopt(try await ParcelAuth.request("token?grant_type=" + grant,body:body))
+    private func exchange(_ grant:String, _ body:[String:String]) async throws -> Data {
+        try await ParcelAuth.request("token?grant_type=" + grant,body:body)
     }
 
-    private func adopt(_ data: Data) throws -> String {
+    /// A new sign-in. Another account's data on the phone must not be mixed in, so that asks first.
+    private func signIn(_ data: Data) throws {
         let session = try JSONDecoder().decode(ParcelAuth.Session.self,from:data)
+        guard let account = ParcelAuth.account(session.access_token) else { throw AIError.link }
+        if let owner = ParcelStore.shared.owner, owner != account.id {
+            switching = Pending(session: session, account: account)
+            return
+        }
+        _ = try adopt(session)
+    }
+
+    func confirmSwitch() {
+        guard let switching else { return }
+        do {
+            try ParcelStore.shared.switchAccount(to: switching.account.id)
+            _ = try adopt(switching.session)
+            self.switching = nil
+            notice = ""
+        } catch { notice = error.localizedDescription }
+    }
+
+    func cancelSwitch() {
+        switching = nil
+        notice = ""
+    }
+
+    private func adopt(_ session: ParcelAuth.Session) throws -> String {
         try ParcelAuth.save("refresh",session.refresh_token)
+        if let account = ParcelAuth.account(session.access_token) {
+            ParcelStore.shared.claim(for: account.id)
+            email = account.email
+            if let email { try? ParcelAuth.save("email", email) }
+        }
         expires = Date().addingTimeInterval(Double(session.expires_in)-60)
         current = session
         signedIn = true
@@ -314,17 +361,26 @@ final class CloudLogin: ObservableObject {
     }
 
     func access() async throws -> String {
+        // Someone else is refreshing (sync and the assistant can ask at once): use what they get.
+        while busy { try await Task.sleep(for: .milliseconds(100)) }
         if let current, expires > Date() { return current.access_token }
-        guard !busy, let token = ParcelAuth.stored("refresh") else { throw AIError.login }
+        guard let token = ParcelAuth.stored("refresh") else { throw AIError.login }
         busy = true
         defer { busy = false }
-        do { return try await exchange("refresh_token",["refresh_token":token]) }
+        do {
+            let data = try await exchange("refresh_token",["refresh_token":token])
+            // Signed out while waiting: don't sign back in.
+            guard signedIn, ParcelAuth.stored("refresh") == token else { throw AIError.login }
+            return try adopt(try JSONDecoder().decode(ParcelAuth.Session.self, from: data))
+        }
         catch AIError.login { signOut(); throw AIError.login }
     }
 
     func signOut() {
         ParcelAuth.clear("refresh")
         ParcelAuth.clear("verifier")
+        ParcelAuth.clear("email")
+        email = nil
         current = nil
         notice = ""
         signedIn = false

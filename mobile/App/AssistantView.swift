@@ -5,6 +5,7 @@ struct AssistantView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var store: ParcelStore
     @AppStorage("shareMealPlansAI") private var shareMeals = false
+    @AppStorage(ManualView.shareKey) private var shareManual = false
     @State private var busy = false
     @State private var pending: [WorkTask] = []
     @State private var originalTasks: [WorkTask] = []
@@ -17,10 +18,7 @@ struct AssistantView: View {
     @State private var needsClarification = false
     @State private var showPreview = false
     @EnvironmentObject private var login: CloudLogin
-    @State private var email = ""
-    @State private var mailLink = ""
-    @State private var mailCode = ""
-    @Environment(\.openURL) private var openURL
+    @AppStorage(AIConsent.key) private var consent = false
     @State private var local = false
     @State private var messages: [Message] = []
     /// The introduction, examples and what the AI receives: only the first time the chat is opened.
@@ -51,7 +49,8 @@ struct AssistantView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if login.signedIn || local { conversation }
+                if local || (login.signedIn && consent) { conversation }
+                else if login.signedIn { AIConsentView { dismiss() } }
                 else { loginForm }
             }
             .navigationTitle("小P · 排程助手").navigationBarTitleDisplayMode(.inline)
@@ -82,7 +81,7 @@ struct AssistantView: View {
         .task {
             guard let opening, !openingSent else { return }
             openingSent = true
-            if login.signedIn { send(opening) } else { draft = opening }
+            if login.signedIn && consent { send(opening) } else { draft = opening }
         }
     }
 
@@ -119,49 +118,7 @@ struct AssistantView: View {
 
     private var loginForm: some View {
         Form {
-            Section {
-                TextField("受邀邮箱",text:$email)
-                    .keyboardType(.emailAddress).textContentType(.emailAddress)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                TimelineView(.periodic(from:.now, by:1)) { tick in
-                    let seconds = max(0, Int(ceil(login.retryAt - tick.date.timeIntervalSince1970)))
-                    Button(seconds > 0 ? "还需等待 \(seconds) 秒" : "发送登录链接") {
-                        Task { await login.sendLink(email) }
-                    }
-                    .disabled(login.busy || !email.contains("@") || seconds > 0)
-                }
-                if login.busy { ProgressView() }
-                if !login.notice.isEmpty { Text(login.notice).font(.callout) }
-            } header: { Text("获取邮件") }
-            Section {
-                TextField("邮件里的验证码", text:$mailCode)
-                    .keyboardType(.numberPad).textContentType(.oneTimeCode)
-                Button("用验证码登录") {
-                    Task { await login.verify(email, code:mailCode); mailCode = "" }
-                }.disabled(login.busy || !email.contains("@") || !(6...8).contains(mailCode.filter(\.isNumber).count))
-            } header: { Text("收到验证码？") } footer: {
-                Text("邮件里有数字验证码时，填在这里就行，不用打开链接。上面的邮箱要和收信的一致。")
-            }
-            Section {
-                SecureField("在这里粘贴登录链接", text:$mailLink)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .privacySensitive()
-                Button("用链接登录") {
-                    guard let url = ParcelAuth.mailURL(mailLink) else {
-                        login.flash("请复制 Parcel 邮件中登录按钮的完整链接。")
-                        return
-                    }
-                    mailLink = ""
-                    openURL(url) { ok in
-                        if !ok { login.flash("无法打开链接，请在这台设备的 Safari 中打开。") }
-                    }
-                }.disabled(login.busy || mailLink.isEmpty)
-            } header: { Text("已有登录邮件？") } footer: {
-                Text("复制最新邮件中登录按钮的链接，粘贴到上方。链接 10 分钟内有效，只能使用一次。")
-            }
-            Section {
-                Text("登录后，助手会将当前对话和待确认草稿交给 DeepSeek 解析。已有日程和专注记录留在本机。").font(.footnote).foregroundStyle(.secondary)
-            }
+            LoginSections()
             #if DEBUG && targetEnvironment(simulator)
             Button("使用本地调试服务") { local = true }
             #endif
@@ -190,7 +147,7 @@ struct AssistantView: View {
                             }
                             .padding(.top, 4)
                             .padding(.leading, 44)
-                            Text("AI 会收到最近对话、待确认草稿和未完成的当前计划与目标。已保存的饮食计划仅在设置中授权后分享。想说说心里话，用「忏悔：」开头，只存进这台手机的\(ConfessionRoom.name)，不发给 AI。")
+                            Text("AI 会收到最近对话、待确认草稿和未完成的当前计划与目标。已保存的饮食计划和「我的说明书」仅在设置中授权后分享。想说说心里话，用「忏悔：」开头，只存进这台手机的\(ConfessionRoom.name)，不发给 AI。")
                                 .font(.caption).foregroundStyle(.secondary)
                                 .padding(.leading, 44)
                         }
@@ -500,7 +457,8 @@ struct AssistantView: View {
                 let token = local ? nil : try await login.access()
                 let preferences = AssistantPreferences.load()
                 let now = Date.now
-                let service = GatewayAIService(goals: store.data.goalContext(now: now), pendingPlans: pendingPlans,
+                let service = GatewayAIService(goals: store.data.goalContext(now: now),
+                                               manual: shareManual ? store.data.manualContext : nil, pendingPlans: pendingPlans,
                                                accessToken: token, tone: preferences.tone)
                 let calendar = Calendar.current
                 let result = try await service.parse(text, focusMinutes: store.data.settings.work, now: now,
