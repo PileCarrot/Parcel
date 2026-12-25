@@ -23,6 +23,9 @@ struct ParcelApp: App {
     @AppStorage(LaunchView.enabledKey) private var launchEnabled = true
     @State private var tab = Tab.today
     @State private var showingAssistant = false
+    @State private var showingSettings = false
+    @State private var calendarMode = CalendarView.Mode.day
+    @State private var calendarDay = Calendar.current.startOfDay(for: .now)
     @AppStorage(FocusSound.key) private var focusSound = FocusSound.off
 
     private enum Tab { case today, calendar, assistant, tasks, history }
@@ -55,17 +58,23 @@ struct ParcelApp: App {
             NavigationStack {
                 TodayView(start: { zoomFromCard = true; start($0) },
                           resumeFocus: { zoomFromCard = true; showingFocus = true },
-                          zoomSource: { focusZoom = $0 })
+                          zoomSource: { focusZoom = $0 },
+                          openSettings: { showingSettings = true },
+                          openWeekPlan: {
+                              calendarMode = .week
+                              calendarDay = Calendar.current.startOfDay(for: .now)
+                              tab = .calendar
+                          })
             }
                 .tabItem { Label("今日", systemImage: "sun.max") }.tag(Tab.today)
-            NavigationStack { CalendarView(start: { zoomFromCard = false; start($0) }) }
+            NavigationStack { CalendarView(mode: $calendarMode, day: $calendarDay, start: { zoomFromCard = false; start($0) }) }
                 .tabItem { Label("日历", systemImage: "calendar") }.tag(Tab.calendar)
             Color.clear
                 .tabItem { Label { Text("小P") } icon: { Image(uiImage: UIImage()) } }.tag(Tab.assistant)
                 .accessibilityHidden(true)
             NavigationStack { TasksView(start: { zoomFromCard = false; start($0) }) }
                 .tabItem { Label("任务", systemImage: "checklist") }.tag(Tab.tasks)
-            NavigationStack { HistoryView() }
+            NavigationStack { HistoryView(visible: tab == .history) }
                 .tabItem { Label("日志", systemImage: "book") }
                 .tag(Tab.history)
         }
@@ -87,6 +96,7 @@ struct ParcelApp: App {
     var body: some Scene {
         WindowGroup {
             tabs
+            .modifier(SettingsDrawer(showing: $showingSettings))
             .overlay(alignment: .bottom) { NoticeBanner(store: store) }
             // The first open of each day asks for the wake-up time before anything else.
             .overlay {
@@ -177,6 +187,24 @@ struct ParcelApp: App {
         }
         if store.data.active?.taskID == target.id { showingFocus = true }
         else if store.data.active != nil { store.error = "已有任务正在计时，请从今日页返回倒计时" }
+    }
+}
+
+/// Settings opened from the gear at the top left: it comes in from that side and leaves the same way.
+private struct SettingsDrawer: ViewModifier {
+    @Binding var showing: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        ZStack {
+            content.accessibilityHidden(showing)
+            if showing {
+                NavigationStack { SettingsView(close: { showing = false }) }
+                    .transition(reduceMotion ? .opacity : .move(edge: .leading))
+                    .zIndex(1)
+            }
+        }
+        .animation(reduceMotion ? .easeOut(duration: 0.2) : .smooth(duration: 0.35), value: showing)
     }
 }
 

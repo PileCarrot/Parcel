@@ -44,6 +44,8 @@ struct TasksView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var store: ParcelStore
     @AppStorage("parcel.tasks.scope") private var saved = ""
+    /// Keys of the entries above the lists that the user took out.
+    @AppStorage("parcel.tasks.hidden") private var hidden = ""
     @State private var open = false
     @State private var folded = true
     /// `0` when collapsed to the narrow strip, `1` when expanded to half the screen.
@@ -71,23 +73,34 @@ struct TasksView: View {
     static let foldDelay = 0.09
     private static let sidebarSpring = Spring(duration: 0.30, bounce: 0)
 
+    private var entries: [TaskScope] {
+        let hidden = Set(hidden.split(separator: ",").map(String.init))
+        return TaskScope.fixed.filter { !hidden.contains($0.key) }
+    }
+
+    private func shows(_ entry: TaskScope) -> Binding<Bool> {
+        Binding(get: { entries.contains(entry) }, set: { on in
+            hidden = TaskScope.fixed.filter { $0 == entry ? !on : !entries.contains($0) }.map(\.key).joined(separator: ",")
+        })
+    }
+
     /// What was open last, else the first list.
     private var scope: TaskScope {
         let data = store.data
         if let scope = TaskScope(saved) {
             switch scope {
+            case .week, .month, .todo: if entries.contains(scope) { return scope }
             case .list(let id) where data.lists?.contains { $0.id == id } != true: break
             case .category(let name) where data.categories?.contains { $0.name == name } != true: break
             default: return scope
             }
         }
-        return data.lists?.first.map { .list($0.id) } ?? .all
+        return data.lists?.first.map { .list($0.id) } ?? .todo
     }
 
     private var title: String {
         switch scope {
-        case .week: "本周"
-        case .all: "全部"
+        case .week, .month, .todo: scope.fixedName
         case .list(let id): store.data.lists?.first { $0.id == id }?.name ?? ""
         case .category(let name): name
         }
@@ -117,6 +130,10 @@ struct TasksView: View {
                             ForEach(TaskTag.allCases, id: \.self) { Text($0.label).tag(Optional($0)) }
                         }
                         .pickerStyle(.menu)
+                        Menu("左侧显示", systemImage: "sidebar.left") {
+                            ForEach(TaskScope.fixed, id: \.self) { Toggle($0.fixedName, isOn: shows($0)) }
+                        }
+                        .menuActionDismissBehavior(.disabled)
                         if case .category(let name) = scope {
                             Button("大类设置", systemImage: "slider.horizontal.3") { sheet = .category(name, list: nil) }
                         }
@@ -155,7 +172,7 @@ struct TasksView: View {
             let width = Self.strip + travel * layoutProgress
             let listWidth = lockFullListWidth ? geometry.size.width - Self.strip : geometry.size.width - width
             HStack(spacing: 0) {
-                TaskSidebar(folded: folded, progress: visualProgress, fullWidth: half, scope: scope,
+                TaskSidebar(folded: folded, progress: visualProgress, fullWidth: half, scope: scope, entries: entries,
                             select: { saved = $0.key }, toggle: { setSidebarOpen(!open) }, sheet: $sheet)
                     .equatable()
                     .frame(width: narrow ? Self.strip : half, alignment: .leading)
@@ -404,7 +421,7 @@ struct TaskListView: View, Equatable {
         } else {
             switch scope {
             case .list(let id) where store.data.categories?.contains { $0.listID == id } != true: ContentUnavailableView("这个列表还没有大类", systemImage: "tray", description: Text("往右滑出列表，长按一个大类拖到它下面，或者新增一个。"))
-            case .week: ContentUnavailableView("本周没有安排", systemImage: "sun.max")
+            case .week, .month: ContentUnavailableView("\(scope.fixedName)没有安排", systemImage: "sun.max")
             default: ContentUnavailableView("暂无任务", systemImage: "checklist")
             }
         }

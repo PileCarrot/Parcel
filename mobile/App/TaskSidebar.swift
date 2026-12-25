@@ -5,7 +5,8 @@ extension TaskScope {
     var key: String {
         switch self {
         case .week: "week"
-        case .all: "all"
+        case .month: "month"
+        case .todo: "todo"
         case .list(let id): "list:" + id.uuidString
         case .category(let name): "category:" + name
         }
@@ -14,12 +15,23 @@ extension TaskScope {
     init?(_ key: String) {
         switch key {
         case "week", "today", "due": self = .week
-        case "all": self = .all
+        case "month": self = .month
+        case "todo", "all": self = .todo
         case let key where key.hasPrefix("list:"):
             guard let id = UUID(uuidString: String(key.dropFirst(5))) else { return nil }
             self = .list(id)
         case let key where key.hasPrefix("category:"): self = .category(String(key.dropFirst(9)))
         default: return nil
+        }
+    }
+
+    /// The name of an entry above the lists.
+    var fixedName: String {
+        switch self {
+        case .week: "本周"
+        case .month: "本月"
+        case .todo: "待办"
+        case .list, .category: ""
         }
     }
 }
@@ -33,6 +45,8 @@ struct TaskSidebar: View, Equatable {
     let progress: CGFloat
     let fullWidth: CGFloat
     let scope: TaskScope
+    /// The entries above the lists that aren't hidden.
+    let entries: [TaskScope]
     let select: (TaskScope) -> Void
     /// The open line was tapped again: slide out, or back in.
     let toggle: () -> Void
@@ -41,7 +55,7 @@ struct TaskSidebar: View, Equatable {
     @State private var unfolded = false
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
-        a.folded == b.folded && a.progress == b.progress && a.fullWidth == b.fullWidth && a.scope == b.scope
+        a.folded == b.folded && a.progress == b.progress && a.fullWidth == b.fullWidth && a.scope == b.scope && a.entries == b.entries
     }
 
     /// What shows of the full width.
@@ -53,12 +67,8 @@ struct TaskSidebar: View, Equatable {
         let data = store.data
         let rows = data.sidebarRows(folded: folded)
         List {
-            line(.week, "本周", short: "本周")
-            line(.all, "全部", short: "全部")
-            Rectangle().fill(Orbital.ink.opacity(0.12))
-                .frame(width: max(28, currentWidth - 32), height: 1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, 12).padding(.vertical, 6).modifier(SidebarLine())
+            ForEach(entries, id: \.self) { line($0, $0.fixedName, short: $0.fixedName) }
+            if !entries.isEmpty { divider }
             ForEach(rows, id: \.self) { row in
                 switch row {
                 case .list(let id):
@@ -88,6 +98,7 @@ struct TaskSidebar: View, Equatable {
                 addButton("新增列表") { sheet = .list(nil) }
                     .modifier(Detail(opacity: detailOpacity, hides: true, shown: unfolded, progress: progress))
             }
+            divider
             Button { sheet = .done } label: { label("完成", short: "完成") }
                 .buttonStyle(.plain)
                 .accessibilityLabel("已完成")
@@ -104,6 +115,14 @@ struct TaskSidebar: View, Equatable {
             guard !Task.isCancelled else { return }
             withAnimation(folded ? nil : .easeOut(duration: 0.16)) { unfolded = !folded }
         }
+    }
+
+    private var divider: some View {
+        Rectangle().fill(Orbital.ink.opacity(0.12))
+            .frame(width: max(28, currentWidth - 32), height: 1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 12).padding(.vertical, 6).modifier(SidebarLine())
+            .accessibilityHidden(true)
     }
 
     private func addButton(_ title: String, action: @escaping () -> Void) -> some View {

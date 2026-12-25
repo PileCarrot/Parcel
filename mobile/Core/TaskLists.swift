@@ -45,9 +45,12 @@ struct CategoryList: Codable, Equatable, Identifiable {
 
 /// What the task page shows.
 enum TaskScope: Hashable {
-    case week, all
+    case week, month, todo
     case list(UUID)
     case category(String)
+
+    /// The entries above the lists. Each can be hidden.
+    static let fixed: [TaskScope] = [.week, .month, .todo]
 }
 
 /// A line of the sidebar: a list, or a 大类 on its own or under the list before it.
@@ -192,18 +195,22 @@ extension ParcelData {
             let done = tasks.filter { isDone($0) }.sorted { (doneAt($0) ?? .distantPast) > (doneAt($1) ?? .distantPast) }
             return open + done
         }
-        switch scope {
-        case .all:
-            return sorted(roots, dragged: false)
-        case .week:
-            // Due or planned before the week ends, overdue ones included, and what has no date but counts now.
+        /// Due or planned before the week or month ends, overdue ones included, and what has no date but counts now.
+        func within(_ unit: Calendar.Component) -> [WorkTask] {
             let day = calendar.startOfDay(for: now)
-            guard let end = calendar.dateInterval(of: .weekOfYear, for: now)?.end else { return [] }
+            guard let end = calendar.dateInterval(of: unit, for: now)?.end else { return [] }
             let planned = Set(plan.filter { $0.start < end && $0.end > day }.map { projectID(of: $0.taskID) ?? $0.taskID })
             return sorted(roots.filter { task in
                 type(of: task) == .checkIn || planned.contains(task.id) || task.pinned == true ||
                     isPlanned(task) && nextDue(of: task).map { $0 < end } == true
             }, dragged: false)
+        }
+        switch scope {
+        case .week: return within(.weekOfYear)
+        case .month: return within(.month)
+        case .todo:
+            // Has a deadline and must be done.
+            return sorted(roots.filter { nextDue(of: $0) != nil && $0.isOptional != true }, dragged: false)
         case .category(let name):
             return sorted(roots.filter { ($0.category ?? TaskCategory.unsorted) == name }, dragged: true)
         case .list(let id):

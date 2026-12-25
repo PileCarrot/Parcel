@@ -514,6 +514,11 @@ struct DurationFields: View {
 }
 
 struct HistoryView: View {
+    /// Its tab is the one shown.
+    let visible: Bool
+    @State private var page: Page?
+    @State private var confession = ""
+    @State private var editingSettings = false
     @EnvironmentObject private var store: ParcelStore
     @State private var period = Period.day
     @State private var anchor = Date()
@@ -522,6 +527,8 @@ struct HistoryView: View {
     @State private var draft: FocusRecord?
     @AppStorage(ConfessionRoom.nameKey) private var roomName = ""
     @AppStorage(ConfessionRoom.iconKey) private var roomIcon = ConfessionRoom.defaultIcon
+
+    private enum Page: Hashable { case confessions, settings }
 
     private enum Period: String, CaseIterable {
         case day = "日", week = "周", month = "月", custom = "自定"
@@ -564,7 +571,7 @@ struct HistoryView: View {
                 }
                 .padding(.vertical, 16)
                 .background(.white, in: RoundedRectangle(cornerRadius: 18))
-                NavigationLink { ConfessionView() } label: {
+                Button { page = .confessions } label: {
                     HStack(spacing: 12) {
                         Image(systemName: roomIcon).font(.title3).frame(width: 28)
                         Text(ConfessionRoom.shown(roomName)).font(.headline)
@@ -600,10 +607,18 @@ struct HistoryView: View {
         .background(Orbital.mint.opacity(0.22).ignoresSafeArea())
         .navigationTitle("日志")
         .toolbar {
-            NavigationLink(destination: SettingsView()) { Label("设置", systemImage: "gearshape") }
+            Button("设置", systemImage: "gearshape") { page = .settings }
             Button("补记", systemImage: "plus", action: addRecord)
         }
         .sheet(item: $draft) { RecordEditor(record: $0) }
+        .navigationDestination(item: $page) { page in
+            switch page {
+            case .confessions: ConfessionView(text: $confession)
+            case .settings: SettingsView(holdsEdits: $editingSettings)
+            }
+        }
+        // Coming back to this tab starts at the journal. Words not put in yet are kept, and so are unsaved settings.
+        .onChange(of: visible) { if !visible, !(page == .settings && editingSettings) { page = nil } }
     }
 
     private func journal(_ records: [FocusRecord]) -> some View {
