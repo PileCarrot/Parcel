@@ -72,8 +72,8 @@ struct FocusView: View {
         dictation.stop()
         let text = capture.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        // Without a login the assistant can only hold it as a draft: keep a copy in 随手记 too.
-        if !login.signedIn { inboxData = InboxNote.encode(inbox + [InboxNote(text: String(text.prefix(500)))]) }
+        // Without a login and a yes to AI, the assistant can only hold it as a draft: keep a copy in 随手记 too.
+        if !(login.signedIn && AIConsent.given) { inboxData = InboxNote.encode(inbox + [InboxNote(text: String(text.prefix(500)))]) }
         capture = ""
         capturing = false
         captureOpen = false
@@ -475,8 +475,8 @@ struct InboxView: View {
                         }
                         .contextMenu {
                             Button("交给助手", systemImage: "sparkles") {
-                                // Signed out, the assistant only keeps it as a draft, so the note stays here.
-                                if login.signedIn { remove([note.id]) }
+                                // Signed out or not agreed to AI yet, the assistant only keeps it as a draft, so the note stays here.
+                                if login.signedIn && AIConsent.given { remove([note.id]) }
                                 dismiss()
                                 ask(note.text)
                             }
@@ -488,7 +488,7 @@ struct InboxView: View {
                 if notes.count > 1 {
                     Button("全部交给助手", systemImage: "sparkles") {
                         let all = notes.map(\.text).joined(separator: "\n")
-                        if login.signedIn { remove(Set(notes.map(\.id))) }
+                        if login.signedIn && AIConsent.given { remove(Set(notes.map(\.id))) }
                         dismiss()
                         ask(all)
                     }

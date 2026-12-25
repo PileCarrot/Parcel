@@ -579,6 +579,51 @@ struct CoreChecks {
         precondition(back.events.first { $0.id == far.id }?.reminders == nil)
     }
 
+    static func checkWelcome() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let morning = ISO8601DateFormatter().date(from: "2026-01-02T10:00:00Z")!
+        // Any pair of times gives valid settings with time left to work in.
+        for wake in stride(from: 0, to: 1440, by: 30) {
+            for sleep in stride(from: 0, to: 1440, by: 30) {
+                var settings = Settings()
+                settings.setRhythm(wake: wake, sleep: sleep)
+                precondition(settings.isValid && !settings.effectiveWindows.isEmpty)
+                if wake != sleep { precondition(settings.sleepUntil == wake && settings.sleepFrom == sleep) }
+            }
+        }
+        var early = Settings()
+        early.setRhythm(wake: 9 * 60 + 30, sleep: 21 * 60)
+        precondition(early.availableFrom == 10 * 60 + 30 && early.availableUntil == 20 * 60 + 30)
+        // A first task is planned today, or tomorrow when today is over.
+        var data = ParcelData()
+        data.beginPlanning(wake: 450, sleep: 1380, title: " 整理笔记 ", estimate: 25, now: morning, calendar: cal)
+        try data.validate()
+        precondition(data.tasks.map(\.title) == ["整理笔记"] && data.nodes.count == 1)
+        precondition(data.plan.contains { cal.isDate($0.start, inSameDayAs: morning) })
+        var late = ParcelData()
+        late.beginPlanning(wake: 450, sleep: 1380, title: "整理笔记", estimate: 25, now: morning.addingTimeInterval(13 * 3600), calendar: cal)
+        precondition(!late.plan.isEmpty && late.plan.allSatisfy { $0.start > morning.addingTimeInterval(14 * 3600) })
+        var none = ParcelData()
+        none.beginPlanning(wake: 450, sleep: 1380, title: "  ", estimate: 25, now: morning, calendar: cal)
+        precondition(none.tasks.isEmpty && none.plan.isEmpty)
+        // Joining at 13:00: breakfast and lunch are past, dinner still comes.
+        none.skipEarlierMeals(now: morning.addingTimeInterval(3 * 3600), calendar: cal)
+        try none.validate()
+        precondition(none.mealLogs?.count == 2 && none.mealLogs?.allSatisfy { $0.status == .skipped } == true)
+        // Whose token it is, from its base64url body without padding.
+        func token(_ json: String) -> String {
+            "h." + Data(json.utf8).base64EncodedString().replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "") + ".s"
+        }
+        let id = UUID()
+        for email in ["a@example.com", "ab@example.com", "abc@example.com"] {
+            precondition(ParcelAuth.account(token(#"{"sub":"\#(id.uuidString.lowercased())","email":"\#(email)"}"#))
+                == ParcelAuth.Account(id: id, email: email))
+        }
+        precondition(ParcelAuth.account("not a token") == nil && ParcelAuth.account(token(#"{"sub":"x"}"#)) == nil)
+    }
+
     static func checkLists() throws {
         precondition("课内作业".railLabel == "课内" && "Side projects".railLabel == "Sid" && "吃".railLabel == "吃" && " App 开发".railLabel == "App")
         let calendar = Calendar.current
@@ -730,6 +775,7 @@ struct CoreChecks {
     }
 
     static func main() throws {
+        try checkWelcome()
         try checkLists()
         try checkEventAlerts()
         try checkUndoImport()
@@ -1462,6 +1508,12 @@ struct CoreChecks {
         precondition(data.appendToManual("累的时候先吃饭"))
         precondition(!data.appendToManual(String(repeating: "字", count: ParcelData.manualLimit)))
         precondition(data.manual == "累的时候先吃饭")
+        // What the AI gets: trimmed, nil when blank, within the gateway's 2000 code points.
+        precondition(data.manualContext == "累的时候先吃饭")
+        data.manual = " \n "
+        precondition(data.manualContext == nil)
+        data.manual = String(repeating: "👩‍💻", count: ParcelData.manualLimit)
+        precondition(data.manualContext?.unicodeScalars.count == 2000)
         data.manual = String(repeating: "字", count: ParcelData.manualLimit + 1)
         do { try data.validate(); preconditionFailure("an over-long manual must be rejected") } catch DataError.invalid { }
         // Old backups without meals decode with the default meals.

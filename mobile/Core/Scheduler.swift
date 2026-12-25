@@ -434,3 +434,47 @@ enum Scheduler {
         return true
     }
 }
+
+extension Settings {
+    /// Fits sleep and working hours to when the user usually gets up and goes to bed (minutes since midnight).
+    /// Work starts an hour after waking at the earliest and stops half an hour before bed.
+    mutating func setRhythm(wake: Int, sleep: Int) {
+        guard wake != sleep else { return }
+        sleepUntil = wake
+        sleepFrom = sleep
+        let usual = Settings()
+        let from = max(usual.availableFrom, wake + 60)
+        let until = sleep > from ? min(usual.availableUntil, sleep - 30) : usual.availableUntil
+        // Too little left (someone who sleeps through the day): keep the usual hours rather than none.
+        guard from + 60 <= until else { return }
+        availableFrom = from
+        availableUntil = until
+    }
+}
+
+extension ParcelData {
+    /// Meals from before the user had Parcel today: skipped, so the first card isn't one they are "late" for.
+    mutating func skipEarlierMeals(now: Date = .now, calendar: Calendar = .current) {
+        for item in Meals.items(self, day: Meals.day(of: now, calendar: calendar), now: now, calendar: calendar)
+        where item.status == nil && item.scheduled < now {
+            setMeal(item.slot.id, day: item.day, .skipped, at: now)
+        }
+    }
+
+    /// The end of the welcome pages: the user's hours, a first task if they named one, and a plan.
+    /// Too late in the day for it: the task is due tomorrow instead.
+    mutating func beginPlanning(wake: Int, sleep: Int, title: String, estimate: Int,
+                                now: Date = .now, calendar: Calendar = .current) {
+        settings.setRhythm(wake: wake, sleep: sleep)
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !title.isEmpty {
+            let task = WorkTask(title: String(title.prefix(100)), estimate: estimate, due: WorkTask.endOfDay(now, calendar: calendar))
+            addTask(task)
+            if !Scheduler.generate(self, now: now, calendar: calendar).blocks.contains(where: { $0.taskID == task.id }),
+               let index = tasks.firstIndex(where: { $0.id == task.id }) {
+                tasks[index].due = calendar.date(byAdding: .day, value: 1, to: WorkTask.endOfDay(now, calendar: calendar))
+            }
+        }
+        plan = Scheduler.generate(self, now: now, calendar: calendar).blocks
+    }
+}

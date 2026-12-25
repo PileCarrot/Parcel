@@ -1,4 +1,4 @@
-import { SYSTEM, TASK_SYSTEM, PLAN_SYSTEM, STYLES, EMOJI, NUDGE } from "./prompt.js";
+import { SYSTEM, TASK_SYSTEM, PLAN_SYSTEM, MANUAL_SYSTEM, STYLES, EMOJI, NUDGE } from "./prompt.js";
 
 export function systemFor(tone) {
   const {style, emoji, nudge} = tone ?? {};
@@ -100,7 +100,15 @@ function planContext(goals = {}, pending = []) {
   return {pendingPlans:planDrafts(pending), ...(count ? {goalContext} : {})};
 }
 
-function context({taskVersion,utcOffsetMinutes,goalContext,pendingPlans,text, now, focusMinutes, recentConversation = [], pendingTasks = [], mealContext: meals = null, pendingMeals = []}) {
+// 我的说明书, only sent when the user allows it.
+function manualContext(value) {
+  if (value == null) return {};
+  if (!string(value,2000)) throw Error();
+  const userManual = value.trim();
+  return userManual ? {userManual} : {};
+}
+
+function context({userManual,taskVersion,utcOffsetMinutes,goalContext,pendingPlans,text, now, focusMinutes, recentConversation = [], pendingTasks = [], mealContext: meals = null, pendingMeals = []}) {
   if (!string(text,2000) || !text.trim() || !date(now) || !between(focusMinutes,180) ||
       !Array.isArray(recentConversation) || recentConversation.length > 12) throw Error();
   if (taskVersion === 4 && utcOffsetMinutes !== undefined) {
@@ -115,7 +123,7 @@ function context({taskVersion,utcOffsetMinutes,goalContext,pendingPlans,text, no
     if (!["user","assistant"].includes(role) || !string(text,2000) || (remaining -= [...text].length) < 0) throw Error();
     return {role,text};
   });
-  return {...(taskVersion===4 ? planContext(goalContext,pendingPlans) : {}),text,localTime:now,parcelTomorrow:parcelTomorrow(now),focusMinutes,recentConversation:history,pendingTasks:[3,4].includes(taskVersion) ? taskDrafts(pendingTasks) : drafts(pendingTasks),
+  return {...(taskVersion===4 ? {...planContext(goalContext,pendingPlans),...manualContext(userManual)} : {}),text,localTime:now,parcelTomorrow:parcelTomorrow(now),focusMinutes,recentConversation:history,pendingTasks:[3,4].includes(taskVersion) ? taskDrafts(pendingTasks) : drafts(pendingTasks),
     mealContext:mealContext(meals),pendingMeals:mealDrafts(pendingMeals,8)};
 }
 
@@ -144,6 +152,7 @@ export async function handle(req, env, send = fetch) {
     system = systemFor(payload.tone);
     if (extended) system = TASK_SYSTEM + system.slice(SYSTEM.length);
     if (version === 4) system += PLAN_SYSTEM;
+    if (input.userManual) system += MANUAL_SYSTEM;
   } catch { return reply(400); }
   const key = env("DEEPSEEK_API_KEY");
   if (!key) return reply(503);
