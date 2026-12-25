@@ -603,7 +603,13 @@ struct CoreChecks {
         precondition(data.shown(.list(ids[1]), now: now) == [tidyUp])
         precondition(Set(data.shown(.list(ids[2]), now: now).map(\.id)) == [film.id, cafe.id])
         precondition(data.shown(.category("家务"), now: now).count == 2 && data.type(of: film) == .saved)
-        precondition(data.shown(.all, now: now).count == 4)
+        // 待办: has a deadline and must be done; a step's deadline counts for its project.
+        precondition(data.shown(.todo, now: now) == [essay])
+        var todo = data
+        todo.tasks[2].due = now.addingTimeInterval(86400)
+        precondition(todo.shown(.todo, now: now) == [essay])
+        todo.tasks.append(WorkTask(title: "擦窗", category: "家务", parentTaskID: tidyUp.id, estimate: 25, due: now.addingTimeInterval(86400)))
+        precondition(todo.shown(.todo, now: now).map(\.id) == [tidyUp.id, essay.id])
         // 本周: due before the week ends, overdue ones too; not next week, not without a date unless it is in the plan.
         precondition(data.shown(.week, now: now, calendar: calendar) == [essay])
         var week = data
@@ -611,6 +617,10 @@ struct CoreChecks {
         precondition(week.shown(.week, now: now, calendar: calendar).map(\.id) == [essay.id])
         week.tasks[0].due = now.addingTimeInterval(8 * 86400)
         precondition(week.shown(.week, now: now, calendar: calendar).isEmpty)
+        // 本月: the same, up to the end of the month (due 18 March here; then 9 April).
+        precondition(week.shown(.month, now: now, calendar: calendar).map(\.id) == [essay.id])
+        week.tasks[0].due = now.addingTimeInterval(30 * 86400)
+        precondition(week.shown(.month, now: now, calendar: calendar).isEmpty)
         week.plan = [PlanBlock(taskID: tidyUp.id, start: now.addingTimeInterval(86400), end: now.addingTimeInterval(86400 + 1500))]
         precondition(week.shown(.week, now: now, calendar: calendar) == [tidyUp])
         // A list shows its 大类 together, by deadline across them.

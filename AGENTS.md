@@ -34,5 +34,6 @@ xcodebuild -project ParcelMobile.xcodeproj -scheme ParcelMobile \
 2. 改动在新分支上进行，通过 PR 合并进 `main`。不要直接推到 `main`。
 3. 推送、合并、发布、删除数据之前，先问项目所有者。
 4. 排程逻辑放在 `Core/`（mobile）或 `parcel_core.py`（desktop），界面代码不要直接改排程规则。
-5. 改动完成后，运行对应的检查。没法验证的部分，要明确写出来。
-6. **每次工作结束前更新 `docs/DEVLOG.md`**：更新「当前状态」，并在「日志」最上面加一条记录。这样下一个 AI 助手能接着做。
+5. **界面：Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.** 不加多余的小标题、副标题和说明文字，让布局自己说明。只有不写用户就会丢数据或误操作时，才加一句。
+6. 改动完成后，运行对应的检查。没法验证的部分，要明确写出来。
+7. **每次工作结束前更新 `docs/DEVLOG.md`**：更新「当前状态」，并在「日志」最上面加一条记录。这样下一个 AI 助手能接着做。

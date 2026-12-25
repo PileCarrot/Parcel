@@ -19,7 +19,7 @@ enum ConfessionRoom {
 struct ConfessionView: View {
     @EnvironmentObject private var store: ParcelStore
     @AppStorage(ConfessionRoom.nameKey) private var name = ""
-    @State private var text = ""
+    @Binding var text: String
     @FocusState private var writing: Bool
 
     private var words: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }

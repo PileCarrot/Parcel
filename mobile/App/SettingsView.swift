@@ -17,6 +17,10 @@ struct BackupDocument: FileDocument {
 }
 
 struct SettingsView: View {
+    /// Set when it isn't pushed: what takes it away.
+    var close: (() -> Void)?
+    /// Tells the page under it whether leaving would lose edits.
+    var holdsEdits: Binding<Bool> = .constant(false)
     @EnvironmentObject private var store: ParcelStore
     @EnvironmentObject private var login: CloudLogin
     @AppStorage("shareMealPlansAI") private var shareMeals = false
@@ -34,6 +38,8 @@ struct SettingsView: View {
 
     private var unsaved: Bool { loaded && settings != store.data.settings }
     private static let saveBlue = Color(red: 0.0, green: 0.45, blue: 0.95)
+
+    private func leave() { if let close { close() } else { dismiss() } }
 
     @discardableResult
     private func save() -> Bool {
@@ -177,23 +183,28 @@ struct SettingsView: View {
                 Button("导入备份") { importing = true }
             }
         }
-        .navigationTitle("设置")
+        .navigationTitle("设置").navigationBarTitleDisplayMode(.inline)
+        .gesture(RightEdgeSwipe(enabled: close != nil) { if unsaved { askSave = true } else { leave() } })
+        .onChange(of: unsaved) { holdsEdits.wrappedValue = unsaved }
+        .onDisappear { holdsEdits.wrappedValue = false }
         // Load once: coming back from a sub-page must not wipe edits not saved yet.
         .onAppear { if !loaded { settings = store.data.settings; loaded = true } }
         .navigationBarBackButtonHidden(unsaved)
         .toolbar {
-            if unsaved {
+            if unsaved || close != nil {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button { askSave = true } label: { Label("返回", systemImage: "chevron.backward") }
+                    Button { if unsaved { askSave = true } else { leave() } } label: { Label("返回", systemImage: "chevron.backward") }
                 }
+            }
+            if unsaved {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("保存") { save() }.fontWeight(.semibold).tint(Self.saveBlue).disabled(!settings.isValid)
                 }
             }
         }
         .confirmationDialog("设置改了还没保存", isPresented: $askSave, titleVisibility: .visible) {
-            Button("保存并返回") { if save() { dismiss() } }.disabled(!settings.isValid)
-            Button("不保存", role: .destructive) { settings = store.data.settings; dismiss() }
+            Button("保存并返回") { if save() { leave() } }.disabled(!settings.isValid)
+            Button("不保存", role: .destructive) { settings = store.data.settings; leave() }
             Button("继续修改", role: .cancel) {}
         }
         .fileExporter(isPresented: $exporting, document: document, contentType: .json, defaultFilename: "Parcel-Mobile") {
@@ -228,6 +239,24 @@ struct SettingsView: View {
             let components = Calendar.current.dateComponents([.hour, .minute], from: $0)
             minutes.wrappedValue = (components.hour ?? 0) * 60 + (components.minute ?? 0)
         })
+    }
+}
+
+/// A swipe in from the right edge: pushes a page that came from the left back out.
+private struct RightEdgeSwipe: UIGestureRecognizerRepresentable {
+    let enabled: Bool
+    let action: () -> Void
+
+    func makeUIGestureRecognizer(context: Context) -> UIScreenEdgePanGestureRecognizer {
+        let pan = UIScreenEdgePanGestureRecognizer()
+        pan.edges = .right
+        pan.isEnabled = enabled
+        return pan
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIScreenEdgePanGestureRecognizer, context: Context) {
+        guard recognizer.state == .ended else { return }
+        if recognizer.translation(in: recognizer.view).x < -60 || recognizer.velocity(in: recognizer.view).x < -400 { action() }
     }
 }
 
