@@ -90,7 +90,7 @@ struct ParcelApp: App {
             .opacity(asksWake ? 0 : 1)
         }
         .allowsHitTesting(!asksWake)
-        .accessibilityHidden(asksWake)
+        .accessibilityHidden(asksWake || showingSettings)
     }
 
     var body: some Scene {
@@ -190,21 +190,40 @@ struct ParcelApp: App {
     }
 }
 
-/// Settings opened from the gear at the top left: it comes in from that side and leaves the same way.
+/// Settings opened from the gear at the top left: they push in from that side, the page under them gives way to the
+/// right, and they leave the same way. Like the system's own pushes this still slides with 减弱动态效果 on, unless
+/// 首选交叉淡出过渡效果 is on too.
 private struct SettingsDrawer: ViewModifier {
     @Binding var showing: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var mounted = false
+    /// 0 out of sight on the left, 1 in place.
+    @State private var progress: CGFloat = 0
+    @State private var width: CGFloat = 0
 
     func body(content: Content) -> some View {
+        let fades = UIAccessibility.prefersCrossFadeTransitions
         ZStack {
-            content.accessibilityHidden(showing)
-            if showing {
+            content
+                .offset(x: fades ? 0 : progress * width * 0.3)
+                .allowsHitTesting(!showing)
+            if mounted {
                 NavigationStack { SettingsView(close: { showing = false }) }
-                    .transition(reduceMotion ? .opacity : .move(edge: .leading))
-                    .zIndex(1)
+                    .offset(x: fades ? 0 : (progress - 1) * width)
+                    .opacity(fades ? progress : 1)
             }
         }
-        .animation(reduceMotion ? .easeOut(duration: 0.2) : .smooth(duration: 0.35), value: showing)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .task(id: showing) {
+            if showing {
+                // Laid out off screen first: building the page takes a moment, and would swallow the slide.
+                mounted = true
+                try? await Task.sleep(for: .milliseconds(30))
+                guard !Task.isCancelled else { return }
+                withAnimation(.smooth(duration: 0.4)) { progress = 1 }
+            } else if mounted {
+                withAnimation(.smooth(duration: 0.35)) { progress = 0 } completion: { if !showing { mounted = false } }
+            }
+        }
     }
 }
 
