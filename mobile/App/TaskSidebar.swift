@@ -4,8 +4,7 @@ extension TaskScope {
     /// How the task page remembers what was open.
     var key: String {
         switch self {
-        case .today: "today"
-        case .due: "due"
+        case .week: "week"
         case .all: "all"
         case .list(let id): "list:" + id.uuidString
         case .category(let name): "category:" + name
@@ -14,8 +13,7 @@ extension TaskScope {
 
     init?(_ key: String) {
         switch key {
-        case "today": self = .today
-        case "due": self = .due
+        case "week", "today", "due": self = .week
         case "all": self = .all
         case let key where key.hasPrefix("list:"):
             guard let id = UUID(uuidString: String(key.dropFirst(5))) else { return nil }
@@ -26,47 +24,57 @@ extension TaskScope {
     }
 }
 
-/// Lists and 大类. `slim` is the strip: short names, and only what isn't inside a list.
+/// Lists and 大类. Always laid out at half-screen width and revealed by clipping, so text never jumps sideways.
 struct TaskSidebar: View, Equatable {
     @EnvironmentObject private var store: ParcelStore
-    let slim: Bool
+    /// Whether list categories and "新增" rows are folded out of the list. Always matches `moveSidebar(folded:)`.
+    let folded: Bool
+    /// `0` as the narrow strip, `1` when fully open.
+    let progress: CGFloat
+    let fullWidth: CGFloat
     let scope: TaskScope
     let select: (TaskScope) -> Void
+    /// The open line was tapped again: slide out, or back in.
+    let toggle: () -> Void
     @Binding var sheet: TaskSheet?
+    /// The unfolded lines, once the lines below have made room for them.
+    @State private var unfolded = false
 
-    nonisolated static func == (a: Self, b: Self) -> Bool { a.slim == b.slim && a.scope == b.scope }
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.folded == b.folded && a.progress == b.progress && a.fullWidth == b.fullWidth && a.scope == b.scope
+    }
 
-    static let background = Color(red: 0.92, green: 0.90, blue: 0.85)
+    /// What shows of the full width.
+    private var currentWidth: CGFloat { TasksView.strip + (fullWidth - TasksView.strip) * progress }
+    private var nameOpacity: Double { Double(min(1, max(0, (progress - 0.12) / 0.55))) }
+    private var detailOpacity: Double { Double(min(1, max(0, (progress - 0.25) / 0.65))) }
 
     var body: some View {
         let data = store.data
-        let rows = data.sidebarRows(folded: slim)
+        let rows = data.sidebarRows(folded: folded)
         List {
-            line(.today, "今天", short: "今天")
-            line(.due, "有截止的", short: "截止")
+            line(.week, "本周", short: "本周")
             line(.all, "全部", short: "全部")
-            if slim {
-                Rectangle().fill(Orbital.ink.opacity(0.15)).frame(width: 34, height: 1).frame(maxWidth: .infinity).modifier(SidebarLine())
-            } else {
-                Text("列表和大类").font(.caption).foregroundStyle(.secondary).padding(.leading, 10).padding(.top, 6).modifier(SidebarLine())
-            }
+            Rectangle().fill(Orbital.ink.opacity(0.12))
+                .frame(width: max(28, currentWidth - 32), height: 1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 12).padding(.vertical, 6).modifier(SidebarLine())
             ForEach(rows, id: \.self) { row in
                 switch row {
                 case .list(let id):
-                    let first = data.categories?.first { $0.listID == id }
                     let name = data.lists?.first { $0.id == id }?.name ?? ""
-                    line(.list(id), name, short: name.railLabel, colour: first.map { data.settings.color(for: $0.name) } ?? .gray, bold: true)
+                    line(.list(id), name, short: name.railLabel, bold: true)
                 case .category(let name):
-                    line(.category(name), name, short: name.railLabel, colour: data.settings.color(for: name),
+                    line(.category(name), name, short: name.railLabel,
                          inside: data.info(name).listID != nil)
                 }
             }
             // Long-press and drag. A 大类 joins the list it lands under.
             .onMove { source, destination in
                 guard let from = source.first else { return }
-                store.change { $0.moveSidebar(folded: slim, from: from, to: destination) }
+                store.change { $0.moveSidebar(folded: folded, from: from, to: destination) }
             }
-            if !slim {
+            if !folded {
                 addButton("新增大类") {
                     var list: UUID?
                     switch scope {
@@ -76,93 +84,170 @@ struct TaskSidebar: View, Equatable {
                     }
                     sheet = .category(nil, list: list)
                 }
+                .modifier(Detail(opacity: detailOpacity, hides: true, shown: unfolded, progress: progress))
                 addButton("新增列表") { sheet = .list(nil) }
+                    .modifier(Detail(opacity: detailOpacity, hides: true, shown: unfolded, progress: progress))
             }
-            Button { sheet = .done } label: { label("已完成", short: "完成", colour: nil, count: 0) }
-                .buttonStyle(.plain).modifier(SidebarLine())
+            Button { sheet = .done } label: { label("完成", short: "完成") }
+                .buttonStyle(.plain)
+                .accessibilityLabel("已完成")
+                .modifier(SidebarLine())
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .scrollIndicators(.hidden)
         .environment(\.defaultMinListRowHeight, 10)
-        .contentMargins(.vertical, 6, for: .scrollContent)
+        .contentMargins(.top, 8, for: .scrollContent)
         .contentMargins(.bottom, 40, for: .scrollContent)
-        .background(Self.background)
+        .task(id: folded) {
+            if !folded { try? await Task.sleep(for: .seconds(0.14)) }
+            guard !Task.isCancelled else { return }
+            withAnimation(folded ? nil : .easeOut(duration: 0.16)) { unfolded = !folded }
+        }
     }
 
     private func addButton(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Label(title, systemImage: "plus").font(.subheadline).frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
-                .padding(.leading, 10).contentShape(Rectangle())
+            Label(title, systemImage: "plus").font(.subheadline).padding(.leading, 12)
+                .frame(width: fullWidth - 8, alignment: .leading).frame(minHeight: 40).contentShape(Rectangle())
         }
         .buttonStyle(.plain).foregroundStyle(.secondary).modifier(SidebarLine())
     }
 
-    private func line(_ target: TaskScope, _ name: String, short: String, colour: CategoryColor? = nil,
+    private func line(_ target: TaskScope, _ name: String, short: String,
                       bold: Bool = false, inside: Bool = false) -> some View {
-        // The strip shows no numbers, so it needn't count.
-        let count = slim ? 0 : store.data.sections(target).reduce(0) { $0 + $1.tasks.filter { !store.data.isDone($0) }.count }
-        return Button { select(target) } label: {
-            label(name, short: short, colour: colour, count: count, bold: bold, inside: inside)
-                .background(scope == target ? Color.white : .clear, in: RoundedRectangle(cornerRadius: 13))
+        let selected = isSelected(target)
+        return Button { if selected { toggle() } else { select(target) } } label: {
+            label(name, short: short, counting: target, bold: bold, inside: inside, selected: selected)
         }
         .buttonStyle(.plain)
+        .modifier(Detail(opacity: inside ? detailOpacity : 1, hides: inside, shown: unfolded, progress: progress))
         .accessibilityLabel(name)
-        .accessibilityAddTraits(scope == target ? .isSelected : [])
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .modifier(SidebarLine())
     }
 
-    private func label(_ name: String, short: String, colour: CategoryColor?, count: Int, bold: Bool = false, inside: Bool = false) -> some View {
-        HStack(spacing: 8) {
-            if inside {
-                Circle().fill(colour?.accent ?? .gray).frame(width: 10, height: 10).padding(.leading, 12)
-            } else {
-                Text(short).font(.system(size: 15, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
-                    .frame(width: 44, height: 32)
-                    .background(colour?.tint ?? Color.white.opacity(0.7), in: RoundedRectangle(cornerRadius: 10))
+    /// The strip hides the 大类 in lists, so there an open 大类 marks its list.
+    private func isSelected(_ target: TaskScope) -> Bool {
+        if folded, case .category(let name) = scope, let list = store.data.info(name).listID { return target == .list(list) }
+        return scope == target
+    }
+
+    /// Plain words anchored at a fixed leading edge: the open one is bold and dark, the others gray.
+    private func label(_ name: String, short: String, counting: TaskScope? = nil, bold: Bool = false, inside: Bool = false, selected: Bool = false) -> some View {
+        let weight: Font.Weight = selected ? .bold : bold && !folded ? .semibold : .regular
+        return HStack(spacing: 8) {
+            ZStack(alignment: .leading) {
+                if short == name {
+                    Text(name)
+                        .font(.subheadline.weight(weight))
+                        .lineLimit(1)
+                } else if name.hasPrefix(short) {
+                    HStack(spacing: 0) {
+                        Text(short)
+                            .font(.subheadline.weight(weight))
+                            .fixedSize(horizontal: true, vertical: false)
+                        Text(String(name.dropFirst(short.count)))
+                            .font(.subheadline.weight(weight))
+                            .lineLimit(1)
+                            .opacity(nameOpacity)
+                    }
+                } else {
+                    Text(short)
+                        .font(.subheadline.weight(selected ? .bold : .regular))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .frame(maxWidth: TasksView.strip - 22, alignment: .leading)
+                        .opacity(1 - nameOpacity)
+                        .accessibilityHidden(true)
+                    Text(name)
+                        .font(.subheadline.weight(weight))
+                        .lineLimit(1)
+                        .opacity(nameOpacity)
+                }
             }
-            if !slim {
-                // The tile already says a two-character name.
-                Text(name == short && !inside ? "" : name).font(bold ? .subheadline.weight(.semibold) : .subheadline).lineLimit(1)
-                Spacer(minLength: 0)
-                if count > 0 { Text("\(count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
-            }
+            .foregroundStyle(selected ? Orbital.ink : .secondary)
+            Spacer(minLength: 0)
+            if let counting { OpenCount(scope: counting).opacity(detailOpacity) }
         }
-        .padding(.horizontal, slim ? 0 : 8)
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: slim ? .center : .leading)
+        .padding(.leading, inside ? 28 : 12)
+        .padding(.trailing, 12)
+        .frame(width: fullWidth - 8, alignment: .leading)
+        // The words keep their full-width layout, but only what shows can be tapped or read out.
+        .frame(minHeight: 44)
+        .frame(width: currentWidth - 8, alignment: .leading)
         .contentShape(Rectangle())
+    }
+}
+
+/// A line only the open sidebar has. It comes in after the lines below have made room, and is gone before they
+/// close up, so words never slide across each other. While dragging it follows the finger.
+private struct Detail: ViewModifier {
+    let opacity: Double
+    let hides: Bool
+    let shown: Bool
+    let progress: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(opacity)
+            .animation(.easeOut(duration: TasksView.foldDelay), value: progress)
+            .opacity(shown || !hides ? 1 : 0)
+            .allowsHitTesting(!hides || opacity > 0.5)
+    }
+}
+
+/// How many open tasks a scope has. A view of its own, so sliding the sidebar doesn't count again.
+private struct OpenCount: View {
+    @EnvironmentObject private var store: ParcelStore
+    let scope: TaskScope
+
+    var body: some View {
+        let count = store.data.shown(scope).filter { !store.data.isDone($0) }.count
+        if count > 0 { Text("\(count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
     }
 }
 
 private struct SidebarLine: ViewModifier {
     func body(content: Content) -> some View {
         content
+            .frame(maxWidth: .infinity, alignment: .leading)
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets(top: 1, leading: 4, bottom: 1, trailing: 4))
     }
 }
 
-/// Slides the sidebar out (to the right) and back. It only begins on a sideways pull that can do something, so
-/// scrolling and, while the sidebar is in, swiping a task left for 编辑 / 删除 work as usual.
+/// Slides the sidebar out (to the right) and back. Begins on any sideways pull that can move the sidebar from where
+/// it currently sits, so scrolling and, while the sidebar is in, swiping a task left for 编辑 / 删除 work as usual.
 struct SidePan: UIGestureRecognizerRepresentable {
-    let isOpen: Bool
+    let liveProgress: @MainActor () -> CGFloat
+    let began: () -> Void
     let changed: (CGFloat) -> Void
     let ended: (CGFloat) -> Void
 
-    init(isOpen: Bool, changed: @escaping (CGFloat) -> Void, ended: @escaping (CGFloat) -> Void) {
-        self.isOpen = isOpen
+    init(liveProgress: @escaping @MainActor () -> CGFloat,
+         began: @escaping () -> Void,
+         changed: @escaping (CGFloat) -> Void,
+         ended: @escaping (CGFloat) -> Void) {
+        self.liveProgress = liveProgress
+        self.began = began
         self.changed = changed
         self.ended = ended
     }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        var isOpen = false
+        var liveProgress: @MainActor () -> CGFloat = { 0 }
+        var isTracking = false
 
         func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
             guard let pan = recognizer as? UIPanGestureRecognizer else { return false }
             let velocity = pan.velocity(in: pan.view)
-            return abs(velocity.x) > abs(velocity.y) * 1.2 && (isOpen ? velocity.x < 0 : velocity.x > 0)
+            guard abs(velocity.x) > abs(velocity.y) * 1.2 else { return false }
+            let progress = liveProgress()
+            if progress <= 0.01 { return velocity.x > 0 }
+            if progress >= 0.99 { return velocity.x < 0 }
+            return velocity.x != 0
         }
 
         func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
@@ -176,19 +261,31 @@ struct SidePan: UIGestureRecognizerRepresentable {
         let pan = UIPanGestureRecognizer()
         pan.maximumNumberOfTouches = 1
         pan.delegate = context.coordinator
-        context.coordinator.isOpen = isOpen
+        context.coordinator.liveProgress = liveProgress
         return pan
     }
 
     func updateUIGestureRecognizer(_ recognizer: UIPanGestureRecognizer, context: Context) {
-        context.coordinator.isOpen = isOpen
+        context.coordinator.liveProgress = liveProgress
     }
 
     func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
         switch recognizer.state {
-        case .began, .changed: changed(recognizer.translation(in: recognizer.view).x)
-        case .ended: ended(recognizer.velocity(in: recognizer.view).x)
-        case .cancelled, .failed: ended(0)
+        case .began:
+            context.coordinator.isTracking = true
+            began()
+            changed(recognizer.translation(in: recognizer.view).x)
+        case .changed:
+            guard context.coordinator.isTracking else { return }
+            changed(recognizer.translation(in: recognizer.view).x)
+        case .ended:
+            guard context.coordinator.isTracking else { return }
+            context.coordinator.isTracking = false
+            ended(recognizer.velocity(in: recognizer.view).x)
+        case .cancelled, .failed:
+            guard context.coordinator.isTracking else { return }
+            context.coordinator.isTracking = false
+            ended(0)
         default: break
         }
     }

@@ -1,12 +1,65 @@
 import SwiftUI
 
+/// Tracks the interpolated sidebar progress across animation frames so mid-flight drags catch the live position.
+@MainActor
+private final class SidebarMotion {
+    var progress: CGFloat = 0
+    var dragStart: CGFloat = 0
+}
+
+/// Observes each animation frame's interpolated `progress` without re-evaluating `TasksView`.
+private struct SidebarProgressTracker: ViewModifier, Animatable {
+    var progress: CGFloat
+    let motion: SidebarMotion
+
+    nonisolated var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        motion.progress = progress
+        return content
+    }
+}
+
+/// The sidebar's visible width. A spring caught in flight may swing past its end; the sidebar must not.
+private struct SidebarWidth: ViewModifier, Animatable {
+    var width: CGFloat
+    let least: CGFloat
+    let most: CGFloat
+
+    nonisolated var animatableData: CGFloat {
+        get { width }
+        set { width = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content.frame(width: min(most, max(least, width)), alignment: .leading)
+    }
+}
+
 /// The task page: a narrow strip of lists on the left that slides out to half the screen, and the tasks.
 struct TasksView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var store: ParcelStore
     @AppStorage("parcel.tasks.scope") private var saved = ""
     @State private var open = false
-    /// The sidebar's width under the finger.
-    @State private var dragged: CGFloat?
+    @State private var folded = true
+    /// `0` when collapsed to the narrow strip, `1` when expanded to half the screen.
+    @State private var progress: CGFloat = 0
+    @State private var isDragging = false
+    /// Locks the task list to its full width while dragging open from rest, so `List` never reflows mid-drag.
+    @State private var lockFullListWidth = false
+    /// Closing: titles stay on one line until the tasks have their full width back, or a card would grow and shrink.
+    @State private var settling = false
+    /// The cards' narrow style. Closing, it lasts until there is room for the wide one.
+    @State private var compact = false
+    /// The sidebar is only as wide as the strip while at rest, or VoiceOver finds its lines under the tasks.
+    /// Never changed in an animation: the lines would slide sideways.
+    @State private var narrow = true
+    @State private var listOpacity: Double = 1
+    @State private var live = SidebarMotion()
     @State private var sheet: TaskSheet?
     @State private var showingBranch = false
     /// Show only tasks with this tag, e.g. 通勤可做 on the way to school.
@@ -14,6 +67,9 @@ struct TasksView: View {
     let start: (WorkTask) -> Void
 
     static let strip: CGFloat = 60
+    /// Closing: the 大类 fade for this long, then their lines fold away.
+    static let foldDelay = 0.09
+    private static let sidebarSpring = Spring(duration: 0.30, bounce: 0)
 
     /// What was open last, else the first list.
     private var scope: TaskScope {
@@ -30,8 +86,7 @@ struct TasksView: View {
 
     private var title: String {
         switch scope {
-        case .today: "今天"
-        case .due: "有截止的"
+        case .week: "本周"
         case .all: "全部"
         case .list(let id): store.data.lists?.first { $0.id == id }?.name ?? ""
         case .category(let name): name
@@ -47,7 +102,7 @@ struct TasksView: View {
         .toolbar {
             if !showingBranch {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button(open ? "收起列表" : "展开列表", systemImage: "sidebar.left") { withAnimation(.snappy) { open.toggle() } }
+                    Button(open ? "收起列表" : "展开列表", systemImage: "sidebar.left") { setSidebarOpen(!open) }
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -62,6 +117,9 @@ struct TasksView: View {
                             ForEach(TaskTag.allCases, id: \.self) { Text($0.label).tag(Optional($0)) }
                         }
                         .pickerStyle(.menu)
+                        if case .category(let name) = scope {
+                            Button("大类设置", systemImage: "slider.horizontal.3") { sheet = .category(name, list: nil) }
+                        }
                         if case .list(let id) = scope {
                             Button("列表设置", systemImage: "slider.horizontal.3") { sheet = .list(id) }
                         }
@@ -91,25 +149,127 @@ struct TasksView: View {
     private var page: some View {
         GeometryReader { geometry in
             let half = (geometry.size.width / 2).rounded()
-            let width = dragged ?? (open ? half : Self.strip)
+            let travel = max(1, half - Self.strip)
+            let visualProgress = min(1, max(0, progress))
+            let layoutProgress = reduceMotion && !isDragging ? (open ? 1 : 0) : visualProgress
+            let width = Self.strip + travel * layoutProgress
+            let listWidth = lockFullListWidth ? geometry.size.width - Self.strip : geometry.size.width - width
             HStack(spacing: 0) {
-                TaskSidebar(slim: width < 112, scope: scope, select: { saved = $0.key }, sheet: $sheet)
+                TaskSidebar(folded: folded, progress: visualProgress, fullWidth: half, scope: scope,
+                            select: { saved = $0.key }, toggle: { setSidebarOpen(!open) }, sheet: $sheet)
                     .equatable()
-                    .frame(width: width < 112 ? Self.strip : half, alignment: .leading)
-                    .frame(width: width, alignment: .leading)
+                    .frame(width: narrow ? Self.strip : half, alignment: .leading)
+                    .modifier(SidebarWidth(width: width, least: Self.strip, most: half))
                     .clipped()
-                TaskListView(scope: scope, compact: geometry.size.width - width < 270, filter: filter, clearFilter: { filter = nil },
+                    .overlay(alignment: .trailing) { Divider().ignoresSafeArea(edges: .bottom) }
+                TaskListView(scope: scope, compact: compact && geometry.size.width - half < 270, oneLine: open || settling, filter: filter, clearFilter: { filter = nil },
                              sheet: $sheet, start: start)
                     .equatable()
+                    .frame(width: listWidth)
+                    .opacity(listOpacity)
             }
-            .gesture(SidePan(isOpen: open) { distance in
-                dragged = min(half, max(Self.strip, (open ? half : Self.strip) + distance))
-            } ended: { velocity in
-                let wide = abs(velocity) > 200 ? velocity > 0 : width > (Self.strip + half) / 2
-                withAnimation(.snappy) { open = wide; dragged = nil }
-            })
+            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .leading)
+            .clipped()
+            .modifier(SidebarProgressTracker(progress: visualProgress, motion: live))
+            .gesture(SidePan(liveProgress: { live.progress }, began: {
+                let start = min(1, max(0, live.progress))
+                live.dragStart = start
+                var snap = Transaction()
+                snap.disablesAnimations = true
+                withTransaction(snap) {
+                    isDragging = true
+                    narrow = false
+                    lockFullListWidth = !open && start < 0.02
+                    progress = start
+                    listOpacity = 1
+                }
+            }, changed: { distance in
+                let next = min(1, max(0, live.dragStart + distance / travel))
+                var snap = Transaction()
+                snap.disablesAnimations = true
+                withTransaction(snap) {
+                    progress = next
+                }
+                live.progress = next
+                // Unfold or refold nested rows smoothly with hysteresis so holding mid-drag never oscillates.
+                if folded && next > 0.42 {
+                    withAnimation(reduceMotion ? .easeInOut(duration: 0.18) : .spring(Self.sidebarSpring)) {
+                        folded = false
+                    }
+                } else if !folded && next < 0.28 {
+                    withAnimation(reduceMotion ? .easeInOut(duration: 0.18) : .spring(Self.sidebarSpring)) {
+                        folded = true
+                    }
+                }
+            }, ended: { velocity in
+                let currentWidth = Self.strip + travel * live.progress
+                let projected = currentWidth + velocity * 0.18
+                let wide = projected > (Self.strip + half) / 2
+                setSidebarOpen(wide, velocity: velocity, travel: travel)
+            }))
         }
-        .background(Orbital.paper)
+        .background(Color(.systemGroupedBackground))
+    }
+
+    /// Opens or closes the sidebar, carrying finger velocity on drag release or fading when Reduce Motion is on.
+    private func setSidebarOpen(_ target: Bool, velocity: CGFloat = 0, travel: CGFloat = 1) {
+        let changing = open != target || folded != !target
+        if reduceMotion {
+            var snap = Transaction()
+            snap.disablesAnimations = true
+            withTransaction(snap) {
+                isDragging = false
+                lockFullListWidth = false
+                open = target
+                compact = target
+                narrow = !target
+                settling = false
+                folded = !target
+                if changing { listOpacity = 0.25 }
+            }
+            live.progress = target ? 1 : 0
+            withAnimation(.easeInOut(duration: 0.2)) {
+                progress = target ? 1 : 0
+                listOpacity = 1
+            }
+            return
+        }
+
+        let remaining = (target ? 1 : 0) - live.progress
+        let animation: Animation
+        if velocity != 0, abs(remaining) > 0.01, travel > 1 {
+            // Convert pt/s into unit progress/s over the remaining distance; clamp below critical-damping overshoot.
+            let unitVelocity = min(14, max(-6, (velocity / travel) / remaining))
+            animation = .interpolatingSpring(Self.sidebarSpring, initialVelocity: Double(unitVelocity))
+        } else {
+            animation = .spring(Self.sidebarSpring)
+        }
+        var snap = Transaction()
+        snap.disablesAnimations = true
+        withTransaction(snap) { narrow = false }
+        withAnimation(animation) {
+            isDragging = false
+            lockFullListWidth = false
+            open = target
+            settling = !target
+            if target {
+                folded = false
+                compact = true
+            }
+            progress = target ? 1 : 0
+        }
+        guard !target else { return }
+        // Each step checks that nothing opened or caught the sidebar meanwhile; whoever did takes over.
+        Task {
+            try? await Task.sleep(for: .seconds(Self.foldDelay))
+            guard !open, !isDragging else { return }
+            withTransaction(snap) { compact = false }
+            if !folded { withAnimation(.spring(Self.sidebarSpring)) { folded = true } }
+            try? await Task.sleep(for: .seconds(0.4))
+            guard !open, !isDragging, live.progress < 0.01 else { return }
+            withTransaction(snap) { narrow = true }
+            withAnimation(.easeOut(duration: 0.15)) { settling = false }
+        }
     }
 
     /// Adds to the open 大类, or the first one of the open list.
@@ -120,7 +280,7 @@ struct TasksView: View {
         case .list(let id): category = store.data.categories?.first { $0.listID == id }?.name
         default: break
         }
-        sheet = store.data.newTask(in: category)
+        sheet = store.data.newTask(in: category, optional: store.data.wishList.map { scope == .list($0.id) } ?? false)
     }
 }
 
@@ -158,6 +318,8 @@ struct TaskListView: View, Equatable {
     let scope: TaskScope
     /// Next to the open sidebar: one line of title, and a round start button.
     let compact: Bool
+    /// No second line of a title and no tags: next to the open sidebar, and while it closes.
+    let oneLine: Bool
     let filter: TaskTag?
     let clearFilter: () -> Void
     @Binding var sheet: TaskSheet?
@@ -166,7 +328,7 @@ struct TaskListView: View, Equatable {
     @State private var deleting: WorkTask?
     @State private var finishing: WorkTask?
 
-    nonisolated static func == (a: Self, b: Self) -> Bool { a.scope == b.scope && a.compact == b.compact && a.filter == b.filter }
+    nonisolated static func == (a: Self, b: Self) -> Bool { a.scope == b.scope && a.compact == b.compact && a.oneLine == b.oneLine && a.filter == b.filter }
 
     /// Tasks and the steps of open ones, as separate lines, so a task never changes height.
     private struct Line: Identifiable {
@@ -188,9 +350,8 @@ struct TaskListView: View, Equatable {
     }
 
     var body: some View {
-        let sections = store.data.sections(scope).map { section in
-            TaskSection(category: section.category, tasks: section.tasks.filter { task in filter.map { store.data.matches(task, tag: $0) } ?? true })
-        }
+        let tasks = store.data.shown(scope).filter { task in filter.map { store.data.matches(task, tag: $0) } ?? true }
+        let lines = lines(tasks)
         List {
             if let filter {
                 HStack {
@@ -201,29 +362,23 @@ struct TaskListView: View, Equatable {
                 .font(.subheadline)
                 .modifier(PlainRow())
             }
-            ForEach(sections, id: \.category) { section in
-                if let category = section.category { header(category) }
-                let lines = lines(section.tasks)
-                ForEach(lines) { line in
-                    Group {
-                        if let project = line.project { stepLine(line.task, of: project) } else { taskLine(line.task) }
-                    }
-                    .moveDisabled(line.project == nil && !isList)
+            ForEach(lines) { line in
+                Group {
+                    if let project = line.project { stepLine(line.task, of: project) } else { taskLine(line.task) }
                 }
-                // Long-press and drag: a task inside its 大类, a step inside its project.
-                .onMove { source, destination in move(lines, from: source, to: destination) }
-                if section.category != nil && section.tasks.isEmpty {
-                    Text("还是空的").font(.subheadline).foregroundStyle(.secondary).padding(.leading, 6).modifier(PlainRow())
-                }
+                .moveDisabled(line.project == nil && !isList)
             }
-            if sections.allSatisfy({ $0.category == nil && $0.tasks.isEmpty }) { empty.modifier(PlainRow()) }
-            if isWishes {
+            // Long-press and drag: a task on its page, a step inside its project.
+            .onMove { source, destination in move(lines, from: source, to: destination) }
+            if tasks.isEmpty { empty.modifier(PlainRow()) }
+            if isWishes, !tasks.isEmpty, let wishFooter {
                 Text(wishFooter).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 6).modifier(PlainRow())
             }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .environment(\.defaultMinListRowHeight, 10)
+        .contentMargins(.top, 8, for: .scrollContent)
         .contentMargins(.bottom, 40, for: .scrollContent)
         .confirmationDialog(deleting.map { "删除「\($0.title)」？" } ?? "", isPresented: Binding(
             get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible, presenting: deleting) { task in
@@ -248,50 +403,22 @@ struct TaskListView: View, Equatable {
                                    description: Text("在任务详情的「更多设置」里可以加标签。"))
         } else {
             switch scope {
-            case .list: ContentUnavailableView("这个列表还没有大类", systemImage: "tray", description: Text("往右滑出列表，长按一个大类拖到它下面，或者新增一个。"))
-            case .today: ContentUnavailableView("今天没有安排", systemImage: "sun.max")
-            case .due: ContentUnavailableView("没有带截止日期的任务", systemImage: "calendar")
+            case .list(let id) where store.data.categories?.contains { $0.listID == id } != true: ContentUnavailableView("这个列表还没有大类", systemImage: "tray", description: Text("往右滑出列表，长按一个大类拖到它下面，或者新增一个。"))
+            case .week: ContentUnavailableView("本周没有安排", systemImage: "sun.max")
             default: ContentUnavailableView("暂无任务", systemImage: "checklist")
             }
         }
     }
 
-    private func header(_ name: String) -> some View {
-        let info = store.data.info(name)
-        return HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 1) {
-                if case .category = scope { Text(info.type.label).font(.headline) } else { Text(name).font(.headline) }
-                Text(info.type.repeats ? info.type.label : info.planned ? "计入安排" : "不计入安排")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            .lineLimit(1)
-            Spacer(minLength: 4)
-            Button { sheet = store.data.newTask(in: name, optional: isWishes) } label: {
-                Image(systemName: "plus").frame(width: 36, height: 44).contentShape(Rectangle())
-            }
-            .accessibilityLabel("在\(name)里新建")
-            Button { sheet = .category(name, list: nil) } label: {
-                Image(systemName: "ellipsis").frame(width: 36, height: 44).contentShape(Rectangle())
-            }
-            .accessibilityLabel("\(name)的设置")
-        }
-        .buttonStyle(.plain)
-        .padding(.leading, 6)
-        .modifier(PlainRow())
-    }
-
-    private var wishFooter: String {
-        let settings = store.data.settings
-        let expiry = switch settings.wishExpiryDays {
-        case -1: "有截止日期的，逾期后不会自动删除。"
+    /// Only what the user must know: some of these get deleted.
+    private var wishFooter: String? {
+        switch store.data.settings.wishExpiryDays {
+        case -1: nil
         case 0: "有截止日期的，逾期当天结束时自动删除。"
         case 1: "有截止日期的，逾期第二天结束时自动删除。"
-        default: "有截止日期的，逾期 \(settings.wishExpiryDays) 天后自动删除。"
+        case let days: "有截止日期的，逾期 \(days) 天后自动删除。"
         }
-        return "计入安排的，每天 \(Self.clock(settings.wishFrom))–\(Self.clock(settings.wishUntil)) 排进日程；必须做的截止时间紧张时先让给必须做。" + expiry + "不计入安排的一直留着。"
     }
-
-    static func clock(_ minutes: Int) -> String { String(format: "%02d:%02d", minutes / 60 % 24, minutes % 60) }
 
     private func move(_ lines: [Line], from source: IndexSet, to destination: Int) {
         guard let from = source.first, lines.indices.contains(from) else { return }
@@ -326,8 +453,8 @@ struct TaskListView: View, Equatable {
             case .saved: savedRow(task)
             }
         }
-        .padding(.vertical, 8).padding(.horizontal, compact ? 8 : 12)
-        .background(.white, in: RoundedRectangle(cornerRadius: 18))
+        .padding(.vertical, 12).padding(.horizontal, compact ? 10 : 14)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
         .modifier(Finished(done: done))
         .modifier(PlainRow())
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -342,7 +469,7 @@ struct TaskListView: View, Equatable {
         let done = step.status == .done
         return stepRow(step, done: done)
             .padding(.vertical, 6).padding(.leading, 14).padding(.trailing, compact ? 8 : 12)
-            .background(.white, in: RoundedRectangle(cornerRadius: 12))
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
             .overlay(alignment: .leading) {
                 Capsule().fill(colour(of: project).accent).frame(width: 3).padding(.vertical, 8).padding(.leading, 5)
             }
@@ -391,7 +518,7 @@ struct TaskListView: View, Equatable {
     /// Title and a line under it; tapping opens the task.
     private func words<Detail: View>(_ task: WorkTask, @ViewBuilder detail: () -> Detail) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(task.title).font(compact ? .subheadline.weight(.semibold) : .headline).lineLimit(compact ? 1 : 2)
+            Text(task.title).font(compact ? .subheadline.weight(.semibold) : .headline).lineLimit(oneLine ? 1 : 2)
             detail()
         }
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -410,30 +537,42 @@ struct TaskListView: View, Equatable {
         let canStart = !steps.isEmpty ? store.data.currentStep(of: task) != nil
             : store.data.remaining(task) > 0 && !store.isBlocked(task)
         let isOpen = expanded.contains(task.id)
-        return VStack(alignment: .leading, spacing: 4) {
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: compact ? 4 : 8) {
                 circle(task, filled: done, label: done ? "标成未完成" : "完成") {
                     if !done && steps.contains(where: { $0.status != .done }) { finishing = task }
                     else { withAnimation { _ = store.change { $0.setDone(task.id, !done) } } }
                 }
                 words(task) {
-                    if !compact { TagChips(tags: task.sortedTags) }
+                    if !oneLine { TagChips(tags: task.sortedTags).transition(.opacity) }
                     if let due = store.data.nextDue(of: task) {
-                        Text((compact ? "" : "截止 ") + due.formatted(.dateTime.month().day().weekday().locale(Locale(identifier: "zh_CN"))) + (compact || isList ? "" : " · " + (task.category ?? TaskCategory.unsorted)))
-                            .font(.caption).foregroundStyle(DueUrgency(due: due).color).lineLimit(1)
+                        // Pieces of their own: the date slides over instead of blending into a longer text.
+                        HStack(spacing: 0) {
+                            if !compact { Text("截止 ").fixedSize().transition(.wideOnly) }
+                            Text(due.formatted(.dateTime.month().day().weekday().locale(Locale(identifier: "zh_CN")))).layoutPriority(1)
+                            if !compact && !isList { Text(" · " + (task.category ?? TaskCategory.unsorted)).transition(.wideOnly) }
+                        }
+                        .font(.caption).foregroundStyle(DueUrgency(due: due).color).lineLimit(1)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("截止 " + due.formatted(.dateTime.month().day().weekday().locale(Locale(identifier: "zh_CN"))))
                     } else if !isList {
                         Text(task.category ?? TaskCategory.unsorted).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
                 if !done {
                     Button { start(task) } label: {
-                        if compact {
-                            Image(systemName: "play.fill").font(.footnote).frame(width: 34, height: 34)
-                                .background(Orbital.orange, in: Circle())
-                        } else {
-                            Text("开始").font(.subheadline.weight(.semibold)).padding(.horizontal, 14).frame(height: 36)
-                                .background(Orbital.orange, in: Capsule())
+                        ZStack {
+                            if !compact {
+                                Text("开始").font(.subheadline.weight(.semibold)).padding(.horizontal, 14)
+                                    .fixedSize().transition(.wideOnly)
+                            }
+                            Image(systemName: "play.fill").font(.footnote)
+                                .opacity(compact ? 1 : 0).animation(.easeOut(duration: 0.1), value: compact)
                         }
+                        .frame(minWidth: 34, minHeight: compact ? 34 : 36)
+                        .frame(width: compact ? 34 : nil, height: compact ? 34 : 36)
+                        .background(Orbital.orange)
+                        .clipShape(RoundedRectangle(cornerRadius: compact ? 17 : 8))
                     }
                     .buttonStyle(.plain).foregroundStyle(.white)
                     .opacity(canStart ? 1 : 0.35).disabled(!canStart)
@@ -441,12 +580,17 @@ struct TaskListView: View, Equatable {
                 }
             }
             HStack(spacing: 8) {
-                Capsule().fill(Orbital.ink.opacity(0.13)).frame(height: 6)
+                Capsule().fill(Orbital.ink.opacity(0.13)).frame(height: 8)
                     .overlay(alignment: .leading) {
                         GeometryReader { Capsule().fill(colour(of: task).accent).frame(width: $0.size.width * progress) }
                     }
-                Text(compact ? "\(store.data.pomodoroCount(for: task))/\(planned)" : "\(store.data.pomodoroCount(for: task)) / \(planned) 个番茄")
-                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                HStack(spacing: 0) {
+                    Text("\(store.data.pomodoroCount(for: task)) / \(planned)")
+                    if !compact { Text(" 个番茄").transition(.wideOnly) }
+                }
+                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                // Never wraps on the way, or the card would grow and shrink again.
+                .lineLimit(1).fixedSize()
             }
             .padding(.leading, compact ? 34 : 38)
             .accessibilityElement(children: .ignore)
@@ -504,12 +648,18 @@ struct TaskListView: View, Equatable {
             }
             .padding(.leading, 6)
             Button { withAnimation { _ = store.change { $0.addCheck(task.id) } } } label: {
-                if compact {
-                    Image(systemName: "plus").font(.footnote.weight(.bold)).frame(width: 34, height: 34).background(Orbital.mint, in: Circle())
-                } else {
-                    Text("记一次").font(.subheadline.weight(.semibold)).padding(.horizontal, 14).frame(height: 36)
-                        .background(Orbital.mint, in: Capsule())
+                ZStack {
+                    if !compact {
+                        Text("记一次").font(.subheadline.weight(.semibold)).padding(.horizontal, 14)
+                            .fixedSize().transition(.wideOnly)
+                    }
+                    Image(systemName: "plus").font(.footnote.weight(.bold))
+                        .opacity(compact ? 1 : 0).animation(.easeOut(duration: 0.1), value: compact)
                 }
+                .frame(minWidth: 34, minHeight: compact ? 34 : 36)
+                .frame(width: compact ? 34 : nil, height: compact ? 34 : 36)
+                .background(Orbital.mint)
+                .clipShape(RoundedRectangle(cornerRadius: compact ? 17 : 8))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("记一次")
@@ -536,8 +686,8 @@ struct TaskListView: View, Equatable {
         let progress = store.data.progress(of: step)
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(step.title).font(compact ? .subheadline : .body).lineLimit(compact ? 1 : 3)
-                if !compact { TagChips(tags: step.sortedTags) }
+                Text(step.title).font(compact ? .subheadline : .body).lineLimit(oneLine ? 1 : 3)
+                if !oneLine { TagChips(tags: step.sortedTags).transition(.opacity) }
                 if !done && store.isBlocked(step) {
                     Text("等前置步骤").font(.caption).foregroundStyle(.secondary)
                 }
@@ -580,13 +730,18 @@ private extension DueUrgency {
     }
 }
 
+private extension AnyTransition {
+    /// Words only the wide card has: gone at once, never on top of what replaces them.
+    static var wideOnly: AnyTransition { .asymmetric(insertion: .identity, removal: .opacity.animation(.easeOut(duration: 0.05))) }
+}
+
 /// A list row that draws its own card.
 private struct PlainRow: ViewModifier {
     func body(content: Content) -> some View {
         content
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
-            .listRowInsets(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
+            .listRowInsets(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12))
     }
 }
 

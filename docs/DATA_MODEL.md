@@ -15,7 +15,7 @@
 
 | 数组与类型 | 字段、类型及含义 |
 |---|---|
-| tasks · WorkTask | title String 标题，category String? 大类，parentTaskID UUID? 一级任务，status String 未开始/进行中/已完成，completedAt Instant? 完成时刻，estimate Int 估计分钟，segment Int 分段分钟，priority Int 1–3，isOptional Bool? 想做，unfamiliar Bool? 不熟悉，energy String 低/中/高，kind String 输入/输出/其他/生活，earliest、due Instant? 最早开始和截止，dependencies [UUID] 前置集合，projectID UUID? 旧项目引用，notes String 备注，tags [String]? 标签集合（vibeCoding/commute/tokenHeavy/home/school），nextStep String? 下次提示，nextStepAt Instant? 提示时间，order Int? 拖动后的顺序（步骤在同一项目内，一级任务在同一大类内，从 0 起），pinned Bool?「这次真的要去」（所在大类不计入安排时也参与排程），checks [Instant]? 打卡或记次数的时刻（一天从 04:00 算起） |
+| tasks · WorkTask | title String 标题，category String? 大类，parentTaskID UUID? 一级任务，status String 未开始/进行中/已完成，completedAt Instant? 完成时刻，estimate Int 估计分钟，segment Int 分段分钟，priority Int 1–3，isOptional Bool? 想做，unfamiliar Bool? 不熟悉，energy String 低/中/高，kind String 输入/输出/其他/生活，earliest、due Instant? 最早开始和截止，dependencies [UUID] 前置集合，projectID UUID? 旧项目引用，notes String 备注，tags [String]? 标签集合（vibeCoding/commute/tokenHeavy/home/school），nextStep String? 下次提示，nextStepAt Instant? 提示时间，order Int? 拖动后的顺序（步骤在同一项目内，一级任务在拖动时那一页的列表或大类内，从 0 起），pinned Bool?「这次真的要去」（所在大类不计入安排时也参与排程），checks [Instant]? 打卡或记次数的时刻（一天从 04:00 算起） |
 | nodes · BranchNode | title String 标题，parentID UUID? 上级节点，taskID UUID? 关联任务，x、y Double 坐标，collapsed Bool 折叠 |
 | events · FixedEvent | title String 名称，start、end Instant 起止，reminders [Int]? 提前几分钟提醒（缺省按 15、5；[] 不提醒），alarm Bool? 开始时响闹钟，location String? 地点，notes String? 备注 |
 | records · FocusRecord | taskID、projectID UUID? 任务与一级任务，title String 标题，date Instant 开始，seconds Int 实际秒数，endedAt Instant? 结束，notes String? 备注 |

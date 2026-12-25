@@ -45,15 +45,9 @@ struct CategoryList: Codable, Equatable, Identifiable {
 
 /// What the task page shows.
 enum TaskScope: Hashable {
-    case today, due, all
+    case week, all
     case list(UUID)
     case category(String)
-}
-
-struct TaskSection: Equatable {
-    /// Nil when the tasks come from many 大类.
-    var category: String?
-    var tasks: [WorkTask]
 }
 
 /// A line of the sidebar: a list, or a 大类 on its own or under the list before it.
@@ -179,8 +173,8 @@ extension ParcelData {
         ([task.due] + subtasks(of: task).filter { $0.status != .done }.map(\.due)).compactMap { $0 }.min()
     }
 
-    /// First-level tasks of a scope, by 大类 for a list. Finished ones sink to the bottom and leave a day later.
-    func sections(_ scope: TaskScope, now: Date = .now, calendar: Calendar = .current) -> [TaskSection] {
+    /// First-level tasks of a scope, all together. Finished ones sink to the bottom and leave a day later.
+    func shown(_ scope: TaskScope, now: Date = .now, calendar: Calendar = .current) -> [WorkTask] {
         let roots = tasks.filter { task in
             task.parentTaskID == nil && (doneAt(task).map { now.timeIntervalSince($0) < 86400 } ?? !isDone(task))
         }
@@ -190,41 +184,35 @@ extension ParcelData {
             return dayA != dayB ? dayA < dayB : a.estimate > b.estimate
         }
         /// Dragged into place first, then by deadline.
-        func section(_ category: String?, _ tasks: [WorkTask], dragged: Bool) -> TaskSection {
+        func sorted(_ tasks: [WorkTask], dragged: Bool) -> [WorkTask] {
             let open = tasks.filter { !isDone($0) }.sorted { a, b in
                 let placeA = dragged ? a.order ?? .max : 0, placeB = dragged ? b.order ?? .max : 0
                 return placeA != placeB ? placeA < placeB : byDue(a, b)
             }
             let done = tasks.filter { isDone($0) }.sorted { (doneAt($0) ?? .distantPast) > (doneAt($1) ?? .distantPast) }
-            return TaskSection(category: category, tasks: open + done)
+            return open + done
         }
         switch scope {
         case .all:
-            return [section(nil, roots, dragged: false)]
-        case .due:
-            return [section(nil, roots.filter { $0.isOptional != true && nextDue(of: $0) != nil && isPlanned($0) }, dragged: false)]
-        case .today:
+            return sorted(roots, dragged: false)
+        case .week:
+            // Due or planned before the week ends, overdue ones included, and what has no date but counts now.
             let day = calendar.startOfDay(for: now)
-            guard let end = calendar.date(byAdding: .day, value: 1, to: day) else { return [] }
+            guard let end = calendar.dateInterval(of: .weekOfYear, for: now)?.end else { return [] }
             let planned = Set(plan.filter { $0.start < end && $0.end > day }.map { projectID(of: $0.taskID) ?? $0.taskID })
-            return [section(nil, roots.filter { task in
+            return sorted(roots.filter { task in
                 type(of: task) == .checkIn || planned.contains(task.id) || task.pinned == true ||
                     isPlanned(task) && nextDue(of: task).map { $0 < end } == true
-            }, dragged: false)]
+            }, dragged: false)
         case .category(let name):
-            return [section(name, roots.filter { ($0.category ?? TaskCategory.unsorted) == name }, dragged: true)]
+            return sorted(roots.filter { ($0.category ?? TaskCategory.unsorted) == name }, dragged: true)
         case .list(let id):
             let wish = wishList?.id == id
-            return (categories ?? []).compactMap { info in
-                let own = info.listID == id
-                let mine = roots.filter { ($0.category ?? TaskCategory.unsorted) == info.name }
-                    .filter { task in
-                        // Optional tasks of other 大类 belong here and not in their own list.
-                        if own && wish { return true }
-                        return own ? task.isOptional != true : wish && task.isOptional == true
-                    }
-                return own || (wish && !mine.isEmpty) ? section(info.name, mine, dragged: true) : nil
-            }
+            return sorted(roots.filter { task in
+                let own = info(task.category).listID == id
+                // Optional tasks of other 大类 belong in 想做 and not in their own list.
+                return wish ? own || task.isOptional == true : own && task.isOptional != true
+            }, dragged: true)
         }
     }
 
@@ -268,7 +256,7 @@ extension ParcelData {
         }
     }
 
-    /// Drags a task inside its section (`ids`: the section's tasks as shown).
+    /// Drags a task on its page (`ids`: the page's tasks as shown).
     mutating func moveTask(_ id: UUID, in ids: [UUID], to destination: Int) {
         guard ids.contains(id), (0...ids.count).contains(destination) else { return }
         let wanted = ids[..<destination].filter { $0 != id } + [id] + ids[destination...].filter { $0 != id }
