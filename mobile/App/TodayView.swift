@@ -10,6 +10,8 @@ struct TodayView: View {
     let resumeFocus: () -> Void
     /// Hands the card's namespace up, so the timer can grow out of the card.
     var zoomSource: (Namespace.ID) -> Void = { _ in }
+    let openSettings: () -> Void
+    let openWeekPlan: () -> Void
     @Namespace private var zoom
     /// The card is pulled up, showing what comes next.
     @State private var peeking = false
@@ -17,6 +19,7 @@ struct TodayView: View {
     @GestureState(resetTransaction: Transaction(animation: .snappy)) private var pulled: CGFloat = 0
 
     var body: some View {
+        GeometryReader { screen in
         TimelineView(.periodic(from: .now, by: 30)) { context in
             let now = context.date
             // Marked meals are done with; one waiting to be marked stays.
@@ -42,13 +45,9 @@ struct TodayView: View {
                 $0.start >= shownEnd && (meal == nil || $0.meal?.id != meal?.id) &&
                     ($0.task == nil || meal != nil || resting || $0.task?.id != next?.task?.id)
             }
-            VStack(alignment: .leading, spacing: 0) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(dateLabel(context.date)).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
-                    Text(greeting(at: context.date)).font(.largeTitle.bold())
-                }
-                .padding(.top, 8)
-                Spacer(minLength: 16).frame(maxHeight: 28)
+            ScrollView {
+            HomeColumn(viewport: screen.size.height) {
+                Text(dateLabel(context.date)).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
                 // The card and the next one tucked under it share a fixed space: pulling moves only the
                 // card's bottom edge up, and what it uncovers is the next one.
                 GeometryReader { space in
@@ -93,25 +92,26 @@ struct TodayView: View {
                 }
                 .frame(height: max(0, space.size.height - shown))
                 .matchedTransitionSource(id: FocusZoom.id, in: zoom) { $0.clipShape(RoundedRectangle(cornerRadius: 26)) }
-                // Before the card's own taps, so a pull that starts on a button doesn't press it.
-                .highPriorityGesture(pull, including: after == nil ? .subviews : .all)
+                // Before the card's own taps, so a pull that starts on a button doesn't press it. Once the next
+                // thing shows, pulling scrolls the page instead; a tap on it tucks it back in.
+                .highPriorityGesture(pull, including: after == nil || peeking ? .subviews : .all)
                 }
                 }
-                .frame(minHeight: 270, maxHeight: 420)
                 // How today feels: sliding it re-plans the day to match.
                 MoodBar(level: store.data.mood(now: context.date)) { store.setMood($0) }
-                    .padding(.top, 16)
-                // Room for the round assistant button that sticks up out of the tab bar.
-                Spacer(minLength: 30).frame(maxHeight: 60)
+                weekPlan(at: context.date)
             }
             .padding(.horizontal, 20)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollIndicators(.hidden)
             .background(Color(.systemGroupedBackground))
+        }
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                NavigationLink(destination: SettingsView()) { Label("设置", systemImage: "gearshape") }
+                Button("设置", systemImage: "gearshape", action: openSettings)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu("添加", systemImage: "plus") {
@@ -126,6 +126,41 @@ struct TodayView: View {
         .sheet(item: $event) { EventEditor(event: $0) }
         .sheet(isPresented: $importing) { ImportView() }
         .sheet(item: $planningMeal) { MealPlanEditor(item: $0) }
+    }
+
+    /// This week's plan, to look at. It is ticked off and changed in the calendar, which a tap opens.
+    private func weekPlan(at date: Date) -> some View {
+        Button(action: openWeekPlan) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("本周计划").font(.headline)
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                }
+                ForEach(store.data.planItems(.week, at: date)) { item in
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Circle()
+                            .fill(item.done ? Color(.systemGray3) : CategoryColor.mint.accent)
+                            .frame(width: 8, height: 8)
+                            // Level with the middle of the first line.
+                            .alignmentGuide(.firstTextBaseline) { $0.height / 2 + 6 }
+                        Text(item.text)
+                            .strikethrough(item.done)
+                            .foregroundStyle(item.done ? .secondary : Orbital.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(item.done ? "已完成，\(item.text)" : item.text)
+                }
+            }
+            .font(.body)
+            .multilineTextAlignment(.leading)
+            .padding(.horizontal, 18).padding(.vertical, 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private static let peekEdge: CGFloat = 12, peekOpen: CGFloat = 50
@@ -169,11 +204,14 @@ struct TodayView: View {
     }
 
     /// The same line the timer shows: this session's while one runs, otherwise the next one's.
-    private func confession(at date: Date) -> Confession? {
+    private func confession(at date: Date, for task: WorkTask?) -> Confession? {
         guard showConfession else { return nil }
         if let active = store.data.active { return active.mode == .work ? store.data.confession(active.confessionID) : nil }
-        return store.data.nextConfession(now: date)
+        return store.data.nextConfession(for: task.map(focusTarget)?.id, now: date)
     }
+
+    /// Starting a project starts its current step, so the line is drawn for that step.
+    private func focusTarget(_ task: WorkTask) -> WorkTask { store.data.currentStep(of: task) ?? task }
 
     /// Card color by how tight the schedule is: mint when deadlines are comfortable,
     /// soft amber when they're getting tight, muted coral when work doesn't fit or an exam is near.
@@ -235,7 +273,7 @@ struct TodayView: View {
                     .padding(.top, 6)
                     .accessibilityLabel("上次留给自己：\(last.text)")
             }
-            if let words = confession(at: date) {
+            if let words = confession(at: date, for: task) {
                 Text("「\(words.text)」")
                     .font(.system(.footnote, design: .serif))
                     .foregroundStyle(Orbital.ink.opacity(0.65))
@@ -366,14 +404,6 @@ struct TodayView: View {
         .padding(22)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(CalendarView.sleepTint, in: RoundedRectangle(cornerRadius: 26))
-    }
-
-    private func greeting(at date: Date) -> String {
-        switch Calendar.current.component(.hour, from: date) {
-        case 5..<12: return "早上好，执行官"
-        case 12..<18: return "下午好，执行官"
-        default: return "晚上好，执行官"
-        }
     }
 
     private struct TrailingIconLabelStyle: LabelStyle {
@@ -578,7 +608,72 @@ extension Orbital {
     static let deep = Color(red: 0.09, green: 0.24, blue: 0.18)
 }
 
-/// 状态条: five steps from 非常不想做 to 把挑战给我. Drag or tap; letting go sets it.
+/// The home page from top to bottom: date, card, 状态栏, 本周计划. The card is about
+/// 400 points high and leaves the plan's first line on screen; the rest scrolls.
+private struct HomeColumn: Layout {
+    let viewport: CGFloat
+    private static let gaps: [CGFloat] = [12, 14, 12]
+    /// The plan's heading and first line.
+    private static let planPeek: CGFloat = 84
+    /// Clears the round assistant button that sticks up out of the tab bar.
+    private static let bottom: CGFloat = 38
+
+    private func heights(_ width: CGFloat, _ subviews: Subviews) -> [CGFloat] {
+        var heights = subviews.indices.map { $0 == 1 ? 0 : subviews[$0].sizeThatFits(.init(width: width, height: nil)).height }
+        let others = heights[0] + heights[2] + min(heights[3], Self.planPeek) + Self.gaps.reduce(0, +) + Self.bottom
+        heights[1] = min(420, max(270, viewport - others))
+        return heights
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 0
+        return CGSize(width: width, height: heights(width, subviews).reduce(0, +) + Self.gaps.reduce(0, +) + Self.bottom)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for (index, height) in heights(bounds.width, subviews).enumerated() {
+            subviews[index].place(at: CGPoint(x: bounds.minX, y: y), proposal: .init(width: bounds.width, height: height))
+            y += height + (index < Self.gaps.count ? Self.gaps[index] : 0)
+        }
+    }
+}
+
+/// A drag that starts sideways, with the finger's x in the view. Up and down is left to scrolling the page.
+private struct SidewaysDrag: UIGestureRecognizerRepresentable {
+    let changed: (CGFloat) -> Void
+    /// nil when the drag was taken away.
+    let ended: (CGFloat?) -> Void
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = recognizer as? UIPanGestureRecognizer else { return false }
+            let velocity = pan.velocity(in: pan.view)
+            return abs(velocity.x) > abs(velocity.y)
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        let x = context.converter.localLocation.x
+        switch recognizer.state {
+        case .began, .changed: changed(x)
+        case .ended: ended(x)
+        case .cancelled, .failed: ended(nil)
+        default: break
+        }
+    }
+}
+
+/// 状态栏: five steps from 非常不想做 to 把挑战给我. Drag or tap; letting go sets it.
 struct MoodBar: View {
     let level: Int
     let set: (Int) -> Void
@@ -598,10 +693,13 @@ struct MoodBar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(MoodLog.labels[shown] ?? "正常")
-                .font(.subheadline.weight(.semibold))
-                .contentTransition(.numericText())
-                .animation(.snappy, value: shown)
+            HStack(spacing: 8) {
+                Text("状态栏")
+                Text(MoodLog.labels[shown] ?? "正常")
+                    .contentTransition(.numericText())
+                    .animation(.snappy, value: shown)
+            }
+            .font(.headline)
             GeometryReader { geometry in
                 // One line with five stops: the thumb follows the finger and settles on the nearest.
                 let span = geometry.size.width - Self.thumb
@@ -619,17 +717,16 @@ struct MoodBar: View {
                 }
                 .frame(height: 28)
                 .contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        finger = value.location.x
-                        let new = stop(value.location.x)
-                        if new != dragging { withAnimation(.snappy(duration: 0.25)) { dragging = new } }
-                    }
-                    .onEnded { value in
-                        // Letting go plans today again, on the same level too: there is no other button for it here.
-                        set(stop(value.location.x))
-                        withAnimation(.snappy(duration: 0.25)) { dragging = nil; finger = nil }
-                    })
+                .gesture(SidewaysDrag { x in
+                    finger = x
+                    let new = stop(x)
+                    if new != dragging { withAnimation(.snappy(duration: 0.25)) { dragging = new } }
+                } ended: { x in
+                    // Letting go plans today again, on the same level too: there is no other button for it here.
+                    if let x { set(stop(x)) }
+                    withAnimation(.snappy(duration: 0.25)) { dragging = nil; finger = nil }
+                })
+                .onTapGesture { set(stop($0.x)) }
             }
             .frame(height: 28)
         }
@@ -637,7 +734,7 @@ struct MoodBar: View {
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
         .sensoryFeedback(.selection, trigger: shown)
         .accessibilityElement()
-        .accessibilityLabel("现在的状态")
+        .accessibilityLabel("状态栏")
         .accessibilityValue(MoodLog.labels[level] ?? "正常")
         .accessibilityHint("改了之后会自动重新安排今天")
         .accessibilityAdjustableAction { direction in

@@ -91,6 +91,7 @@ final class ParcelStore: ObservableObject {
         guard canEdit else { return false }
         var copy = data
         edit(&copy)
+        copy.fileCategories()
         do { try copy.recordChanges(from: data, source: source) }
         catch { self.error = error.localizedDescription; return false }
         return save(copy)
@@ -147,7 +148,7 @@ final class ParcelStore: ObservableObject {
                                      title: task?.displayTitle ?? mode.rawValue, mode: mode,
                                      created: now, total: minutes * 60, runningSince: now)
             if mode == .work, UserDefaults.standard.object(forKey: ConfessionRoom.showKey) as? Bool ?? true {
-                let line = $0.drawConfession(now: now)
+                let line = $0.drawConfession(for: task?.id, now: now)
                 $0.active?.confessionID = line
             }
             if let task, let index = $0.tasks.firstIndex(where: { $0.id == task.id }) {
@@ -158,10 +159,14 @@ final class ParcelStore: ObservableObject {
 
     /// Daily upkeep: deletes 想做 past their expiry and refreshes meal and event reminders.
     func tidy(now: Date = .now) {
+        // Filing would save a file, and a phone with a file counts as set up: the welcome pages would not come back.
+        guard !welcoming else { return }
         updateEventAlerts()
         let expired = data.expiredWishes(now: now)
         if canEdit, !expired.isEmpty || data.deletions?.contains(where: { $0.archived != nil && now.timeIntervalSince($0.deletedAt) >= 30 * 86400 }) == true {
             change(source: .system) { data in for id in expired { data.removeTask(id, withSubtasks: true) } }
+        } else if canEdit, data.needsFiling {
+            change(source: .system) { $0.fileCategories() }
         } else {
             updateMealNotifications()
         }
@@ -355,7 +360,8 @@ extension ParcelStore {
     private static let ownerKey = "parcel.account.owner"
     /// Private to a person but kept outside `ParcelData`.
     private static let personalKeys = [InboxNote.key, "shareMealPlansAI", ManualView.shareKey, "syncLifeRecords", AIConsent.key,
-                                       AssistantPreferences.key, FocusGoal.key, ConfessionRoom.nameKey, ConfessionRoom.iconKey]
+                                       AssistantPreferences.key, FocusGoal.key, ConfessionRoom.nameKey, ConfessionRoom.iconKey,
+                                       "parcel.tasks.scope", "parcel.tasks.hidden"]
 
     var owner: UUID? { UserDefaults.standard.string(forKey: Self.ownerKey).flatMap(UUID.init(uuidString:)) }
 

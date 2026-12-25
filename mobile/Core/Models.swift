@@ -59,6 +59,20 @@ enum CategoryColor: String, Codable, CaseIterable {
     }
 }
 
+/// How close a deadline is, in calendar days; the task list colours the date by it.
+enum DueUrgency: Equatable {
+    /// More than a week away, within a week, within three days, past.
+    case far, week, soon, overdue
+
+    init(due: Date, now: Date = .now, calendar: Calendar = .current) {
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: due)).day ?? 0
+        if due < now { self = .overdue }
+        else if days <= 3 { self = .soon }
+        else if days <= 7 { self = .week }
+        else { self = .far }
+    }
+}
+
 struct WorkTask: ParcelRecord {
     var createdAt = Date()
     var updatedAt = Date()
@@ -95,8 +109,12 @@ struct WorkTask: ParcelRecord {
     /// 给下一次的自己: where to pick up next time, written during a rest. Kept on first-level tasks.
     var nextStep: String?
     var nextStepAt: Date?
-    /// Place among its siblings, set by dragging steps in the list; nil until they are first dragged.
+    /// Place among its siblings (steps of a project, or first-level tasks of a 大类), set by dragging; nil until then.
     var order: Int?
+    /// 这次真的要去: scheduled even though its 大类 isn't (`CategoryInfo.planned`).
+    var pinned: Bool?
+    /// When a 打卡 or 记次数 task was done, oldest first.
+    var checks: [Date]?
 
     static let nextStepLimit = 300
 
@@ -423,6 +441,10 @@ struct ParcelData: Codable, Equatable {
     var mood: MoodLog?
     /// 忏悔室: short lines from the user's lower and bolder moments. On this device and in backups only, never synced or sent to AI.
     var confessions: [Confession]?
+    /// The task page's lists, and every 大类 with its settings, both in display order. On this device and in backups
+    /// only. Nil until `fileCategories` first runs.
+    var lists: [CategoryList]?
+    var categories: [CategoryInfo]?
 
     static let manualLimit = 800
 
@@ -680,7 +702,7 @@ struct ParcelData: Codable, Equatable {
     /// or given a 给下一次的自己 note. A project with one started step stays whole.
     func unstartedTasks() -> [UUID] {
         var touched = Set<UUID>()
-        for task in tasks where task.status != .pending || task.nextStep != nil { touched.insert(task.id) }
+        for task in tasks where task.status != .pending || task.nextStep != nil || task.checks?.isEmpty == false { touched.insert(task.id) }
         for record in records {
             if let id = record.taskID { touched.insert(id) }
             if let id = record.projectID { touched.insert(id) }
@@ -715,6 +737,8 @@ struct ParcelData: Codable, Equatable {
         guard settings.wishExpiryDays >= 0 else { return [] }
         return tasks.filter { task in
             guard task.isOptional == true, task.parentTaskID == nil, !isDone(task), active?.taskID != task.id,
+                  // 种草 and habits are kept until the user removes them.
+                  isPlanned(task), task.pinned != true,
                   !subtasks(of: task).contains(where: { $0.id == active?.taskID }), let due = task.due,
                   let cutoff = calendar.date(byAdding: .day, value: settings.wishExpiryDays + 1,
                                              to: Meals.day(of: due, calendar: calendar))
@@ -1136,6 +1160,25 @@ extension ParcelData {
     }
 }
 
+/// What a line or a task is roughly about, from plain keywords on the device. Empty when nothing matches.
+enum Topic: CaseIterable {
+    case pursuit, social, health, home
+
+    private var words: [String] {
+        switch self {
+        case .pursuit: ["学习", "想学", "学会", "学业", "科研", "课程", "上课", "作业", "复习", "考试", "论文", "读书", "看书", "背单词", "英语",
+                        "设计", "画画", "作品", "写作", "编程", "代码", "软件", "开发", "工作", "实习", "求职", "职业", "简历", "面试", "上班"]
+        case .social: ["社交", "朋友", "聚会", "聚餐", "约会", "约饭", "聊天", "见面", "派对", "打电话", "恋爱"]
+        case .health: ["运动", "健身", "跑步", "减肥", "瑜伽", "锻炼", "游泳", "看病", "医院"]
+        case .home: ["家务", "打扫", "洗衣", "洗碗", "收拾", "做饭", "买菜", "倒垃圾"]
+        }
+    }
+
+    static func of(_ text: String) -> Set<Topic> {
+        Set(allCases.filter { topic in topic.words.contains { text.contains($0) } })
+    }
+}
+
 /// One line in 忏悔室, written by the user and shown back to them during a later pomodoro.
 struct Confession: Codable, Identifiable, Equatable {
     static let limit = 30
@@ -1180,9 +1223,23 @@ extension ParcelData {
         return true
     }
 
+    /// What a task is about: its title, its project's and its category.
+    func topics(of taskID: UUID?) -> Set<Topic> {
+        guard let task = tasks.first(where: { $0.id == taskID }) else { return [] }
+        let project = task.parentTaskID.flatMap { id in tasks.first { $0.id == id }?.title }
+        return Topic.of([task.title, project, category(of: task)].compactMap { $0 }.joined(separator: " "))
+    }
+
     /// Draws the line for a new pomodoro and notes that it was shown. The last few shown sit out, so it always changes.
-    mutating func drawConfession(now: Date = .now, using random: inout some RandomNumberGenerator) -> UUID? {
-        let shown = (confessions ?? []).filter { $0.hidden != true }
+    /// A line about something else than the task (「想学设计」 while seeing friends) isn't drawn; when either
+    /// isn't clearly about anything, it may be.
+    mutating func drawConfession(for taskID: UUID? = nil, now: Date = .now, using random: inout some RandomNumberGenerator) -> UUID? {
+        let about = topics(of: taskID)
+        let shown = (confessions ?? []).filter { line in
+            guard line.hidden != true else { return false }
+            let topics = Topic.of(line.text)
+            return about.isEmpty || topics.isEmpty || !about.isDisjoint(with: topics)
+        }
         let resting = Set(shown.filter { $0.lastShown != nil }.sorted { $0.lastShown! > $1.lastShown! }
             .prefix(max(0, min(3, shown.count - 1))).map(\.id))
         let pool = shown.filter { !resting.contains($0.id) }
@@ -1194,16 +1251,16 @@ extension ParcelData {
     }
 
     /// Same hour and same history, same draw: the line on the Today card is the one the next pomodoro shows.
-    mutating func drawConfession(now: Date = .now) -> UUID? {
+    mutating func drawConfession(for taskID: UUID? = nil, now: Date = .now) -> UUID? {
         let last = (confessions ?? []).compactMap(\.lastShown).max()?.timeIntervalSince1970 ?? 0
         var random = SeededRandom(state: UInt64(max(0, now.timeIntervalSince1970 / 3600)) &* 1_000_003 &+ UInt64(max(0, last)))
-        return drawConfession(now: now, using: &random)
+        return drawConfession(for: taskID, now: now, using: &random)
     }
 
     /// The line the next pomodoro would show, without noting it as shown.
-    func nextConfession(now: Date = .now) -> Confession? {
+    func nextConfession(for taskID: UUID? = nil, now: Date = .now) -> Confession? {
         var copy = self
-        return confession(copy.drawConfession(now: now))
+        return confession(copy.drawConfession(for: taskID, now: now))
     }
 
     mutating func creditConfession(_ id: UUID?) {

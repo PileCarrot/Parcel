@@ -23,6 +23,9 @@ struct ParcelApp: App {
     @AppStorage(LaunchView.enabledKey) private var launchEnabled = true
     @State private var tab = Tab.today
     @State private var showingAssistant = false
+    @State private var showingSettings = false
+    @State private var calendarMode = CalendarView.Mode.day
+    @State private var calendarDay = Calendar.current.startOfDay(for: .now)
     @AppStorage(FocusSound.key) private var focusSound = FocusSound.off
 
     private enum Tab { case today, calendar, assistant, tasks, history }
@@ -55,17 +58,23 @@ struct ParcelApp: App {
             NavigationStack {
                 TodayView(start: { zoomFromCard = true; start($0) },
                           resumeFocus: { zoomFromCard = true; showingFocus = true },
-                          zoomSource: { focusZoom = $0 })
+                          zoomSource: { focusZoom = $0 },
+                          openSettings: { showingSettings = true },
+                          openWeekPlan: {
+                              calendarMode = .week
+                              calendarDay = Calendar.current.startOfDay(for: .now)
+                              tab = .calendar
+                          })
             }
                 .tabItem { Label("今日", systemImage: "sun.max") }.tag(Tab.today)
-            NavigationStack { CalendarView(start: { zoomFromCard = false; start($0) }) }
+            NavigationStack { CalendarView(mode: $calendarMode, day: $calendarDay, start: { zoomFromCard = false; start($0) }) }
                 .tabItem { Label("日历", systemImage: "calendar") }.tag(Tab.calendar)
             Color.clear
                 .tabItem { Label { Text("小P") } icon: { Image(uiImage: UIImage()) } }.tag(Tab.assistant)
                 .accessibilityHidden(true)
             NavigationStack { TasksView(start: { zoomFromCard = false; start($0) }) }
                 .tabItem { Label("任务", systemImage: "checklist") }.tag(Tab.tasks)
-            NavigationStack { HistoryView() }
+            NavigationStack { HistoryView(visible: tab == .history) }
                 .tabItem { Label("日志", systemImage: "book") }
                 .tag(Tab.history)
         }
@@ -81,12 +90,13 @@ struct ParcelApp: App {
             .opacity(asksWake || store.welcoming ? 0 : 1)
         }
         .allowsHitTesting(!asksWake && !store.welcoming)
-        .accessibilityHidden(asksWake || store.welcoming)
+        .accessibilityHidden(asksWake || store.welcoming || showingSettings)
     }
 
     var body: some Scene {
         WindowGroup {
             tabs
+            .modifier(SettingsDrawer(showing: $showingSettings))
             .overlay(alignment: .bottom) { NoticeBanner(store: store) }
             // The first open of each day asks for the wake-up time before anything else.
             .overlay {
@@ -179,6 +189,43 @@ struct ParcelApp: App {
         }
         if store.data.active?.taskID == target.id { showingFocus = true }
         else if store.data.active != nil { store.error = "已有任务正在计时，请从今日页返回倒计时" }
+    }
+}
+
+/// Settings opened from the gear at the top left: they push in from that side, the page under them gives way to the
+/// right, and they leave the same way. Like the system's own pushes this still slides with 减弱动态效果 on, unless
+/// 首选交叉淡出过渡效果 is on too.
+private struct SettingsDrawer: ViewModifier {
+    @Binding var showing: Bool
+    @State private var mounted = false
+    /// 0 out of sight on the left, 1 in place.
+    @State private var progress: CGFloat = 0
+    @State private var width: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        let fades = UIAccessibility.prefersCrossFadeTransitions
+        ZStack {
+            content
+                .offset(x: fades ? 0 : progress * width * 0.3)
+                .allowsHitTesting(!showing)
+            if mounted {
+                NavigationStack { SettingsView(close: { showing = false }) }
+                    .offset(x: fades ? 0 : (progress - 1) * width)
+                    .opacity(fades ? progress : 1)
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .task(id: showing) {
+            if showing {
+                // Laid out off screen first: building the page takes a moment, and would swallow the slide.
+                mounted = true
+                try? await Task.sleep(for: .milliseconds(30))
+                guard !Task.isCancelled else { return }
+                withAnimation(.smooth(duration: 0.4)) { progress = 1 }
+            } else if mounted {
+                withAnimation(.smooth(duration: 0.35)) { progress = 0 } completion: { if !showing { mounted = false } }
+            }
+        }
     }
 }
 

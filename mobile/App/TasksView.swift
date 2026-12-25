@@ -1,78 +1,402 @@
 import SwiftUI
 
+/// Tracks the interpolated sidebar progress across animation frames so mid-flight drags catch the live position.
+@MainActor
+private final class SidebarMotion {
+    var progress: CGFloat = 0
+    var dragStart: CGFloat = 0
+}
+
+/// Observes each animation frame's interpolated `progress` without re-evaluating `TasksView`.
+private struct SidebarProgressTracker: ViewModifier, Animatable {
+    var progress: CGFloat
+    let motion: SidebarMotion
+
+    nonisolated var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        motion.progress = progress
+        return content
+    }
+}
+
+/// The sidebar's visible width. A spring caught in flight may swing past its end; the sidebar must not.
+private struct SidebarWidth: ViewModifier, Animatable {
+    var width: CGFloat
+    let least: CGFloat
+    let most: CGFloat
+
+    nonisolated var animatableData: CGFloat {
+        get { width }
+        set { width = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content.frame(width: min(most, max(least, width)), alignment: .leading)
+    }
+}
+
+/// The task page: a narrow strip of lists on the left that slides out to half the screen, and the tasks.
 struct TasksView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var store: ParcelStore
-    @State private var draft: WorkTask?
-    @State private var expanded: Set<UUID> = []
-    @State private var mode = Mode.must
-    /// 必须做 can also be seen as a branch map; 想做 is only a list.
+    @AppStorage("parcel.tasks.scope") private var saved = ""
+    /// Keys of the entries above the lists that the user took out.
+    @AppStorage("parcel.tasks.hidden") private var hidden = ""
+    @State private var open = false
+    @State private var folded = true
+    /// `0` when collapsed to the narrow strip, `1` when expanded to half the screen.
+    @State private var progress: CGFloat = 0
+    @State private var isDragging = false
+    /// Locks the task list to its full width while dragging open from rest, so `List` never reflows mid-drag.
+    @State private var lockFullListWidth = false
+    /// Closing: titles stay on one line until the tasks have their full width back, or a card would grow and shrink.
+    @State private var settling = false
+    /// The cards' narrow style. Closing, it lasts until there is room for the wide one.
+    @State private var compact = false
+    /// The sidebar is only as wide as the strip while at rest, or VoiceOver finds its lines under the tasks.
+    /// Never changed in an animation: the lines would slide sideways.
+    @State private var narrow = true
+    @State private var listOpacity: Double = 1
+    @State private var live = SidebarMotion()
+    @State private var sheet: TaskSheet?
     @State private var showingBranch = false
-    @State private var showingDone = false
     /// Show only tasks with this tag, e.g. 通勤可做 on the way to school.
     @State private var filter: TaskTag?
-    @State private var deleting: WorkTask?
     let start: (WorkTask) -> Void
 
-    /// 必须做 and 想做 (optional tasks) are two lists of the same cards.
-    private enum Mode: String, CaseIterable { case must = "必须做", wish = "想做" }
+    static let strip: CGFloat = 60
+    /// Closing: the 大类 fade for this long, then their lines fold away.
+    static let foldDelay = 0.09
+    private static let sidebarSpring = Spring(duration: 0.30, bounce: 0)
 
-    private var branch: Bool { mode == .must && showingBranch }
+    private var entries: [TaskScope] {
+        let hidden = Set(hidden.split(separator: ",").map(String.init))
+        return TaskScope.fixed.filter { !hidden.contains($0.key) }
+    }
 
-    private var sortedTasks: [WorkTask] {
-        let calendar = Calendar.current
-        return store.data.tasks.sorted { a, b in
-            let dayA = a.due.map { calendar.startOfDay(for: $0) } ?? .distantFuture
-            let dayB = b.due.map { calendar.startOfDay(for: $0) } ?? .distantFuture
-            if dayA != dayB { return dayA < dayB }
-            return a.estimate > b.estimate
+    private func shows(_ entry: TaskScope) -> Binding<Bool> {
+        Binding(get: { entries.contains(entry) }, set: { on in
+            hidden = TaskScope.fixed.filter { $0 == entry ? !on : !entries.contains($0) }.map(\.key).joined(separator: ",")
+        })
+    }
+
+    /// What was open last, else the first list.
+    private var scope: TaskScope {
+        let data = store.data
+        if let scope = TaskScope(saved) {
+            switch scope {
+            case .week, .month, .todo: if entries.contains(scope) { return scope }
+            case .list(let id) where data.lists?.contains { $0.id == id } != true: break
+            case .category(let name) where data.categories?.contains { $0.name == name } != true: break
+            default: return scope
+            }
+        }
+        return data.lists?.first.map { .list($0.id) } ?? .todo
+    }
+
+    private var title: String {
+        switch scope {
+        case .week, .month, .todo: scope.fixedName
+        case .list(let id): store.data.lists?.first { $0.id == id }?.name ?? ""
+        case .category(let name): name
         }
     }
 
     var body: some View {
         Group {
-            if branch { BranchView() } else { list(wishes: mode == .wish) }
+            if showingBranch { BranchView() } else { page }
         }
+        .navigationTitle(showingBranch ? "分支图" : title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if !branch {
+            if !showingBranch {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("已完成", systemImage: "clock.arrow.circlepath") { showingDone = true }
-                }
-                ToolbarItem(placement: .topBarLeading) {
-                    Menu {
-                        Picker("按标签筛选", selection: $filter) {
-                            Text("全部任务").tag(TaskTag?.none)
-                            ForEach(TaskTag.allCases, id: \.self) { Text($0.label).tag(Optional($0)) }
-                        }
-                    } label: {
-                        Label("按标签筛选", systemImage: filter == nil ? "tag" : "tag.fill")
-                    }
+                    Button(open ? "收起列表" : "展开列表", systemImage: "sidebar.left") { setSidebarOpen(!open) }
                 }
             }
-            ToolbarItem(placement: .principal) {
-                Picker("视图", selection: $mode) {
-                    ForEach(Mode.allCases, id: \.self) { Text($0.rawValue) }
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 180)
-            }
-            if mode == .must {
-                ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
                     Button(showingBranch ? "清单" : "分支图",
                            systemImage: showingBranch ? "list.bullet" : "point.3.connected.trianglepath.dotted") {
                         showingBranch.toggle()
                     }
+                    if !showingBranch {
+                        Picker("按标签筛选", selection: $filter) {
+                            Text("全部任务").tag(TaskTag?.none)
+                            ForEach(TaskTag.allCases, id: \.self) { Text($0.label).tag(Optional($0)) }
+                        }
+                        .pickerStyle(.menu)
+                        Menu("左侧显示", systemImage: "sidebar.left") {
+                            ForEach(TaskScope.fixed, id: \.self) { Toggle($0.fixedName, isOn: shows($0)) }
+                        }
+                        .menuActionDismissBehavior(.disabled)
+                        if case .category(let name) = scope {
+                            Button("大类设置", systemImage: "slider.horizontal.3") { sheet = .category(name, list: nil) }
+                        }
+                        if case .list(let id) = scope {
+                            Button("列表设置", systemImage: "slider.horizontal.3") { sheet = .list(id) }
+                        }
+                    }
+                } label: {
+                    Label("更多", systemImage: filter == nil ? "ellipsis.circle" : "tag.fill")
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button("新建任务", systemImage: "plus") {
-                    // 想做 past its deadline gets deleted, so it starts without one.
-                    draft = mode == .wish ? WorkTask(isOptional: true) : WorkTask(due: WorkTask.endOfDay())
-                }
+                Button("新建任务", systemImage: "plus", action: add)
             }
         }
-        .sheet(item: $draft) { TaskEditor(task: $0) }
-        .sheet(isPresented: $showingDone) { DoneTasksView() }
+        .onChange(of: store.data.needsFiling, initial: true) { _, needed in
+            if needed { store.change(source: .system) { $0.fileCategories() } }
+        }
+        .sheet(item: $sheet) { sheet in
+            switch sheet {
+            case .task(let task): TaskEditor(task: task)
+            case .light(let task): LightTaskEditor(task: task)
+            case .category(let name, let list): CategoryEditor(name: name, list: list)
+            case .list(let id): ListEditor(id: id)
+            case .done: DoneTasksView()
+            }
+        }
+    }
+
+    private var page: some View {
+        GeometryReader { geometry in
+            let half = (geometry.size.width / 2).rounded()
+            let travel = max(1, half - Self.strip)
+            let visualProgress = min(1, max(0, progress))
+            let layoutProgress = reduceMotion && !isDragging ? (open ? 1 : 0) : visualProgress
+            let width = Self.strip + travel * layoutProgress
+            let listWidth = lockFullListWidth ? geometry.size.width - Self.strip : geometry.size.width - width
+            HStack(spacing: 0) {
+                TaskSidebar(folded: folded, progress: visualProgress, fullWidth: half, scope: scope, entries: entries,
+                            select: { saved = $0.key }, toggle: { setSidebarOpen(!open) }, sheet: $sheet)
+                    .equatable()
+                    .frame(width: narrow ? Self.strip : half, alignment: .leading)
+                    .modifier(SidebarWidth(width: width, least: Self.strip, most: half))
+                    .clipped()
+                    .overlay(alignment: .trailing) { Divider().ignoresSafeArea(edges: .bottom) }
+                TaskListView(scope: scope, compact: compact && geometry.size.width - half < 270, oneLine: open || settling, filter: filter, clearFilter: { filter = nil },
+                             sheet: $sheet, start: start)
+                    .equatable()
+                    .frame(width: listWidth)
+                    .opacity(listOpacity)
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .leading)
+            .clipped()
+            .modifier(SidebarProgressTracker(progress: visualProgress, motion: live))
+            .gesture(SidePan(liveProgress: { live.progress }, began: {
+                let start = min(1, max(0, live.progress))
+                live.dragStart = start
+                var snap = Transaction()
+                snap.disablesAnimations = true
+                withTransaction(snap) {
+                    isDragging = true
+                    narrow = false
+                    lockFullListWidth = !open && start < 0.02
+                    progress = start
+                    listOpacity = 1
+                }
+            }, changed: { distance in
+                let next = min(1, max(0, live.dragStart + distance / travel))
+                var snap = Transaction()
+                snap.disablesAnimations = true
+                withTransaction(snap) {
+                    progress = next
+                }
+                live.progress = next
+                // Unfold or refold nested rows smoothly with hysteresis so holding mid-drag never oscillates.
+                if folded && next > 0.42 {
+                    withAnimation(reduceMotion ? .easeInOut(duration: 0.18) : .spring(Self.sidebarSpring)) {
+                        folded = false
+                    }
+                } else if !folded && next < 0.28 {
+                    withAnimation(reduceMotion ? .easeInOut(duration: 0.18) : .spring(Self.sidebarSpring)) {
+                        folded = true
+                    }
+                }
+            }, ended: { velocity in
+                let currentWidth = Self.strip + travel * live.progress
+                let projected = currentWidth + velocity * 0.18
+                let wide = projected > (Self.strip + half) / 2
+                setSidebarOpen(wide, velocity: velocity, travel: travel)
+            }))
+        }
+        .background(Color(.systemGroupedBackground))
+    }
+
+    /// Opens or closes the sidebar, carrying finger velocity on drag release or fading when Reduce Motion is on.
+    private func setSidebarOpen(_ target: Bool, velocity: CGFloat = 0, travel: CGFloat = 1) {
+        let changing = open != target || folded != !target
+        if reduceMotion {
+            var snap = Transaction()
+            snap.disablesAnimations = true
+            withTransaction(snap) {
+                isDragging = false
+                lockFullListWidth = false
+                open = target
+                compact = target
+                narrow = !target
+                settling = false
+                folded = !target
+                if changing { listOpacity = 0.25 }
+            }
+            live.progress = target ? 1 : 0
+            withAnimation(.easeInOut(duration: 0.2)) {
+                progress = target ? 1 : 0
+                listOpacity = 1
+            }
+            return
+        }
+
+        let remaining = (target ? 1 : 0) - live.progress
+        let animation: Animation
+        if velocity != 0, abs(remaining) > 0.01, travel > 1 {
+            // Convert pt/s into unit progress/s over the remaining distance; clamp below critical-damping overshoot.
+            let unitVelocity = min(14, max(-6, (velocity / travel) / remaining))
+            animation = .interpolatingSpring(Self.sidebarSpring, initialVelocity: Double(unitVelocity))
+        } else {
+            animation = .spring(Self.sidebarSpring)
+        }
+        var snap = Transaction()
+        snap.disablesAnimations = true
+        withTransaction(snap) { narrow = false }
+        withAnimation(animation) {
+            isDragging = false
+            lockFullListWidth = false
+            open = target
+            settling = !target
+            if target {
+                folded = false
+                compact = true
+            }
+            progress = target ? 1 : 0
+        }
+        guard !target else { return }
+        // Each step checks that nothing opened or caught the sidebar meanwhile; whoever did takes over.
+        Task {
+            try? await Task.sleep(for: .seconds(Self.foldDelay))
+            guard !open, !isDragging else { return }
+            withTransaction(snap) { compact = false }
+            if !folded { withAnimation(.spring(Self.sidebarSpring)) { folded = true } }
+            try? await Task.sleep(for: .seconds(0.4))
+            guard !open, !isDragging, live.progress < 0.01 else { return }
+            withTransaction(snap) { narrow = true }
+            withAnimation(.easeOut(duration: 0.15)) { settling = false }
+        }
+    }
+
+    /// Adds to the open 大类, or the first one of the open list.
+    private func add() {
+        var category: String?
+        switch scope {
+        case .category(let name): category = name
+        case .list(let id): category = store.data.categories?.first { $0.listID == id }?.name
+        default: break
+        }
+        sheet = store.data.newTask(in: category, optional: store.data.wishList.map { scope == .list($0.id) } ?? false)
+    }
+}
+
+enum TaskSheet: Identifiable {
+    case task(WorkTask), light(WorkTask), category(String?, list: UUID?), list(UUID?), done
+
+    var id: String {
+        switch self {
+        case .task(let task), .light(let task): task.id.uuidString
+        case .category(let name, _): "category-" + (name ?? "")
+        case .list(let id): "list-" + (id?.uuidString ?? "")
+        case .done: "done"
+        }
+    }
+}
+
+extension ParcelData {
+    /// The editor for a task: only 番茄钟 tasks need estimates and steps.
+    func editor(for task: WorkTask) -> TaskSheet { type(of: task) == .pomodoro ? .task(task) : .light(task) }
+
+    /// `optional`: added from the 想做 list, whatever the 大类.
+    func newTask(in category: String?, optional: Bool = false) -> TaskSheet {
+        let wish = optional || category.map(isInWishList) == true
+        if let category, info(category).type != .pomodoro || wish && !isInWishList(category) {
+            return .light(WorkTask(category: category, estimate: 2 * settings.work, isOptional: wish ? true : nil, kind: .chore))
+        }
+        // 想做 past its deadline gets deleted, so it starts without one.
+        return .task(WorkTask(category: category, isOptional: wish ? true : nil, due: wish ? nil : WorkTask.endOfDay()))
+    }
+}
+
+/// The tasks of a scope. `Equatable`, so sliding the sidebar only lays it out again.
+struct TaskListView: View, Equatable {
+    @EnvironmentObject private var store: ParcelStore
+    let scope: TaskScope
+    /// Next to the open sidebar: one line of title, and a round start button.
+    let compact: Bool
+    /// No second line of a title and no tags: next to the open sidebar, and while it closes.
+    let oneLine: Bool
+    let filter: TaskTag?
+    let clearFilter: () -> Void
+    @Binding var sheet: TaskSheet?
+    let start: (WorkTask) -> Void
+    @State private var expanded: Set<UUID> = []
+    @State private var deleting: WorkTask?
+    @State private var finishing: WorkTask?
+
+    nonisolated static func == (a: Self, b: Self) -> Bool { a.scope == b.scope && a.compact == b.compact && a.oneLine == b.oneLine && a.filter == b.filter }
+
+    /// Tasks and the steps of open ones, as separate lines, so a task never changes height.
+    private struct Line: Identifiable {
+        let task: WorkTask
+        var project: WorkTask?
+        var id: UUID { task.id }
+    }
+
+    private var isList: Bool {
+        switch scope { case .list, .category: true; default: false }
+    }
+
+    private var isWishes: Bool { store.data.wishList.map { scope == .list($0.id) } ?? false }
+
+    private func lines(_ tasks: [WorkTask]) -> [Line] {
+        tasks.flatMap { task in
+            [Line(task: task)] + (expanded.contains(task.id) ? store.data.steps(of: task).map { Line(task: $0, project: task) } : [])
+        }
+    }
+
+    var body: some View {
+        let tasks = store.data.shown(scope).filter { task in filter.map { store.data.matches(task, tag: $0) } ?? true }
+        let lines = lines(tasks)
+        List {
+            if let filter {
+                HStack {
+                    Label(compact ? filter.label : "只看「\(filter.label)」", systemImage: "tag.fill").lineLimit(1)
+                    Spacer()
+                    Button("看全部", action: clearFilter)
+                }
+                .font(.subheadline)
+                .modifier(PlainRow())
+            }
+            ForEach(lines) { line in
+                Group {
+                    if let project = line.project { stepLine(line.task, of: project) } else { taskLine(line.task) }
+                }
+                .moveDisabled(line.project == nil && !isList)
+            }
+            // Long-press and drag: a task on its page, a step inside its project.
+            .onMove { source, destination in move(lines, from: source, to: destination) }
+            if tasks.isEmpty { empty.modifier(PlainRow()) }
+            if isWishes, !tasks.isEmpty, let wishFooter {
+                Text(wishFooter).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 6).modifier(PlainRow())
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .environment(\.defaultMinListRowHeight, 10)
+        .contentMargins(.top, 8, for: .scrollContent)
+        .contentMargins(.bottom, 40, for: .scrollContent)
         .confirmationDialog(deleting.map { "删除「\($0.title)」？" } ?? "", isPresented: Binding(
             get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible, presenting: deleting) { task in
             if store.data.subtasks(of: task).isEmpty {
@@ -84,119 +408,98 @@ struct TasksView: View {
         } message: { task in
             if !store.data.subtasks(of: task).isEmpty { Text("留下的步骤会变成单独的任务。") }
         }
+        .confirmationDialog(finishing.map { "「\($0.title)」还有没做完的步骤" } ?? "", isPresented: Binding(
+            get: { finishing != nil }, set: { if !$0 { finishing = nil } }), titleVisibility: .visible, presenting: finishing) { task in
+            Button("全部算完成") { withAnimation { _ = store.change { $0.setDone(task.id, true) } } }
+        }
     }
 
-    private func list(wishes: Bool) -> some View {
-        // Finished tasks sink to the bottom in gray and leave the list a day later (see 已完成).
-        let now = Date()
-        let roots = sortedTasks.filter { task in
-            task.parentTaskID == nil && (task.isOptional == true) == wishes
-                && filter.map { store.data.matches(task, tag: $0) } ?? true
-        }
-        let open = roots.filter { !store.data.isDone($0) }
-        let finished = roots.compactMap { task in store.data.doneAt(task).map { (task, $0) } }
-            .filter { now.timeIntervalSince($0.1) < 86400 }
-            .sorted { $0.1 > $1.1 }.map(\.0)
-        return List {
-            if let filter {
-                HStack {
-                    Label("只看「\(filter.label)」", systemImage: "tag.fill").font(.subheadline)
-                    Spacer()
-                    Button("看全部") { self.filter = nil }.font(.subheadline)
-                }
-                .listRowBackground(Color.clear)
-            }
-            ForEach(open + finished) { task in
-                let steps = store.data.steps(of: task)
-                let isOpen = expanded.contains(task.id)
-                let done = store.data.isDone(task)
-                VStack(alignment: .leading, spacing: 12) {
-                    taskRow(task, done: done)
-                    if !steps.isEmpty {
-                        Button {
-                            // Toggle without animation: rows appear and disappear in place.
-                            var transaction = Transaction()
-                            transaction.disablesAnimations = true
-                            withTransaction(transaction) {
-                                if isOpen { expanded.remove(task.id) } else { expanded.insert(task.id) }
-                            }
-                        } label: {
-                            HStack {
-                                Text("步骤 · \(steps.filter { $0.status == .done }.count)/\(steps.count)")
-                                Spacer()
-                                Image(systemName: isOpen ? "chevron.down" : "chevron.right")
-                                    .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-                            }
-                            .font(.subheadline)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityValue(isOpen ? "已展开" : "已收起")
-                    }
-                }
-                .padding(.vertical, 4)
-                .modifier(Finished(done: done))
-                .swipeActions(edge: .leading) { doneButton(task, done: done) }
-                .swipeActions(edge: .trailing, allowsFullSwipe: false) { editButtons(task) }
-                // Subtasks are list rows of their own, so the parent row never changes height.
-                if isOpen {
-                    ForEach(steps) { step in
-                        stepRow(step, done: step.status == .done)
-                            .padding(.leading, 16)
-                            .overlay(alignment: .leading) {
-                                Rectangle().fill(colour(of: task).accent).frame(width: 3).padding(.vertical, 2)
-                            }
-                            .modifier(Finished(done: step.status == .done))
-                            .swipeActions(edge: .leading) { doneButton(step, done: step.status == .done) }
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) { editButtons(step) }
-                    }
-                    // Long-press a step and drag it to another place.
-                    .onMove { source, destination in
-                        var kept = true
-                        store.change { kept = $0.moveSteps(of: task, from: source, to: destination) }
-                        if !kept { store.notice = "有前置步骤，只能排在它后面" }
-                    }
-                }
-            }
-            if open.isEmpty && finished.isEmpty {
-                if let filter {
-                    ContentUnavailableView("没有「\(filter.label)」的任务", systemImage: "tag",
-                                           description: Text("在任务详情的「更多设置」里可以加标签。"))
-                } else if wishes {
-                    ContentUnavailableView("还没有想做的事", systemImage: "sparkles",
-                                           description: Text("想看的电影、想画的画、想去的地方，都可以放这里。每天 \(Self.clock(store.data.settings.wishFrom))–\(Self.clock(store.data.settings.wishUntil)) 排进日程。"))
-                } else {
-                    ContentUnavailableView("暂无任务", systemImage: "checklist")
-                }
-            }
-            if wishes && !open.isEmpty {
-                Text(wishFooter).font(.caption).foregroundStyle(.secondary).listRowBackground(Color.clear)
+    @ViewBuilder private var empty: some View {
+        if let filter {
+            ContentUnavailableView("没有「\(filter.label)」的任务", systemImage: "tag",
+                                   description: Text("在任务详情的「更多设置」里可以加标签。"))
+        } else {
+            switch scope {
+            case .list(let id) where store.data.categories?.contains { $0.listID == id } != true: ContentUnavailableView("这个列表还没有大类", systemImage: "tray", description: Text("往右滑出列表，长按一个大类拖到它下面，或者新增一个。"))
+            case .week, .month: ContentUnavailableView("\(scope.fixedName)没有安排", systemImage: "sun.max")
+            default: ContentUnavailableView("暂无任务", systemImage: "checklist")
             }
         }
     }
 
-    private var wishFooter: String {
-        let settings = store.data.settings
-        let expiry = switch settings.wishExpiryDays {
-        case -1: "逾期后不会自动删除。"
-        case 0: "逾期当天结束时自动删除。"
-        case 1: "逾期第二天结束时自动删除。"
-        default: "逾期 \(settings.wishExpiryDays) 天后自动删除。"
+    /// Only what the user must know: some of these get deleted.
+    private var wishFooter: String? {
+        switch store.data.settings.wishExpiryDays {
+        case -1: nil
+        case 0: "有截止日期的，逾期当天结束时自动删除。"
+        case 1: "有截止日期的，逾期第二天结束时自动删除。"
+        case let days: "有截止日期的，逾期 \(days) 天后自动删除。"
         }
-        return "每天 \(Self.clock(settings.wishFrom))–\(Self.clock(settings.wishUntil)) 排进日程；必须做的截止时间紧张时先让给必须做。" + expiry
+    }
+
+    private func move(_ lines: [Line], from source: IndexSet, to destination: Int) {
+        guard let from = source.first, lines.indices.contains(from) else { return }
+        let line = lines[from]
+        if let project = line.project {
+            guard let first = lines.firstIndex(where: { $0.project?.id == project.id }) else { return }
+            let count = lines.filter { $0.project?.id == project.id }.count
+            var kept = true
+            store.change { kept = $0.moveSteps(of: project, from: [from - first], to: min(count, max(0, destination - first))) }
+            if !kept { store.notice = "有前置步骤，只能排在它后面" }
+        } else {
+            let ids = lines.filter { $0.project == nil }.map(\.id)
+            let place = lines[..<destination].filter { $0.project == nil }.count
+            store.change { $0.moveTask(line.id, in: ids, to: place) }
+        }
     }
 
     private func colour(of task: WorkTask) -> CategoryColor {
         store.data.settings.color(for: store.data.category(of: task))
     }
 
-    static func clock(_ minutes: Int) -> String { String(format: "%02d:%02d", minutes / 60 % 24, minutes % 60) }
+    // MARK: Lines
 
-    private func doneButton(_ task: WorkTask, done: Bool) -> some View {
-        Button(done ? "未完成" : "完成", systemImage: done ? "arrow.uturn.backward" : "checkmark") {
-            store.change { $0.setDone(task.id, !done) }
+    private func taskLine(_ task: WorkTask) -> some View {
+        let done = store.data.isDone(task)
+        let type = store.data.type(of: task)
+        return Group {
+            switch type {
+            case .pomodoro: pomodoroRow(task, done: done)
+            case .checkIn: checkInRow(task)
+            case .count: countRow(task)
+            case .saved: savedRow(task)
+            }
         }
-        .tint(done ? .gray : Orbital.mint)
+        .padding(.vertical, 12).padding(.horizontal, compact ? 10 : 14)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+        .modifier(Finished(done: done))
+        .modifier(PlainRow())
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            editButtons(task)
+            if type == .count, task.checks?.isEmpty == false {
+                Button("撤回一次", systemImage: "arrow.uturn.backward") { store.change { $0.removeLastCheck(task.id) } }.tint(.gray)
+            }
+        }
+    }
+
+    private func stepLine(_ step: WorkTask, of project: WorkTask) -> some View {
+        let done = step.status == .done
+        return stepRow(step, done: done)
+            .padding(.vertical, 6).padding(.leading, 14).padding(.trailing, compact ? 8 : 12)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(alignment: .leading) {
+                Capsule().fill(colour(of: project).accent).frame(width: 3).padding(.vertical, 8).padding(.leading, 5)
+            }
+            .padding(.leading, compact ? 8 : 20)
+            .modifier(Finished(done: done))
+            .modifier(PlainRow())
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                editButtons(step)
+                Button(done ? "未完成" : "完成", systemImage: done ? "arrow.uturn.backward" : "checkmark") {
+                    store.change { $0.setDone(step.id, !done) }
+                }
+                .tint(done ? .gray : Orbital.mint)
+            }
     }
 
     @ViewBuilder private func editButtons(_ task: WorkTask) -> some View {
@@ -205,8 +508,10 @@ struct TasksView: View {
             if timing { store.error = "正在计时，先结束再删除" } else { deleting = task }
         }
         .tint(.red)
-        Button("编辑", systemImage: "pencil") { draft = task }.tint(Orbital.orange)
+        Button("编辑", systemImage: "pencil") { edit(task) }.tint(Orbital.orange)
     }
+
+    private func edit(_ task: WorkTask) { sheet = store.data.editor(for: task) }
 
     /// A step was tapped: straight to its timer.
     private func tapped(_ step: WorkTask, done: Bool) {
@@ -216,46 +521,179 @@ struct TasksView: View {
         else { start(step) }
     }
 
-    /// A first-level task: progress bar over all its steps, and the one start button.
-    private func taskRow(_ task: WorkTask, done: Bool) -> some View {
+    private func circle(_ task: WorkTask, filled: Bool, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: filled ? "checkmark.circle.fill" : "circle")
+                .font(.title3).foregroundStyle(colour(of: task).accent)
+                .frame(width: 30, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(filled ? .isSelected : [])
+    }
+
+    /// Title and a line under it; tapping opens the task.
+    private func words<Detail: View>(_ task: WorkTask, @ViewBuilder detail: () -> Detail) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(task.title).font(compact ? .subheadline.weight(.semibold) : .headline).lineLimit(oneLine ? 1 : 2)
+            detail()
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
+        .onTapGesture { edit(task) }
+        .accessibilityAddTraits(.isButton)
+    }
+
+    /// Which 大类 a task is from, where the page mixes them.
+    private func origin(_ task: WorkTask) -> String { isList ? "" : (task.category ?? TaskCategory.unsorted) + " · " }
+
+    private func pomodoroRow(_ task: WorkTask, done: Bool) -> some View {
         let planned = store.data.plannedPomodoros(for: task)
-        let hasSteps = !store.data.subtasks(of: task).isEmpty
-        let canStart = hasSteps ? store.data.currentStep(of: task) != nil
+        let steps = store.data.steps(of: task)
+        let progress = store.data.progress(of: task)
+        let canStart = !steps.isEmpty ? store.data.currentStep(of: task) != nil
             : store.data.remaining(task) > 0 && !store.isBlocked(task)
-        return HStack {
-            VStack(alignment: .leading, spacing: 6) {
-                let progress = store.data.progress(of: task)
-                Text(task.displayTitle).font(.headline)
-                TagChips(tags: task.sortedTags)
-                if let due = task.due {
-                    Text("截止 \(due.formatted(.dateTime.year().month().day().locale(Locale(identifier: "zh_CN"))))")
-                        .font(.caption).foregroundStyle(Orbital.orange)
+        let isOpen = expanded.contains(task.id)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: compact ? 4 : 8) {
+                circle(task, filled: done, label: done ? "标成未完成" : "完成") {
+                    if !done && steps.contains(where: { $0.status != .done }) { finishing = task }
+                    else { withAnimation { _ = store.change { $0.setDone(task.id, !done) } } }
                 }
-                GeometryReader { geometry in
-                    Capsule().fill(Orbital.ink.opacity(0.13))
-                        .overlay(alignment: .leading) {
-                            Capsule().fill(colour(of: task).accent).frame(width: geometry.size.width * progress)
+                words(task) {
+                    if !oneLine { TagChips(tags: task.sortedTags).transition(.opacity) }
+                    if let due = store.data.nextDue(of: task) {
+                        // Pieces of their own: the date slides over instead of blending into a longer text.
+                        HStack(spacing: 0) {
+                            if !compact { Text("截止 ").fixedSize().transition(.wideOnly) }
+                            Text(due.formatted(.dateTime.month().day().weekday().locale(Locale(identifier: "zh_CN")))).layoutPriority(1)
+                            if !compact && !isList { Text(" · " + (task.category ?? TaskCategory.unsorted)).transition(.wideOnly) }
                         }
+                        .font(.caption).foregroundStyle(DueUrgency(due: due).color).lineLimit(1)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("截止 " + due.formatted(.dateTime.month().day().weekday().locale(Locale(identifier: "zh_CN"))))
+                    } else if !isList {
+                        Text(task.category ?? TaskCategory.unsorted).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
                 }
-                    .frame(height: 8)
-                    .accessibilityElement()
-                    .accessibilityValue(progress.formatted(.percent.precision(.fractionLength(0))))
-                    .accessibilityLabel("番茄进度")
-                Text("\(store.data.pomodoroCount(for: task)) / \(planned) 个番茄")
-                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                if !done {
+                    Button { start(task) } label: {
+                        ZStack {
+                            if !compact {
+                                Text("开始").font(.subheadline.weight(.semibold)).padding(.horizontal, 14)
+                                    .fixedSize().transition(.wideOnly)
+                            }
+                            Image(systemName: "play.fill").font(.footnote)
+                                .opacity(compact ? 1 : 0).animation(.easeOut(duration: 0.1), value: compact)
+                        }
+                        .frame(minWidth: 34, minHeight: compact ? 34 : 36)
+                        .frame(width: compact ? 34 : nil, height: compact ? 34 : 36)
+                        .background(Orbital.orange)
+                        .clipShape(RoundedRectangle(cornerRadius: compact ? 17 : 8))
+                    }
+                    .buttonStyle(.plain).foregroundStyle(.white)
+                    .opacity(canStart ? 1 : 0.35).disabled(!canStart)
+                    .accessibilityLabel("开始")
+                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .onTapGesture { draft = task }
-            .accessibilityAction(named: Text("编辑任务")) { draft = task }
-            if done {
-                Image(systemName: "checkmark.circle.fill").font(.title2).foregroundStyle(.secondary)
-                    .accessibilityLabel("已完成")
-            } else {
-                Button("开始") { start(task) }
-                    .buttonStyle(.borderedProminent).tint(Orbital.orange).foregroundStyle(.white)
-                    .disabled(!canStart)
+            HStack(spacing: 8) {
+                Capsule().fill(Orbital.ink.opacity(0.13)).frame(height: 8)
+                    .overlay(alignment: .leading) {
+                        GeometryReader { Capsule().fill(colour(of: task).accent).frame(width: $0.size.width * progress) }
+                    }
+                HStack(spacing: 0) {
+                    Text("\(store.data.pomodoroCount(for: task)) / \(planned)")
+                    if !compact { Text(" 个番茄").transition(.wideOnly) }
+                }
+                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                // Never wraps on the way, or the card would grow and shrink again.
+                .lineLimit(1).fixedSize()
             }
+            .padding(.leading, compact ? 34 : 38)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("番茄进度")
+            .accessibilityValue(progress.formatted(.percent.precision(.fractionLength(0))))
+            if !steps.isEmpty {
+                Button {
+                    // Toggle without animation: rows appear and disappear in place.
+                    var transaction = Transaction()
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        if isOpen { expanded.remove(task.id) } else { expanded.insert(task.id) }
+                    }
+                } label: {
+                    HStack {
+                        Text("步骤 · \(steps.filter { $0.status == .done }.count)/\(steps.count)")
+                        Spacer()
+                        Image(systemName: isOpen ? "chevron.down" : "chevron.right")
+                            .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                    }
+                    .font(.subheadline)
+                    .frame(minHeight: 32)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.leading, compact ? 34 : 38)
+                .accessibilityValue(isOpen ? "已展开" : "已收起")
+            }
+        }
+    }
+
+    /// 打卡: tap the circle once a day. No bar, and nothing about days missed.
+    private func checkInRow(_ task: WorkTask) -> some View {
+        let today = task.isChecked(on: Meals.day(of: .now, calendar: .current))
+        return HStack(spacing: compact ? 4 : 8) {
+            circle(task, filled: today, label: today ? "取消今天的打卡" : "今天打卡") {
+                withAnimation { _ = store.change { $0.toggleCheck(task.id) } }
+            }
+            .sensoryFeedback(.success, trigger: today) { _, new in new }
+            words(task) {
+                Text(origin(task) + "这周 \(task.checkCount(in: .weekOfYear)) 次").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+    }
+
+    private func countRow(_ task: WorkTask) -> some View {
+        let last = task.checks?.last.map { date in
+            let day = Meals.day(of: date, calendar: .current), today = Meals.day(of: .now, calendar: .current)
+            return day == today ? "上次今天" : "上次 " + day.formatted(.dateTime.month().day().locale(Locale(identifier: "zh_CN")))
+        }
+        return HStack(spacing: compact ? 4 : 8) {
+            words(task) {
+                Text(origin(task) + "这个月 \(task.checkCount(in: .month)) 次" + (compact ? "" : last.map { " · " + $0 } ?? ""))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .padding(.leading, 6)
+            Button { withAnimation { _ = store.change { $0.addCheck(task.id) } } } label: {
+                ZStack {
+                    if !compact {
+                        Text("记一次").font(.subheadline.weight(.semibold)).padding(.horizontal, 14)
+                            .fixedSize().transition(.wideOnly)
+                    }
+                    Image(systemName: "plus").font(.footnote.weight(.bold))
+                        .opacity(compact ? 1 : 0).animation(.easeOut(duration: 0.1), value: compact)
+                }
+                .frame(minWidth: 34, minHeight: compact ? 34 : 36)
+                .frame(width: compact ? 34 : nil, height: compact ? 34 : 36)
+                .background(Orbital.mint)
+                .clipShape(RoundedRectangle(cornerRadius: compact ? 17 : 8))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("记一次")
+            .sensoryFeedback(.success, trigger: task.checks?.count ?? 0) { $1 > $0 }
+        }
+    }
+
+    /// 收藏: opens its description, nothing to time.
+    private func savedRow(_ task: WorkTask) -> some View {
+        let note = task.notes.split(whereSeparator: \.isNewline).first.map(String.init) ?? "还没写描述"
+        return HStack(spacing: 6) {
+            words(task) {
+                Text(origin(task) + (task.pinned == true ? "要去 · " : "") + note)
+                    .font(.caption).foregroundStyle(task.pinned == true ? Orbital.orange : .secondary).lineLimit(1)
+            }
+            .padding(.leading, 6)
+            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
         }
     }
 
@@ -265,8 +703,8 @@ struct TasksView: View {
         let progress = store.data.progress(of: step)
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(step.title).font(.body)
-                TagChips(tags: step.sortedTags)
+                Text(step.title).font(compact ? .subheadline : .body).lineLimit(oneLine ? 1 : 3)
+                if !oneLine { TagChips(tags: step.sortedTags).transition(.opacity) }
                 if !done && store.isBlocked(step) {
                     Text("等前置步骤").font(.caption).foregroundStyle(.secondary)
                 }
@@ -293,7 +731,34 @@ struct TasksView: View {
         .onTapGesture { tapped(step, done: done) }
         .accessibilityAddTraits(.isButton)
         .accessibilityHint("开始这一步的番茄钟")
-        .accessibilityAction(named: Text("编辑任务")) { draft = step }
+        .accessibilityAction(named: Text("编辑任务")) { edit(step) }
+    }
+}
+
+private extension DueUrgency {
+    /// Dark enough to read as small text on white.
+    var color: Color {
+        switch self {
+        case .far: Color(red: 0.16, green: 0.55, blue: 0.34)
+        case .week: Color(red: 0.72, green: 0.52, blue: 0.0)
+        case .soon: Color(red: 0.88, green: 0.20, blue: 0.18)
+        case .overdue: Color(red: 0.50, green: 0.08, blue: 0.10)
+        }
+    }
+}
+
+private extension AnyTransition {
+    /// Words only the wide card has: gone at once, never on top of what replaces them.
+    static var wideOnly: AnyTransition { .asymmetric(insertion: .identity, removal: .opacity.animation(.easeOut(duration: 0.05))) }
+}
+
+/// A list row that draws its own card.
+private struct PlainRow: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12))
     }
 }
 
@@ -387,7 +852,7 @@ struct TaskEditor: View {
     }
 
     private var categories: [String] {
-        let custom = Set(store.data.tasks.compactMap(\.category) + [task.category].compactMap { $0 })
+        let custom = Set(store.data.tasks.compactMap(\.category) + (store.data.categories ?? []).map(\.name) + [task.category].compactMap { $0 })
             .subtracting(TaskCategory.defaults)
         return TaskCategory.defaults + custom.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
@@ -488,7 +953,8 @@ struct TaskEditor: View {
                 }
                 if store.data.tasks.contains(where: { $0.id == task.id }) {
                     Section {
-                        if task.parentTaskID == nil {
+                        // Everything in the 想做 list is optional; to change that, change its 大类.
+                        if task.parentTaskID == nil, !store.data.isInWishList(task.category) {
                             Button(task.isOptional == true ? "移到必须做" : "移到想做",
                                    systemImage: task.isOptional == true ? "checklist" : "sparkles") {
                                 task.isOptional = task.isOptional == true ? nil : true
@@ -530,6 +996,7 @@ struct TaskEditor: View {
     private func save() {
         if let locked { task.category = locked }
         guard task.category != nil else { return }
+        task.isOptional = store.data.optional(for: task, was: store.data.tasks.first { $0.id == task.id })
         task.estimate = task.plannedPomodoros(work: store.data.settings.work) * store.data.settings.work
         task.completedAt = task.status == .done ? task.completedAt ?? .now : nil
         if let parentID = task.parentTaskID, store.data.active?.taskID == parentID {

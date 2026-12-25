@@ -75,14 +75,14 @@ struct PlanEntry: Identifiable {
 /// Day view laid out by the hour, with a week strip to move between days.
 struct CalendarView: View {
     @EnvironmentObject private var store: ParcelStore
-    @State private var day = Calendar.current.startOfDay(for: .now)
+    @Binding var mode: Mode
+    @Binding var day: Date
     @State private var task: WorkTask?
     @State private var event: FixedEvent?
     @State private var importing = false
     @State private var block: PlanBlock?
     @State private var meal: Meals.Item?
     @State private var planning: Meals.Item?
-    @State private var mode = Mode.day
     let start: (WorkTask) -> Void
 
     enum Mode: String, CaseIterable { case day = "日", week = "周", month = "月", goals = "年" }
