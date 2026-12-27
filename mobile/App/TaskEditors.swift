@@ -4,6 +4,8 @@ import SwiftUI
 struct TaskEditor: View {
     @EnvironmentObject private var store: ParcelStore
     @State var task: WorkTask
+    /// Where a 大类 made here goes while the task has none.
+    var list: UUID?
     /// After a new task is saved. Without it, a notice says where the task went.
     var added: ((WorkTask) -> Void)?
     /// Both remembered, or the form would change its layout while closing after a save.
@@ -39,7 +41,7 @@ struct TaskEditor: View {
             if let madeCategory { task.category = madeCategory }
             madeCategory = nil
         }) {
-            CategoryEditor(name: nil, list: task.category.flatMap { store.data.info($0).listID }, saved: { madeCategory = $0 })
+            CategoryEditor(name: nil, list: task.category.map { store.data.info($0).listID } ?? list, saved: { madeCategory = $0 })
         }
     }
 
