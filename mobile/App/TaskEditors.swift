@@ -1,17 +1,89 @@
 import SwiftUI
 
-/// 打卡, 记次数 and 收藏: a name and a description. No estimates, no steps.
+/// Adds a task or opens one. The form goes by the type of its 大类; while adding, it changes along with the 大类.
+struct TaskEditor: View {
+    @EnvironmentObject private var store: ParcelStore
+    @State var task: WorkTask
+    /// After a new task is saved. Without it, a notice says where the task went.
+    var added: ((WorkTask) -> Void)?
+    /// Both remembered, or the form would change its layout while closing after a save.
+    @State private var openedNew: Bool?
+    @State private var openedLight: Bool?
+    /// The deadline a new task starts out with, and whether its 大类 or project had it taken off.
+    @State private var firstDue: Date?
+    @State private var held = false
+    @State private var addingCategory = false
+    @State private var madeCategory: String?
+
+    private var isNew: Bool { openedNew ?? !store.data.tasks.contains { $0.id == task.id } }
+    private var light: Bool { openedLight ?? (isNew ? store.data.isLight(task) : store.data.type(of: task) != .pomodoro) }
+
+    var body: some View {
+        ZStack {
+            if light {
+                LightTaskEditor(task: $task, isNew: isNew, addCategory: { addingCategory = true }, saved: saved)
+            } else {
+                FullTaskEditor(task: $task, isNew: isNew, addCategory: { addingCategory = true }, saved: saved)
+            }
+        }
+        .onAppear {
+            guard openedNew == nil else { return }
+            (openedNew, openedLight) = (isNew, light)
+            firstDue = task.due ?? WorkTask.endOfDay()
+            held = task.due == nil
+        }
+        .onChange(of: task.category) { refile() }
+        .onChange(of: task.parentTaskID) { refile() }
+        .sheet(isPresented: $addingCategory, onDismiss: {
+            // Only now: the form behind may change to another type.
+            if let madeCategory { task.category = madeCategory }
+            madeCategory = nil
+        }) {
+            CategoryEditor(name: nil, list: task.category.flatMap { store.data.info($0).listID }, saved: { madeCategory = $0 })
+        }
+    }
+
+    private func refile() {
+        guard isNew, let firstDue, !store.data.tasks.contains(where: { $0.id == task.id }) else { return }
+        store.data.refile(&task, wasLight: light, due: firstDue, held: &held)
+        openedLight = store.data.isLight(task)
+    }
+
+    private func saved() {
+        guard isNew else { return }
+        if let added { added(task) } else { store.notice = "已添加到 " + store.data.place(of: task) }
+    }
+}
+
+/// The 大类 by list, and a way to add one.
+struct CategoryPicker: View {
+    @EnvironmentObject private var store: ParcelStore
+    @Binding var selection: String?
+    let add: () -> Void
+
+    var body: some View {
+        Picker("大类", selection: $selection) {
+            if selection == nil { Text("请选择").tag(String?.none) }
+            ForEach(store.data.categoryGroups(current: selection), id: \.names) { group in
+                Section(group.list) { ForEach(group.names, id: \.self) { Text($0).tag(Optional($0)) } }
+            }
+        }
+        Button("新增大类", systemImage: "plus", action: add)
+    }
+}
+
+/// 打卡, 记次数 and 收藏: a name and a description. No estimates, no steps. Opened through `TaskEditor`.
 struct LightTaskEditor: View {
     @EnvironmentObject private var store: ParcelStore
     @Environment(\.dismiss) private var dismiss
-    @State var task: WorkTask
+    @Binding var task: WorkTask
+    let isNew: Bool
+    let addCategory: () -> Void
+    let saved: () -> Void
     @State private var deleting = false
     @State private var more = false
-    @State private var openedNew: Bool?
     @FocusState private var naming: Bool
 
-    /// Remembered from when it opened, or the form would change its layout while closing after a save.
-    private var isNew: Bool { openedNew ?? !store.data.tasks.contains { $0.id == task.id } }
     private var type: CategoryType { store.data.type(of: task) }
     private var incomplete: Bool { task.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -70,9 +142,7 @@ struct LightTaskEditor: View {
                 }
             }
             .onAppear {
-                guard openedNew == nil else { return }
-                openedNew = isNew
-                if isNew { naming = true }
+                if isNew && task.title.isEmpty { naming = true }
             }
             .confirmationDialog("删除「\(task.title)」？", isPresented: $deleting, titleVisibility: .visible) {
                 Button("删除", role: .destructive) { if store.change({ $0.removeTask(task.id) }) { dismiss() } }
@@ -80,15 +150,11 @@ struct LightTaskEditor: View {
         }
     }
 
-    private var categoryPicker: some View {
-        Picker("大类", selection: Binding(get: { task.category ?? TaskCategory.unsorted }, set: { task.category = $0 })) {
-            ForEach(store.data.categories ?? []) { Text($0.name).tag($0.name) }
-        }
-    }
+    private var categoryPicker: some View { CategoryPicker(selection: $task.category, add: addCategory) }
 
     private func save() -> Bool {
-        task.isOptional = store.data.optional(for: task, was: store.data.tasks.first { $0.id == task.id })
-        return store.change { data in
+        store.data.settle(&task, was: store.data.tasks.first { $0.id == task.id })
+        let ok = store.change { data in
             if let index = data.tasks.firstIndex(where: { $0.id == task.id }) {
                 data.tasks[index] = task
                 if let node = data.nodes.firstIndex(where: { $0.taskID == task.id }) { data.nodes[node].title = task.title }
@@ -97,6 +163,8 @@ struct LightTaskEditor: View {
                 data.addTask(task)
             }
         }
+        if ok { saved() }
+        return ok
     }
 }
 
@@ -107,6 +175,7 @@ struct CategoryEditor: View {
     /// Nil adds a new one.
     let name: String?
     let list: UUID?
+    var saved: (String) -> Void = { _ in }
     @State private var info = CategoryInfo(name: "")
     @State private var colour = CategoryColor.mint
     @State private var chosePlan = false
@@ -195,13 +264,13 @@ struct CategoryEditor: View {
     }
 
     private func save() {
-        var saved = false
+        var kept = false
+        let new = info.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let ok = store.change { data in
-            saved = data.saveCategory(info, replacing: name)
-            let new = info.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            if saved && choseColour { data.settings.categoryColors[new] = colour }
+            kept = data.saveCategory(info, replacing: name)
+            if kept && choseColour { data.settings.categoryColors[new] = colour }
         }
-        if !saved { store.error = "已经有叫这个名字的大类了" } else if ok { dismiss() }
+        if !kept { store.error = "已经有叫这个名字的大类了" } else if ok { saved(new); dismiss() }
     }
 }
 

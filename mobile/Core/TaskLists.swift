@@ -162,11 +162,79 @@ extension ParcelData {
         return tasks.contains { $0.category.map { !known.contains($0) } == true }
     }
 
-    /// 想做 or not after an edit: a task that leaves a 大类 in 想做 stops being optional.
+    /// 想做 or not after an edit. Steps follow their project, and a task follows its 大类 when that changes;
+    /// only 移到想做 / 移到必须做 sets it apart from its list.
     func optional(for task: WorkTask, was old: WorkTask?) -> Bool? {
+        if let project = tasks.first(where: { $0.id == task.parentTaskID }) { return project.isOptional }
         if isInWishList(task.category) { return true }
-        if let old, isInWishList(old.category) { return nil }
-        return task.isOptional
+        guard let old else { return nil }
+        return old.category != task.category && old.isOptional == task.isOptional ? nil : task.isOptional
+    }
+
+    /// Run on a task when its editor saves.
+    func settle(_ task: inout WorkTask, was old: WorkTask?, now: Date = .now) {
+        task.isOptional = optional(for: task, was: old)
+        guard let old else { return }
+        // 想做 past its deadline gets deleted: one already past must not vanish because it was moved there.
+        if task.isOptional == true, old.isOptional != true, let due = task.due, due < now { task.due = nil }
+        // The light editor files everything as a chore; a pomodoro task has to count as focus time.
+        if task.kind == .chore, info(old.category).type != .pomodoro, info(task.category).type == .pomodoro { task.kind = .other }
+    }
+
+    // MARK: Adding
+
+    /// Whether a new task needs only a name and notes (收藏, 打卡, 记次数). Steps are always pomodoro work.
+    func isLight(_ task: WorkTask) -> Bool {
+        task.parentTaskID == nil && task.category != nil && info(task.category).type != .pomodoro
+    }
+
+    /// A new task in a 大类, nil when it is still to be picked. `due` is the deadline it starts out with.
+    func draft(in category: String?, due: Date = WorkTask.endOfDay()) -> WorkTask {
+        var task = WorkTask(category: category, due: due), held = false
+        refile(&task, wasLight: false, due: due, held: &held)
+        return task
+    }
+
+    /// Fits a new task to the 大类 or project just picked for it. `held`: the starting deadline was taken off
+    /// and comes back with the next 大类 that wants one.
+    func refile(_ task: inout WorkTask, wasLight: Bool, due: Date, held: inout Bool) {
+        let light = isLight(task)
+        task.isOptional = optional(for: task, was: nil)
+        if light != wasLight {
+            task.kind = light ? .chore : .other
+            task.estimate = light ? 2 * settings.work : WorkTask().estimate
+            if !light { task.pinned = nil }
+        }
+        // 想做 past its deadline gets deleted, and steps follow their project's: neither starts with one.
+        if light || task.parentTaskID != nil || task.isOptional == true {
+            if light && task.due != nil || task.due == due { task.due = nil; held = true }
+        } else if held, task.due == nil {
+            task.due = due
+            held = false
+        }
+    }
+
+    /// Where to find a task, e.g. 想做 › 电影, or the project it is a step of.
+    func place(of task: WorkTask) -> String {
+        if let project = tasks.first(where: { $0.id == task.parentTaskID }) { return "「\(project.title)」" }
+        let name = task.category ?? TaskCategory.unsorted
+        let list = lists?.first { $0.id == info(name).listID }?.name
+        return (list.map { $0 + " › " } ?? "") + name
+    }
+
+    /// 待分类 is only worth showing while something is in it.
+    private func isShown(_ info: CategoryInfo) -> Bool {
+        info.name != TaskCategory.unsorted || tasks.contains {
+            $0.parentTaskID == nil && ($0.category ?? TaskCategory.unsorted) == info.name && !isDone($0)
+        }
+    }
+
+    /// The 大类 to pick from, by list in the sidebar's order, the ones on their own last. `current` always shows.
+    func categoryGroups(current: String?) -> [(list: String, names: [String])] {
+        let known = (categories ?? []).filter { isShown($0) || $0.name == current }
+        let listed = (lists ?? []).map { list in (list.name, known.filter { $0.listID == list.id }.map(\.name)) }
+        return (listed + [("单独放", known.filter { $0.listID == nil }.map(\.name))]).filter { !$0.1.isEmpty }
+            .map { (list: $0.0, names: $0.1) }
     }
 
     // MARK: What the page shows
@@ -227,7 +295,7 @@ extension ParcelData {
 
     /// 大类 on their own first, then each list with its 大类; `folded` leaves out the 大类 in lists.
     func sidebarRows(folded: Bool) -> [SidebarRow] {
-        let known = categories ?? []
+        let known = (categories ?? []).filter(isShown)
         return known.filter { $0.listID == nil }.map { .category($0.name) } + (lists ?? []).flatMap { list in
             [SidebarRow.list(list.id)] + (folded ? [] : known.filter { $0.listID == list.id }.map { .category($0.name) })
         }
