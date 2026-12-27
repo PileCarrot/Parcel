@@ -6,9 +6,12 @@ struct LightTaskEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State var task: WorkTask
     @State private var deleting = false
+    @State private var more = false
+    @State private var openedNew: Bool?
     @FocusState private var naming: Bool
 
-    private var isNew: Bool { !store.data.tasks.contains { $0.id == task.id } }
+    /// Remembered from when it opened, or the form would change its layout while closing after a save.
+    private var isNew: Bool { openedNew ?? !store.data.tasks.contains { $0.id == task.id } }
     private var type: CategoryType { store.data.type(of: task) }
     private var incomplete: Bool { task.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -17,14 +20,10 @@ struct LightTaskEditor: View {
             Form {
                 Section {
                     TextField("名字", text: $task.title).focused($naming)
-                    Picker("大类", selection: Binding(get: { task.category ?? TaskCategory.unsorted }, set: { task.category = $0 })) {
-                        ForEach(store.data.categories ?? []) { Text($0.name).tag($0.name) }
-                    }
+                    TextField(type == .saved ? "地址、想点的菜、路线……想到什么写什么" : "备注", text: $task.notes, axis: .vertical)
+                        .lineLimit(isNew ? 2... : 10...)
                 }
-                Section(type == .saved ? "描述和攻略" : "备注") {
-                    TextField(type == .saved ? "地址、想点的菜、路线……想到什么写什么" : "想到什么写什么", text: $task.notes, axis: .vertical)
-                        .lineLimit(type == .saved ? 7... : 3...)
-                }
+                if isNew { Section { categoryPicker } }
                 if type == .saved {
                     if !store.data.info(task.category).planned {
                         Section {
@@ -38,6 +37,10 @@ struct LightTaskEditor: View {
                     }
                 }
                 if !isNew {
+                    Section {
+                        MoreSettingsButton(open: $more)
+                        if more { categoryPicker }
+                    }
                     Section {
                         if type == .saved {
                             Button(task.status == .done ? "放回去" : "去过了 / 做过了", systemImage: "checkmark") {
@@ -66,10 +69,20 @@ struct LightTaskEditor: View {
                     Button("保存") { if save() { dismiss() } }.disabled(incomplete)
                 }
             }
-            .onAppear { if isNew { naming = true } }
+            .onAppear {
+                guard openedNew == nil else { return }
+                openedNew = isNew
+                if isNew { naming = true }
+            }
             .confirmationDialog("删除「\(task.title)」？", isPresented: $deleting, titleVisibility: .visible) {
                 Button("删除", role: .destructive) { if store.change({ $0.removeTask(task.id) }) { dismiss() } }
             }
+        }
+    }
+
+    private var categoryPicker: some View {
+        Picker("大类", selection: Binding(get: { task.category ?? TaskCategory.unsorted }, set: { task.category = $0 })) {
+            ForEach(store.data.categories ?? []) { Text($0.name).tag($0.name) }
         }
     }
 

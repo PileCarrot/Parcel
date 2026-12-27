@@ -828,6 +828,28 @@ struct DoneTasksView: View {
     }
 }
 
+/// Opens and closes 更多设置, without animation: the lines appear in place.
+struct MoreSettingsButton: View {
+    @Binding var open: Bool
+
+    var body: some View {
+        Button {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { open.toggle() }
+        } label: {
+            HStack {
+                Text("更多设置").foregroundStyle(Orbital.ink)
+                Spacer()
+                Image(systemName: open ? "chevron.down" : "chevron.right")
+                    .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+            }
+            .contentShape(Rectangle())
+        }
+        .accessibilityValue(open ? "已展开" : "已收起")
+    }
+}
+
 struct TaskEditor: View {
     @EnvironmentObject private var store: ParcelStore
     @Environment(\.dismiss) private var dismiss
@@ -838,6 +860,11 @@ struct TaskEditor: View {
     @State private var more = false
     /// The deadline a new task starts out with, taken off while it is a step: steps follow their project's.
     @State private var droppedDue: Date?
+    /// Remembered from when it opened, or the form would change its layout while closing after a save.
+    @State private var openedNew: Bool?
+
+    /// Adding asks where a task goes; opening one shows its notes and keeps that under 更多设置.
+    private var isNew: Bool { openedNew ?? !store.data.tasks.contains { $0.id == task.id } }
 
     private var bufferText: String {
         if task.kind == .chore { return "按预估" }
@@ -862,27 +889,11 @@ struct TaskEditor: View {
             Form {
                 Section {
                     TextField("标题", text: $task.title)
-                    if store.data.subtasks(of: task).isEmpty {
-                        Picker("项目", selection: $task.parentTaskID) {
-                            Text("无").tag(UUID?.none)
-                            ForEach(store.data.tasks.filter { $0.id != task.id && $0.parentTaskID == nil }) {
-                                Text($0.displayTitle).tag(Optional($0.id))
-                            }
-                        }
-                    }
-                    // Inside a project the 大类 is the project's; there is nothing to pick.
-                    if let locked {
-                        LabeledContent("大类", value: locked)
-                    } else {
-                        Picker("大类", selection: $task.category) {
-                            Text("请选择").tag(String?.none)
-                            ForEach(categories, id: \.self) { Text($0).tag(Optional($0)) }
-                        }
-                        Button("新增大类", systemImage: "plus") {
-                            newCategory = ""
-                            addingCategory = true
-                        }
-                    }
+                    // Reading and writing notes is what an existing task gets opened for.
+                    TextField("备注", text: $task.notes, axis: .vertical).lineLimit(isNew ? 2... : 10...)
+                }
+                Section {
+                    if isNew { placePickers }
                     if store.data.subtasks(of: task).isEmpty {
                         Stepper("预计 \(task.plannedPomodoros(work: store.data.settings.work)) 个番茄", value: Binding(
                             get: { task.plannedPomodoros(work: store.data.settings.work) },
@@ -895,25 +906,16 @@ struct TaskEditor: View {
                     OptionalDateField(title: task.parentTaskID == nil ? "截止日期" : "单独的截止日期", date: $task.due,
                                       initial: { WorkTask.endOfDay() })
                 } footer: {
-                    if store.data.subtasks(of: task).isEmpty {
-                        Text("选了项目，这件事就是那个项目里的一步，大类跟着项目走。")
-                    }
+                    if isNew { placeNote }
                 }
                 Section {
-                    Button {
-                        var transaction = Transaction()
-                        transaction.disablesAnimations = true
-                        withTransaction(transaction) { more.toggle() }
-                    } label: {
-                        HStack {
-                            Text("更多设置").foregroundStyle(Orbital.ink)
-                            Spacer()
-                            Image(systemName: more ? "chevron.down" : "chevron.right")
-                                .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    if more {
+                    MoreSettingsButton(open: $more)
+                    if more && !isNew { placePickers }
+                } footer: {
+                    if more && !isNew { placeNote }
+                }
+                if more {
+                    Section {
                         Picker("类型", selection: $task.kind) { ForEach(TaskKind.allCases, id: \.self) { Text($0.rawValue) } }
                         Picker("精力需求", selection: $task.energy) { ForEach(Energy.allCases, id: \.self) { Text($0.rawValue) } }
                         Stepper("优先级 \(task.priority)", value: $task.priority, in: 1...3)
@@ -922,13 +924,9 @@ struct TaskEditor: View {
                         if task.unfamiliar == true {
                             Button("不是第一次做") { task.unfamiliar = nil }
                         }
-                    }
-                } footer: {
-                    if more {
+                    } footer: {
                         Text("留时间：同一大类里有相近的已完成任务时按经验算，没有就按第一次做多留一些。生活类（买菜、做饭）不算专注时间，一次排完。")
                     }
-                }
-                if more {
                     Section {
                         ForEach(TaskTag.special, id: \.self) { tag in
                             Toggle(tag.label, isOn: Binding(get: { task.has(tag) }, set: { task.setTag(tag, $0) }))
@@ -947,11 +945,8 @@ struct TaskEditor: View {
                     } footer: {
                         Text("标签只用来在任务页筛选，比如通勤路上只看「通勤可做」，不会改变排程。")
                     }
-                    Section("备注") {
-                        TextField("备注", text: $task.notes, axis: .vertical)
-                    }
                 }
-                if store.data.tasks.contains(where: { $0.id == task.id }) {
+                if !isNew {
                     Section {
                         // Everything in the 想做 list is optional; to change that, change its 大类.
                         if task.parentTaskID == nil, !store.data.isInWishList(task.category) {
@@ -966,7 +961,13 @@ struct TaskEditor: View {
                     }
                 }
             }
-            .navigationTitle("任务详情").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(isNew ? "新建任务" : "任务详情").navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                guard openedNew == nil else { return }
+                openedNew = isNew
+                // It can't be saved without a 大类, so don't hide where to pick one.
+                if !isNew && (locked ?? task.category) == nil { more = true }
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -975,7 +976,7 @@ struct TaskEditor: View {
                 }
             }
             .onChange(of: task.parentTaskID) { _, project in
-                guard !store.data.tasks.contains(where: { $0.id == task.id }) else { return }
+                guard isNew else { return }
                 if project != nil, task.due == WorkTask.endOfDay(task.createdAt) { droppedDue = task.due; task.due = nil }
                 else if project == nil, task.due == nil, let due = droppedDue { task.due = due; droppedDue = nil }
             }
@@ -990,6 +991,36 @@ struct TaskEditor: View {
             .confirmationDialog("删除任务？", isPresented: $delete, titleVisibility: .visible) {
                 Button("删除任务", role: .destructive, action: remove)
             }
+        }
+    }
+
+    @ViewBuilder private var placePickers: some View {
+        if store.data.subtasks(of: task).isEmpty {
+            Picker("项目", selection: $task.parentTaskID) {
+                Text("无").tag(UUID?.none)
+                ForEach(store.data.tasks.filter { $0.id != task.id && $0.parentTaskID == nil }) {
+                    Text($0.displayTitle).tag(Optional($0.id))
+                }
+            }
+        }
+        // Inside a project the 大类 is the project's; there is nothing to pick.
+        if let locked {
+            LabeledContent("大类", value: locked)
+        } else {
+            Picker("大类", selection: $task.category) {
+                Text("请选择").tag(String?.none)
+                ForEach(categories, id: \.self) { Text($0).tag(Optional($0)) }
+            }
+            Button("新增大类", systemImage: "plus") {
+                newCategory = ""
+                addingCategory = true
+            }
+        }
+    }
+
+    @ViewBuilder private var placeNote: some View {
+        if store.data.subtasks(of: task).isEmpty {
+            Text("选了项目，这件事就是那个项目里的一步，大类跟着项目走。")
         }
     }
 
