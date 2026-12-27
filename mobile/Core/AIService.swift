@@ -316,6 +316,24 @@ struct GatewayAIService: AIService {
         guard text.unicodeScalars.count <= 2000 else { throw AIError.tooLong }
         let format = ISO8601DateFormatter()
         format.timeZone = TimeZone(secondsFromGMT: 0)
+        let data = try await send(Request(text: text, utcOffsetMinutes: TimeZone.current.secondsFromGMT(for: now) / 60, goalContext: goals.isEmpty ? nil : goals, userManual: manual, pendingPlans: pendingPlans, focusMinutes: focusMinutes, now: format.string(from: now), recentConversation: ConversationTurn.recent(history), pendingTasks: pending, mealContext: meals, pendingMeals: pendingMeals, tone: tone), timeout: 55)
+        let result = try JSONDecoder().decode(TaskParseResponse.self, from: data)
+        guard result.taskVersion == 4, result.contextVersion == 2 else { throw AIError.outdatedGateway }
+        return result
+    }
+
+    private struct ListRequest: Encodable {
+        let mode = "list"
+        let text: String
+    }
+
+    /// 临时列表: the things to do in what was said. Only these words are sent.
+    func list(_ text: String) async throws -> [String] {
+        guard text.unicodeScalars.count <= 2000 else { throw AIError.tooLong }
+        return try QuickItem.lines(fromAI: await send(ListRequest(text: text), timeout: 20))
+    }
+
+    private func send(_ body: some Encodable, timeout: TimeInterval) async throws -> Data {
         var request: URLRequest
         if let accessToken {
             request = URLRequest(url: URL(string: ParcelAuth.base + "/functions/v1/parse")!)
@@ -329,9 +347,9 @@ struct GatewayAIService: AIService {
             #endif
         }
         request.httpMethod = "POST"
-        request.timeoutInterval = 55
+        request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(Request(text: text, utcOffsetMinutes: TimeZone.current.secondsFromGMT(for: now) / 60, goalContext: goals.isEmpty ? nil : goals, userManual: manual, pendingPlans: pendingPlans, focusMinutes: focusMinutes, now: format.string(from: now), recentConversation: ConversationTurn.recent(history), pendingTasks: pending, mealContext: meals, pendingMeals: pendingMeals, tone: tone))
+        request.httpBody = try JSONEncoder().encode(body)
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw AIError.unavailable }
         if http.statusCode == 401 { throw AIError.login }
@@ -345,10 +363,7 @@ struct GatewayAIService: AIService {
         }
         if http.statusCode == 504 { throw AIError.timeout }
         guard http.statusCode == 200 else { throw AIError.unavailable }
-        let result = try JSONDecoder().decode(TaskParseResponse.self, from: data)
-        guard result.taskVersion == 4, result.contextVersion == 2 else { throw AIError.outdatedGateway }
-        return result
-
+        return data
     }
 }
 

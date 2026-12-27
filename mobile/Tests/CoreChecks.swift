@@ -254,6 +254,12 @@ struct CoreChecks {
     static func checkQuickList() throws {
         precondition(QuickItem.split("呃，买牛奶，然后取快递。还有那个给妈妈打电话", spoken: true) == ["买牛奶", "取快递", "给妈妈打电话"])
         precondition(QuickItem.split("嗯。", spoken: true).isEmpty && QuickItem.split(" \n ", spoken: false).isEmpty)
+        let sorted = try QuickItem.lines(fromAI: Data(#"{"items":["整理桌子"," 洗衣服\n","  "]}"#.utf8))
+        precondition(sorted == ["整理桌子", "洗衣服"])
+        let nothing = try QuickItem.lines(fromAI: Data(#"{"items":[]}"#.utf8))
+        precondition(nothing.isEmpty)
+        // An older gateway answers with tasks; that must not pass for an empty list.
+        precondition((try? QuickItem.lines(fromAI: Data(#"{"tasks":[],"reply":"ok"}"#.utf8))) == nil)
         // Typed lines stay as typed.
         precondition(QuickItem.split("买牛奶，鸡蛋\n取快递", spoken: false) == ["买牛奶，鸡蛋", "取快递"])
         var data = ParcelData()

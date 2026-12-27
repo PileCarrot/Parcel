@@ -243,3 +243,26 @@ test('v4 user manual: only when sent, bounded, never in older protocols', async 
   assert.equal((await run({userManual:'👩‍💻'.repeat(666)})).status,200);
   for (const userManual of [['x'],{a:1},'x'.repeat(2001)]) assert.equal((await run({userManual})).status,400);
 });
+
+test('list mode: only the words are sent, items checked, quota kept', async () => {
+  const {LIST_SYSTEM} = await import('../supabase/functions/parse/prompt.js');
+  assert.equal(LIST_SYSTEM,readFileSync('../backend/server.py','utf8').split('"""')[11]);
+  let messages, items = [' 整理桌子 ','洗衣服'], calls = 0;
+  const run = (fields,quota = true) => handle(request({mode:'list',text:'呃，第一个是整理桌子',...fields}),env,async (url,opts) => {
+    calls++;
+    if (url.endsWith('parcel_reserve_v1')) return Response.json(quota);
+    messages = JSON.parse(opts.body).messages;
+    return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({items})}}]});
+  });
+  const res = await run({userManual:'private',recentConversation:[{role:'user',text:'private'}]});
+  assert.deepEqual(await res.json(),{items:['整理桌子','洗衣服']});
+  assert.equal(messages[0].content,LIST_SYSTEM);
+  assert.deepEqual(JSON.parse(messages[1].content),{text:'呃，第一个是整理桌子'});
+  assert.equal((await run({},false)).status,429);
+  calls = 0;
+  for (const text of ['',' ',null,['x'],'x'.repeat(2001)]) assert.equal((await run({text})).status,400);
+  assert.equal(calls,0);
+  items = [];
+  assert.deepEqual(await (await run({})).json(),{items:[]});
+  for (items of [undefined,'x',[1],[''],['x'.repeat(201)],Array(31).fill('x')]) assert.equal((await run({})).status,502);
+});

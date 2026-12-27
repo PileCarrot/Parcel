@@ -10,7 +10,15 @@ struct QuickItem: Codable, Identifiable, Equatable {
     /// Words that only fill a pause, at the start of something said.
     private static let fillers = ["呃", "嗯", "额", "啊", "哦", "那个", "就是", "然后", "还有", "接着", "对了"]
 
-    /// What was said or pasted, one thing per line.
+    /// The gateway's answer to what was said. Empty when there was nothing to do in it.
+    static func lines(fromAI data: Data) throws -> [String] {
+        struct Answer: Decodable { let items: [String] }
+        guard let items = try? JSONDecoder().decode(Answer.self, from: data).items, items.count <= 30 else { throw AIError.invalidDraft }
+        return items.compactMap { split($0, spoken: false).first }
+    }
+
+    /// What was said or pasted, one thing per line. For speech this only cuts at the pauses:
+    /// it is what is left when the AI can't be used.
     static func split(_ text: String, spoken: Bool) -> [String] {
         let breaks: Set<Character> = spoken ? ["，", "。", "、", "；", "！", "？", ",", ";", "!", "?"] : []
         return text.split { $0.isNewline || breaks.contains($0) }.compactMap { part in
