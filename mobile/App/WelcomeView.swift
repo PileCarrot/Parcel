@@ -111,7 +111,7 @@ struct AIConsentView: View {
                 Text("在对话里主动说到的内容都会发送，别写不想给别人看的事。").font(.footnote).foregroundStyle(.secondary)
                 Button { consent = true } label: { WelcomeView.wide("同意，开始聊") }.buttonStyle(.plain)
                 Button("先不用小P", action: decline)
-                    .font(.subheadline).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 44)
+                    .font(.subheadline).frame(maxWidth: .infinity, minHeight: 44)
             }
             .padding(24)
         }
@@ -146,7 +146,7 @@ struct WelcomeView: View {
                 }
                 Spacer()
                 Button("全部跳过") { store.finishWelcome() }
-                    .font(.subheadline).foregroundStyle(.secondary).frame(minHeight: 44)
+                    .font(.subheadline).frame(minHeight: 44)
             }
             .padding(.horizontal, 20)
             switch step {

@@ -60,7 +60,7 @@ struct TodayView: View {
                 // The card and the next one tucked under it share a fixed space: pulling moves only the
                 // card's bottom edge up, and what it uncovers is the next one.
                 if showsList {
-                    QuickListView(expand: { listFull = true })
+                    QuickListView(expand: { listFull = true }, finish: closeList)
                         .background(featuredColor, in: RoundedRectangle(cornerRadius: 26))
                         .matchedTransitionSource(id: HomeTool.listKey, in: zoom) { $0.clipShape(RoundedRectangle(cornerRadius: 26)) }
                 } else {
@@ -126,7 +126,7 @@ struct TodayView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                Button("设置", systemImage: "gearshape", action: openSettings)
+                Button("设置", systemImage: "gearshape", action: openSettings).tint(Orbital.ink)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu("添加", systemImage: "plus") {
@@ -134,19 +134,20 @@ struct TodayView: View {
                     Button("固定事件") { event = FixedEvent() }
                     Button("导入", systemImage: "square.and.arrow.down") { importing = true }
                 }
+                .tint(Orbital.ink)
             }
         }
         .onAppear { zoomSource(zoom) }
         .sheet(item: $task) { TaskEditor(task: $0) }
         .sheet(item: $event) { EventEditor(event: $0) }
         .sheet(isPresented: $importing) { ImportView() }
-        .sheet(item: $tool, onDismiss: {
+        .fullScreenCover(item: $tool, onDismiss: {
             asking = askAfterNotes
             askAfterNotes = nil
         }) { toolPage($0) }
         .sheet(item: $asking) { AssistantView(opening: $0.text) }
-        .fullScreenCover(isPresented: $listFull) {
-            QuickListView()
+        .fullScreenCover(isPresented: $listFull, onDismiss: { if store.data.quickFinished { closeList() } }) {
+            QuickListView(finish: { listFull = false })
                 .background(featuredColor.ignoresSafeArea())
                 .overlay { SparksOverlay() }
                 .navigationTransition(.zoom(sourceID: HomeTool.listKey, in: zoom))
@@ -158,11 +159,20 @@ struct TodayView: View {
 
     private func open(_ picked: HomeTool) {
         switch picked {
-        case .list: withAnimation(.snappy) { listing.toggle() }
-        case .task: task = WorkTask(due: WorkTask.endOfDay())
-        case .event: event = FixedEvent()
-        case .confession, .manual, .notes: tool = picked
+        case .list:
+            if showsList { withAnimation(.snappy) { listing = false }; return }
+            // Finished last time, but the app was left before it could close.
+            if store.data.quickFinished, store.data.quickList?.isEmpty == false { store.change { $0.quickList = nil } }
+            listing = true
+            listFull = true
+        case .task, .event, .confession, .manual, .notes: tool = picked
         }
+    }
+
+    /// All done: the list is emptied and the card comes back.
+    private func closeList() {
+        withAnimation(.snappy) { listing = false }
+        if store.data.quickList?.isEmpty == false { store.change { $0.quickList = nil } }
     }
 
     @ViewBuilder private func toolPage(_ tool: HomeTool) -> some View {
@@ -170,7 +180,9 @@ struct TodayView: View {
         case .notes: InboxView(ask: { askAfterNotes = AssistantAsk(text: $0) })
         case .confession: ToolSheet { ConfessionView(text: $confessing) }
         case .manual: ToolSheet { ManualView() }
-        case .list, .task, .event: EmptyView()
+        case .task: TaskEditor(task: WorkTask(due: WorkTask.endOfDay()))
+        case .event: EventEditor(event: FixedEvent())
+        case .list: EmptyView()
         }
     }
 
@@ -360,7 +372,7 @@ struct TodayView: View {
                 }
                 Spacer()
                 Button(item.plan == nil ? "写下吃什么" : "改一下") { planningMeal = item }
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .font(.footnote).foregroundStyle(Orbital.link)
                     .buttonStyle(.plain)
             }
             Spacer(minLength: 28)
@@ -407,7 +419,7 @@ struct TodayView: View {
                     .background(Color.white.opacity(0.15), in: Capsule())
                 Spacer()
                 Button("点错了") { store.undoGoodnight() }
-                    .font(.footnote).foregroundStyle(.white.opacity(0.6))
+                    .font(.footnote).foregroundStyle(Color(red: 0.55, green: 0.80, blue: 1))
                     .buttonStyle(.plain)
             }
             Spacer(minLength: 28)

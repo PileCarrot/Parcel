@@ -443,6 +443,8 @@ struct ParcelData: Codable, Equatable {
     var confessions: [Confession]?
     /// 临时列表. On this device and in backups only.
     var quickList: [QuickItem]?
+    /// 常用列表; nil until the user changes one. Also only here and in backups.
+    var quickRoutines: [QuickRoutine]?
     /// The task page's lists, and every 大类 with its settings, both in display order. On this device and in backups
     /// only. Nil until `fileCategories` first runs.
     var lists: [CategoryList]?

@@ -40,7 +40,7 @@ struct LaunchView: View {
                                     removal: .move(edge: .leading).combined(with: .opacity)))
             Spacer(minLength: 20)
             Button("跳过清单，直接开始", action: start)
-                .font(.footnote).foregroundStyle(Orbital.ink.opacity(0.55))
+                .font(.footnote).foregroundStyle(Orbital.link)
                 .padding(.vertical, 12)
                 .buttonStyle(.plain)
         }
@@ -115,7 +115,7 @@ struct LaunchView: View {
             .disabled(checked)
             .sensoryFeedback(.success, trigger: checked) { _, now in now }
             Button("这一步跳过") { next() }
-                .font(.footnote).foregroundStyle(Orbital.ink.opacity(0.55))
+                .font(.footnote).foregroundStyle(Orbital.link)
                 .buttonStyle(.plain)
                 .disabled(checked)
         }

@@ -117,12 +117,13 @@ struct CalendarView: View {
                 .opacity(mode == .goals ? 0 : 1)
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button("自动安排", systemImage: "sparkle") { store.reschedule() }
+                Button("自动安排", systemImage: "sparkle") { store.reschedule() }.tint(Orbital.ink)
                 Menu("添加", systemImage: "plus") {
                     Button("任务") { task = WorkTask(due: WorkTask.endOfDay()) }
                     Button("固定事件") { event = FixedEvent(start: hourOnDay(9), end: hourOnDay(10)) }
                     Button("导入", systemImage: "square.and.arrow.down") { importing = true }
                 }
+                .tint(Orbital.ink)
             }
         }
         .sheet(item: $task) { TaskEditor(task: $0) }

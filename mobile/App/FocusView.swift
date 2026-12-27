@@ -607,8 +607,8 @@ struct HistoryView: View {
         .background(Orbital.mint.opacity(0.22).ignoresSafeArea())
         .navigationTitle("日志")
         .toolbar {
-            Button("设置", systemImage: "gearshape") { page = .settings }
-            Button("补记", systemImage: "plus", action: addRecord)
+            Button("设置", systemImage: "gearshape") { page = .settings }.tint(Orbital.ink)
+            Button("补记", systemImage: "plus", action: addRecord).tint(Orbital.ink)
         }
         .sheet(item: $draft) { RecordEditor(record: $0) }
         .navigationDestination(item: $page) { page in

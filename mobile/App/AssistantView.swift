@@ -62,6 +62,7 @@ struct AssistantView: View {
                     NavigationLink(destination: AssistantSettingsView()) {
                         Label("助手设置", systemImage: "gearshape")
                     }
+                    .tint(Orbital.ink)
                 }
                 if login.signedIn || local {
                     ToolbarItem(placement: .primaryAction) {
@@ -73,6 +74,7 @@ struct AssistantView: View {
                                 local = false
                             }
                         } label: { Image(systemName:"ellipsis.circle") }
+                        .tint(Orbital.ink)
                         .disabled(busy)
                     }
                 }

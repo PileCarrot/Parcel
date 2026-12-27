@@ -116,6 +116,7 @@ struct TasksView: View {
             if !showingBranch {
                 ToolbarItem(placement: .topBarLeading) {
                     Button(open ? "收起列表" : "展开列表", systemImage: "sidebar.left") { setSidebarOpen(!open) }
+                        .tint(Orbital.ink)
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -144,6 +145,7 @@ struct TasksView: View {
                 } label: {
                     Label("更多", systemImage: filter == nil ? "ellipsis.circle" : "tag.fill")
                 }
+                .tint(Orbital.ink)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu("添加", systemImage: "plus") {
@@ -151,6 +153,7 @@ struct TasksView: View {
                     Button("固定事件") { sheet = .event(FixedEvent()) }
                     Button("导入", systemImage: "square.and.arrow.down") { sheet = .importing }
                 }
+                .tint(Orbital.ink)
             }
         }
         .onChange(of: store.data.needsFiling, initial: true) { _, needed in
@@ -850,7 +853,7 @@ struct MoreSettingsButton: View {
                 Text("更多设置").foregroundStyle(Orbital.ink)
                 Spacer()
                 Image(systemName: open ? "chevron.down" : "chevron.right")
-                    .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                    .font(.footnote.weight(.semibold)).foregroundStyle(Color.secondary)
             }
             .contentShape(Rectangle())
         }

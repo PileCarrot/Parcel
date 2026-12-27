@@ -21,6 +21,11 @@ struct ConfessionView: View {
     @AppStorage(ConfessionRoom.nameKey) private var name = ""
     @Binding var text: String
     @FocusState private var writing: Bool
+    @AppStorage(FocusSound.key) private var sound = FocusSound.off
+    @Environment(\.scenePhase) private var phase
+    @StateObject private var dictation = Dictation()
+    /// What was in the box when dictation started; nil when what is heard no longer belongs in it.
+    @State private var before: String?
 
     private var words: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var fits: Bool { !words.isEmpty && words.count <= Confession.limit }
@@ -28,6 +33,8 @@ struct ConfessionView: View {
     private func save() {
         guard fits else { return }
         let words = words
+        before = nil
+        dictation.stop()
         if store.change({ $0.confess(words) }) { text = "" }
     }
 
@@ -48,8 +55,19 @@ struct ConfessionView: View {
                     Text("\(words.count)/\(Confession.limit)").font(.caption.monospacedDigit())
                         .foregroundStyle(words.count > Confession.limit ? Orbital.orange : .secondary)
                     Spacer()
-                    Button("放进去", action: save).disabled(!fits)
+                    Button { Task { await dictation.toggle() } } label: {
+                        Image(systemName: dictation.listening ? "stop.circle.fill" : "mic.circle")
+                            .font(.system(size: 28))
+                            .foregroundStyle(dictation.listening ? Orbital.orange : Orbital.link)
+                            .symbolEffect(.pulse, isActive: dictation.listening)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(dictation.listening ? "停止听写" : "语音输入")
+                    Button("放进去", action: save).disabled(!fits).frame(minHeight: 44)
                 }
+                // Two buttons in one row: each takes only its own taps.
+                .buttonStyle(.borderless)
             }
             Section {
                 ForEach((store.data.confessions ?? []).sorted { $0.at > $1.at }) { item in
@@ -75,10 +93,20 @@ struct ConfessionView: View {
                 if store.data.confessions?.isEmpty == false { Text("向右滑可以让某一句只留在这里，向左滑删除。") }
             }
         }
+        .onChange(of: dictation.listening) { _, on in
+            if on { before = text } else { FocusAudio.shared.sync(store.data.active, sound: sound) }
+        }
+        .onChange(of: dictation.text) { _, words in if let before, !words.isEmpty { text = before + words } }
+        .onChange(of: phase) { if phase != .active { dictation.stop() } }
+        .onDisappear { dictation.stop() }
+        .alert("语音输入", isPresented: Binding(get: { dictation.problem != nil }, set: { if !$0 { dictation.problem = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: { Text(dictation.problem ?? "") }
         .navigationTitle(ConfessionRoom.shown(name)).navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 NavigationLink(destination: ConfessionSettingsView()) { Label("设置", systemImage: "gearshape") }
+                    .tint(Orbital.ink)
             }
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
