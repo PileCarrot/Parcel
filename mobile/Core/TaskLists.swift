@@ -99,7 +99,7 @@ extension ParcelData {
         return info(category).listID == wish.id
     }
 
-    private func root(of task: WorkTask) -> WorkTask {
+    func root(of task: WorkTask) -> WorkTask {
         task.parentTaskID.flatMap { id in tasks.first { $0.id == id } } ?? task
     }
 
@@ -247,7 +247,7 @@ extension ParcelData {
     /// First-level tasks of a scope, all together. Finished ones sink to the bottom and leave a day later.
     func shown(_ scope: TaskScope, now: Date = .now, calendar: Calendar = .current) -> [WorkTask] {
         let roots = tasks.filter { task in
-            task.parentTaskID == nil && (doneAt(task).map { now.timeIntervalSince($0) < 86400 } ?? !isDone(task))
+            task.parentTaskID == nil && !isWaiting(task, now: now, calendar: calendar) && (doneAt(task).map { now.timeIntervalSince($0) < 86400 } ?? !isDone(task))
         }
         func byDue(_ a: WorkTask, _ b: WorkTask) -> Bool {
             let dayA = nextDue(of: a).map { calendar.startOfDay(for: $0) } ?? .distantFuture

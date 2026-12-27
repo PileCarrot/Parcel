@@ -316,3 +316,149 @@ struct ListEditor: View {
         .presentationDetents([.medium])
     }
 }
+
+/// 重复 of a 番茄钟 task, offered for the day it is due.
+struct RepeatPicker: View {
+    @Binding var task: WorkTask
+    @State private var customizing = false
+
+    private enum Choice: Hashable { case never, preset(Int), current, custom }
+
+    private var due: Date { task.due ?? WorkTask.endOfDay() }
+    private var presets: [Repeat] {
+        let day = Calendar.current.component(.weekday, from: due)
+        return [.daily(), .weekly([day]), .monthly(due), .monthlyByWeekday(due), .yearly(due), .weekly(Repeat.workdays)]
+    }
+    private var choice: Choice {
+        guard let rule = task.repeats else { return .never }
+        if rule.until != nil || rule.left != nil { return .current }
+        return presets.firstIndex(of: rule.pattern).map { .preset($0) } ?? .current
+    }
+
+    var body: some View {
+        MenuPicker("重复", selection: Binding(get: { choice }, set: pick)) {
+            Text("不重复").tag(Choice.never)
+            ForEach(presets.indices, id: \.self) { Text(presets[$0].label(due: due)).tag(Choice.preset($0)) }
+            if choice == .current, let rule = task.repeats { Text(rule.label(due: due) + rule.ending).tag(Choice.current) }
+            Text("自定义…").tag(Choice.custom)
+        }
+        .sheet(isPresented: $customizing) {
+            RepeatEditor(due: due, rule: task.repeats ?? .weekly([Calendar.current.component(.weekday, from: due)])) { set($0) }
+        }
+    }
+
+    private func pick(_ new: Choice) {
+        switch new {
+        case .never: task.repeats = nil
+        case .preset(let index): set(presets[index])
+        case .current: break
+        case .custom: customizing = true
+        }
+    }
+
+    private func set(_ new: Repeat) {
+        var rule = new
+        (rule.from, rule.fromLeft) = (task.repeats?.from, task.repeats?.fromLeft)
+        task.due = rule.fitted(due)
+        task.repeats = rule
+    }
+}
+
+private extension Repeat {
+    var ending: String {
+        if let until { return "，到" + until.formatted(.dateTime.year().month().day().locale(Locale(identifier: "zh_CN"))) }
+        return left.map { "，还有 \($0) 次" } ?? ""
+    }
+}
+
+/// 自定义 repeat: how often, on which days, and when it ends.
+struct RepeatEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    let due: Date
+    @State var rule: Repeat
+    let done: (Repeat) -> Void
+
+    private enum End: Hashable { case never, date, count }
+    private var weekday: Int { Calendar.current.component(.weekday, from: due) }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Stepper("每 \(rule.every) \(rule.unit.label)", value: $rule.every, in: 1...Repeat.limit)
+                    Picker("单位", selection: Binding(get: { rule.unit }, set: change)) {
+                        ForEach(Repeat.Unit.allCases, id: \.self) { Text($0 == .month ? "月" : $0.label).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    if rule.unit == .week { days }
+                    if rule.unit == .month {
+                        MenuPicker("哪天", selection: Binding(get: { rule.week != nil }, set: { byWeekday in
+                            let new = byWeekday ? Repeat.monthlyByWeekday(due) : .monthly(due)
+                            (rule.weekdays, rule.week, rule.date) = (new.weekdays, new.week, new.date)
+                        })) {
+                            Text(Repeat.monthly(due).label(due: due).dropFirst(2)).tag(false)
+                            Text(Repeat.monthlyByWeekday(due).label(due: due).dropFirst(2)).tag(true)
+                        }
+                    }
+                }
+                Section {
+                    MenuPicker("结束", selection: Binding(
+                        get: { rule.until != nil ? End.date : rule.left != nil ? .count : .never },
+                        set: { end in
+                            rule.until = end == .date ? WorkTask.endOfDay(Calendar.current.date(byAdding: .month, value: 3, to: due) ?? due) : nil
+                            rule.left = end == .count ? 10 : nil
+                        })) {
+                        Text("一直重复").tag(End.never)
+                        Text("到某天").tag(End.date)
+                        Text("重复几次").tag(End.count)
+                    }
+                    if let until = rule.until {
+                        DatePicker("最后一天", selection: Binding(get: { until }, set: { rule.until = WorkTask.endOfDay($0) }),
+                                   in: due..., displayedComponents: .date)
+                    }
+                    if let left = rule.left {
+                        Stepper("一共 \(left) 次", value: Binding(get: { left }, set: { rule.left = $0 }), in: 1...999)
+                    }
+                }
+            }
+            .navigationTitle("重复").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { done(rule); dismiss() } }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private var days: some View {
+        HStack(spacing: 6) {
+            ForEach([2, 3, 4, 5, 6, 7, 1], id: \.self) { day in
+                let on = rule.weekdays?.contains(day) == true
+                Button {
+                    var picked = Set(rule.weekdays ?? [])
+                    if on { picked.remove(day) } else { picked.insert(day) }
+                    // A weekly repeat needs a day.
+                    if !picked.isEmpty { rule.weekdays = picked.sorted() }
+                } label: {
+                    Text(Repeat.names[day - 1]).font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 38)
+                        .foregroundStyle(on ? .white : Orbital.ink)
+                        .background(on ? Orbital.orange : Orbital.ink.opacity(0.08), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("周" + Repeat.names[day - 1])
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+    }
+
+    private func change(to unit: Repeat.Unit) {
+        let new: Repeat = switch unit {
+        case .day: .daily()
+        case .week: .weekly([weekday])
+        case .month: .monthly(due)
+        case .year: .yearly(due)
+        }
+        (rule.unit, rule.weekdays, rule.week, rule.date) = (unit, new.weekdays, new.week, new.date)
+    }
+}

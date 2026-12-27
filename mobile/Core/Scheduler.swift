@@ -36,6 +36,7 @@ enum Scheduler {
     // - task lengths include the estimate buffer (ParcelData.plannedMinutes)
     // - blocks are one pomodoro (settings.work); a chore is planned in one go
     // - a subtask without a deadline works to its parent's
+    // - a repeating task stays on its own day unless it has a 最早开始 (ParcelData.earliest)
     static func generate(_ data: ParcelData, now: Date = .now, calendar: Calendar = .current) -> SchedulePreview {
         let settings = data.settings
         var result = SchedulePreview(blocks: data.plan.filter { $0.start < now })
@@ -49,7 +50,11 @@ enum Scheduler {
         }
 
         let groupIDs = Set(data.tasks.compactMap(\.parentTaskID))
-        let tasks = data.tasks.filter { !groupIDs.contains($0.id) && data.remaining($0) > 0 && data.isPlanned($0) }
+        let tasks = data.tasks.filter { !groupIDs.contains($0.id) && data.remaining($0) > 0 && data.isPlanned($0) }.map { task in
+            var task = task
+            task.earliest = data.earliest(of: task, calendar: calendar)
+            return task
+        }
         var remaining = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, data.remaining($0)) })
         // Real deadlines, even past the horizon, rank ahead of tasks without one.
         // A subtask without its own deadline works to its parent's.

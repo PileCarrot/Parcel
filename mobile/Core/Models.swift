@@ -115,6 +115,20 @@ struct WorkTask: ParcelRecord {
     var pinned: Bool?
     /// When a 打卡 or 记次数 task was done, oldest first.
     var checks: [Date]?
+    /// Set on first-level tasks with a deadline, which is this occurrence's day.
+    var repeats: Repeat?
+    /// Focus before this was for an occurrence that was missed or skipped, and doesn't count for this one.
+    var countFrom: Date?
+
+    /// A fresh task like this one, for the next occurrence.
+    func copy(id: UUID, now: Date) -> WorkTask {
+        var new = self
+        new.id = id
+        (new.createdAt, new.updatedAt) = (now, now)
+        new.status = .pending
+        (new.completedAt, new.nextStep, new.nextStepAt, new.checks, new.repeats, new.countFrom) = (nil, nil, nil, nil, nil, nil)
+        return new
+    }
 
     static let nextStepLimit = 300
 
@@ -742,7 +756,7 @@ struct ParcelData: Codable, Equatable {
     func expiredWishes(now: Date, calendar: Calendar = .current) -> [UUID] {
         guard settings.wishExpiryDays >= 0 else { return [] }
         return tasks.filter { task in
-            guard task.isOptional == true, task.parentTaskID == nil, !isDone(task), active?.taskID != task.id,
+            guard task.isOptional == true, task.parentTaskID == nil, task.repeats == nil, !isDone(task), active?.taskID != task.id,
                   // 种草 and habits are kept until the user removes them.
                   isPlanned(task), task.pinned != true,
                   !subtasks(of: task).contains(where: { $0.id == active?.taskID }), let due = task.due,
@@ -819,8 +833,10 @@ struct ParcelData: Codable, Equatable {
     }
 
     func workedSeconds(for task: WorkTask) -> Int {
-        let ids = Set([task.id] + subtasks(of: task).map(\.id))
-        return records.filter { $0.taskID.map(ids.contains) == true }.reduce(0) { $0 + $1.seconds }
+        let from = Dictionary(uniqueKeysWithValues: ([task] + subtasks(of: task)).map { ($0.id, $0.countFrom ?? .distantPast) })
+        return records.filter { record in
+            record.taskID.flatMap { from[$0] }.map { record.date >= $0 } ?? false
+        }.reduce(0) { $0 + $1.seconds }
     }
 
     func pomodoroCount(for task: WorkTask) -> String {
