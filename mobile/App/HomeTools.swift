@@ -121,6 +121,8 @@ struct QuickListView: View {
     @State private var editing: QuickItem?
     @State private var edited = ""
     @State private var ticks = 0
+    /// How tall the lines are, which is how much of the receipt has come out of the printer.
+    @State private var printed: CGFloat = 0
     /// Each tick's place on screen, where its confetti comes from.
     @State private var frames: [UUID: CGRect] = [:]
     @FocusState private var typing: Bool
@@ -161,8 +163,7 @@ struct QuickListView: View {
             // Always there, or the first tick would move the lines under the finger.
             .frame(height: 44)
             if picks { routines }
-            if full { page } else { card }
-            entry
+            desk
         }
         .background { if !full { Color.clear.contentShape(Rectangle()).onTapGesture(perform: tapBlank) } }
         .sensoryFeedback(.success, trigger: ticks)
@@ -226,21 +227,48 @@ struct QuickListView: View {
 
     private static let fullNotice = "临时列表最多 \(ParcelData.quickLimit) 条，先清掉一些吧。"
 
+    /// The receipt standing in its printer. It gets longer as lines are added, until it fills the space and scrolls.
+    private var desk: some View {
+        GeometryReader { space in
+            let head: CGFloat = full ? 62 : 16
+            let room = max(0, space.size.height - Printer.deck + Printer.tuck - 6)
+            let height = min(room, max(full ? 190 : 120, head + printed + Printer.tuck + 14))
+            ZStack(alignment: .bottom) {
+                PrinterBack().padding(.bottom, Printer.deck).allowsHitTesting(false)
+                VStack(spacing: 0) {
+                    Group { if full { ReceiptHead() } else { Color.clear } }
+                        .frame(height: head)
+                        .allowsHitTesting(false)
+                    Group { if full { page } else { card } }
+                        .padding(.bottom, Printer.tuck)
+                }
+                .frame(height: height)
+                .background { ReceiptPaper().allowsHitTesting(false) }
+                .overlay(alignment: .bottomTrailing) {
+                    if store.data.quickFinished { ReceiptStamp().padding(.trailing, 18).padding(.bottom, Printer.tuck + 14) }
+                }
+                .padding(.horizontal, full ? 30 : 24)
+                .padding(.bottom, Printer.deck - Printer.tuck)
+                .animation(.snappy(duration: 0.35), value: height)
+                entry
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        }
+    }
+
     /// On the home page. Lines past the bottom scroll; with room to spare, a drag scrolls the page.
     private var card: some View {
-        GeometryReader { space in
-            ScrollViewReader { reader in
-                ScrollView {
-                    VStack(spacing: 0) { ForEach(items) { line($0).id($0.id) } }
-                        .padding(.horizontal, 18)
-                        .frame(maxWidth: .infinity, minHeight: space.size.height, alignment: .top)
-                        .background { Color.clear.contentShape(Rectangle()).onTapGesture(perform: tapBlank) }
-                }
-                .scrollIndicators(.hidden)
-                .scrollBounceBehavior(.basedOnSize)
-                .onChange(of: items.count) { old, new in
-                    if new > old, let last = items.last { withAnimation { reader.scrollTo(last.id, anchor: .bottom) } }
-                }
+        ScrollViewReader { reader in
+            ScrollView {
+                VStack(spacing: 0) { ForEach(items) { line($0).padding(.horizontal, 16).id($0.id) } }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { printed = $0 }
+            }
+            .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: tapBlank)
+            .onChange(of: items.count) { old, new in
+                if new > old, let last = items.last { withAnimation { reader.scrollTo(last.id, anchor: .bottom) } }
             }
         }
     }
@@ -251,11 +279,11 @@ struct QuickListView: View {
                 ForEach(items) { item in
                     line(item).id(item.id)
                         .listRowBackground(Color.clear).listRowSeparator(.hidden)
-                        .listRowInsets(EdgeInsets(top: 0, leading: 22, bottom: 0, trailing: 22))
+                        .listRowInsets(EdgeInsets(top: 0, leading: 18, bottom: 0, trailing: 18))
                         .swipeActions(allowsFullSwipe: true) {
                             Button("删除", systemImage: "trash", role: .destructive) {
                                 store.change { $0.quickList?.removeAll { $0.id == item.id } }
-                            }
+                            }.tint(.red)
                             Button("编辑", systemImage: "pencil") { edited = item.text; editing = item }.tint(Orbital.orange)
                         }
                 }
@@ -263,7 +291,9 @@ struct QuickListView: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+            .scrollBounceBehavior(.basedOnSize)
             .scrollDismissesKeyboard(.interactively)
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, tall in printed = tall }
             .onChange(of: items.count) { old, new in
                 if new > old, let last = items.last { withAnimation { reader.scrollTo(last.id, anchor: .bottom) } }
             }
@@ -271,31 +301,15 @@ struct QuickListView: View {
     }
 
     private func line(_ item: QuickItem) -> some View {
-        Button { tick(item) } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Image(systemName: item.done ? "checkmark.circle.fill" : "circle")
-                    .font(.title3)
-                    .foregroundStyle(item.done ? Orbital.deep : Orbital.ink.opacity(0.4))
-                    .contentTransition(.symbolEffect(.replace))
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frames[item.id] = $0 }
-                Text(item.text)
-                    .strikethrough(item.done)
-                    .foregroundStyle(Orbital.ink.opacity(item.done ? 0.45 : 1))
-                    .multilineTextAlignment(.leading)
-                    .lineLimit(full ? nil : 2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(.vertical, 10)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(item.text)
-        .accessibilityValue(item.done ? "已完成" : "")
+        ReceiptLine(item: item, lines: full ? nil : 2, tick: { tick(item) }, circle: { frames[item.id] = $0 })
     }
 
+    /// Set into the front of the printer.
     private var entry: some View {
         HStack(spacing: 8) {
-            TextField("想到什么写什么", text: $draft)
+            TextField("", text: $draft, prompt: Text("想到什么写什么").foregroundStyle(Printer.faint))
+                .foregroundStyle(Printer.text)
+                .tint(Printer.text)
                 .focused($typing)
                 .submitLabel(.next)
                 .onSubmit {
@@ -303,21 +317,23 @@ struct QuickListView: View {
                     // Return on an empty line stops typing.
                     if !lines.isEmpty, add(lines) { draft = ""; typing = true }
                 }
+                .accessibilityLabel("想到什么写什么")
                 .opacity(dictation.listening || sorting != nil ? 0 : 1)
                 .disabled(sorting != nil)
                 .overlay(alignment: .leading) {
                     if dictation.listening {
                         Text(dictation.text.isEmpty ? "正在听…" : dictation.text).lineLimit(1).truncationMode(.head)
+                            .foregroundStyle(Printer.text)
                     } else if let sorting {
-                        Text(sorting).lineLimit(1).truncationMode(.tail).foregroundStyle(.secondary)
+                        Text(sorting).lineLimit(1).truncationMode(.tail).foregroundStyle(Printer.faint)
                     }
                 }
-                .padding(.leading, 16)
+                .padding(.leading, 18)
             Button { Task { await dictation.toggle() } } label: {
                 Image(systemName: dictation.listening ? "stop.fill" : "mic.fill")
-                    .foregroundStyle(dictation.listening ? .white : Orbital.ink)
+                    .foregroundStyle(dictation.listening ? .white : Printer.text)
                     .opacity(sorting == nil ? 1 : 0)
-                    .overlay { if sorting != nil { ProgressView().tint(Orbital.ink) } }
+                    .overlay { if sorting != nil { ProgressView().tint(Printer.text) } }
                     .frame(width: 44, height: 44)
                     .background(dictation.listening ? Orbital.orange : .clear, in: Circle())
                     .contentShape(Circle())
@@ -326,9 +342,12 @@ struct QuickListView: View {
             .disabled(sorting != nil)
             .accessibilityLabel(sorting != nil ? "正在整理" : dictation.listening ? "停止" : "语音输入")
         }
+        .padding(.trailing, 2)
         .frame(height: 48)
-        .background(Color.white.opacity(0.6), in: Capsule())
-        .padding(.horizontal, 14).padding(.top, 6).padding(.bottom, 14)
+        .background { PrinterTrough() }
+        .padding(.horizontal, 14).padding(.bottom, 12)
+        .frame(height: Printer.deck, alignment: .bottom)
+        .background { PrinterFront(corner: full ? 0 : 26) }
     }
 
     @discardableResult
@@ -534,5 +553,249 @@ struct SparksOverlay: View {
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+}
+
+/// The receipt printer 临时列表 comes out of.
+private enum Printer {
+    /// The front, up to the slot.
+    static let deck: CGFloat = 80
+    /// How far the receipt goes down behind the front.
+    static let tuck: CGFloat = 10
+    static let text = Color(red: 0.93, green: 0.91, blue: 0.87)
+    static let faint = Color(red: 0.66, green: 0.65, blue: 0.62)
+}
+
+private enum Receipt {
+    static let ink = Color(red: 0.15, green: 0.13, blue: 0.11)
+    static let pen = Color(red: 0.72, green: 0.23, blue: 0.16)
+    static let dash = Color(red: 0.56, green: 0.52, blue: 0.47)
+    static let paper = LinearGradient(stops: [
+        .init(color: Color(red: 0.95, green: 0.93, blue: 0.88), location: 0),
+        .init(color: Color(red: 0.98, green: 0.965, blue: 0.93), location: 0.06),
+        .init(color: Color(red: 0.99, green: 0.975, blue: 0.95), location: 0.5),
+        .init(color: Color(red: 0.98, green: 0.965, blue: 0.93), location: 0.94),
+        .init(color: Color(red: 0.94, green: 0.91, blue: 0.86), location: 1),
+    ], startPoint: .leading, endPoint: .trailing)
+}
+
+/// Torn along the teeth of the printer at the top.
+private struct TornPaper: Shape {
+    func path(in rect: CGRect) -> Path {
+        let teeth = max(1, (rect.width / 11).rounded()), width = rect.width / teeth, depth: CGFloat = 7
+        return Path { path in
+            path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + depth))
+            for tooth in 0..<Int(teeth) {
+                let x = rect.minX + CGFloat(tooth) * width
+                path.addLine(to: CGPoint(x: x + width / 2, y: rect.minY))
+                path.addLine(to: CGPoint(x: x + width, y: rect.minY + depth))
+            }
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+            path.closeSubpath()
+        }
+    }
+}
+
+private struct ReceiptPaper: View {
+    var body: some View {
+        TornPaper().fill(Receipt.paper)
+            // Darker where it goes into the slot.
+            .overlay(alignment: .bottom) {
+                LinearGradient(colors: [.clear, .black.opacity(0.28)], startPoint: .top, endPoint: .bottom).frame(height: 26)
+            }
+            .compositingGroup()
+            .shadow(color: .black.opacity(0.1), radius: 2, y: 1)
+            .shadow(color: .black.opacity(0.14), radius: 12, y: 6)
+    }
+}
+
+private struct DashedLine: View {
+    var body: some View {
+        Line().stroke(Receipt.dash, style: StrokeStyle(lineWidth: 1, dash: [3, 3])).frame(height: 1)
+    }
+
+    private struct Line: Shape {
+        func path(in rect: CGRect) -> Path {
+            Path { $0.move(to: CGPoint(x: 0, y: rect.midY)); $0.addLine(to: CGPoint(x: rect.maxX, y: rect.midY)) }
+        }
+    }
+}
+
+private struct ReceiptHead: View {
+    var body: some View {
+        VStack(spacing: 10) {
+            Text(Date.now, format: .verbatim("\(year: .defaultDigits).\(month: .twoDigits).\(day: .twoDigits)",
+                                             timeZone: .current, calendar: .current))
+                .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                .foregroundStyle(Receipt.ink)
+            VStack(spacing: 3) { DashedLine(); DashedLine() }.padding(.horizontal, 18)
+        }
+        .padding(.top, 10)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Pressed onto the receipt when every line is done.
+private struct ReceiptStamp: View {
+    var body: some View {
+        Text("已完成")
+            .font(.system(size: 17, weight: .heavy, design: .monospaced))
+            .padding(.horizontal, 10).padding(.vertical, 4)
+            .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(lineWidth: 2) }
+            .foregroundStyle(Receipt.pen.opacity(0.8))
+            .rotationEffect(.degrees(-7))
+            .transition(.scale(scale: 1.6).combined(with: .opacity))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+/// One line on the receipt: a tap ticks it, or a finger drawn across it to the right crosses it out.
+private struct ReceiptLine: View {
+    @Environment(\.accessibilityReduceMotion) private var still
+    let item: QuickItem
+    let lines: Int?
+    let tick: () -> Void
+    /// Where the circle is on screen.
+    let circle: (CGRect) -> Void
+    /// How much is crossed out while the finger is still drawing.
+    @State private var drawn: Double?
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Image(systemName: item.done ? "checkmark.circle" : "circle")
+                .font(.title3)
+                .foregroundStyle(item.done ? Receipt.pen : Receipt.dash)
+                .contentTransition(.symbolEffect(.replace))
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { circle($0) }
+            Text(item.text)
+                .foregroundStyle(Receipt.ink.opacity(item.done ? 0.5 : 1))
+                .multilineTextAlignment(.leading)
+                .lineLimit(lines)
+                .textRenderer(PenStrike(progress: drawn ?? (item.done ? 1 : 0)))
+                .animation(still || drawn != nil ? nil : .easeOut(duration: 0.25), value: drawn ?? (item.done ? 1 : 0))
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 12)
+        .frame(minHeight: 44)
+        .overlay(alignment: .bottom) { DashedLine().opacity(0.5) }
+        .contentShape(Rectangle())
+        .onTapGesture(perform: tick)
+        .gesture(PenDrag(enabled: !item.done) { drawn = $0 } ended: { crossed in
+            drawn = nil
+            if crossed { tick() }
+        })
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(item.text)
+        .accessibilityValue(item.done ? "已完成" : "")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction(.default, tick)
+    }
+}
+
+/// Crosses the words out in pen, line after line.
+private struct PenStrike: TextRenderer {
+    var progress: Double
+    var animatableData: Double {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        for line in layout { context.draw(line) }
+        var left = layout.reduce(0) { $0 + $1.typographicBounds.rect.width } * progress
+        for (index, line) in layout.enumerated() where left > 0 {
+            let rect = line.typographicBounds.rect, width = min(left, rect.width), lean: CGFloat = index.isMultiple(of: 2) ? 1 : -1
+            left -= width
+            var stroke = Path()
+            stroke.move(to: CGPoint(x: rect.minX, y: rect.midY + lean))
+            stroke.addQuadCurve(to: CGPoint(x: rect.minX + width, y: rect.midY + lean),
+                                control: CGPoint(x: rect.minX + width / 2, y: rect.midY - 2 * lean))
+            context.stroke(stroke, with: .color(Receipt.pen), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+        }
+    }
+}
+
+/// A drag to the right only: up and down still scroll, and left still opens 编辑 and 删除.
+private struct PenDrag: UIGestureRecognizerRepresentable {
+    let enabled: Bool
+    let moved: (Double) -> Void
+    /// True when enough was crossed out to count.
+    let ended: (Bool) -> Void
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.delegate = context.coordinator
+        pan.maximumNumberOfTouches = 1
+        pan.isEnabled = enabled
+        return pan
+    }
+
+    func updateUIGestureRecognizer(_ pan: UIPanGestureRecognizer, context: Context) { pan.isEnabled = enabled }
+
+    func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
+        let part = min(1, max(0, pan.translation(in: pan.view).x / 180))
+        switch pan.state {
+        case .began, .changed: moved(part)
+        case .ended: ended(part > 0.3)
+        case .cancelled, .failed: ended(false)
+        default: break
+        }
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = recognizer as? UIPanGestureRecognizer else { return true }
+            // After a hitch the speed can read as nothing; how far the finger went still tells the way.
+            let speed = pan.velocity(in: pan.view), way = speed == .zero ? pan.translation(in: pan.view) : speed
+            return way.x > abs(way.y) * 1.2
+        }
+
+        func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            other is UIPanGestureRecognizer
+        }
+    }
+}
+
+/// Behind the receipt: the back of the printer, with the slot it comes out of.
+private struct PrinterBack: View {
+    var body: some View {
+        LinearGradient(colors: [Color(white: 0.27), Color(white: 0.19)], startPoint: .top, endPoint: .bottom)
+            .frame(height: 24)
+            .overlay(alignment: .top) { Color.white.opacity(0.18).frame(height: 1) }
+            .overlay(alignment: .bottom) {
+                Capsule().fill(Color(white: 0.04)).frame(height: 12).padding(.horizontal, 16).offset(y: 4)
+            }
+            // A shadow would show past the sides of the home card.
+            .overlay(alignment: .top) {
+                LinearGradient(colors: [.clear, .black.opacity(0.12)], startPoint: .top, endPoint: .bottom).frame(height: 10).offset(y: -10)
+            }
+    }
+}
+
+/// In front of the receipt, and down past the bottom of the screen when it fills it.
+private struct PrinterFront: View {
+    let corner: CGFloat
+
+    var body: some View {
+        let shape = UnevenRoundedRectangle(bottomLeadingRadius: corner, bottomTrailingRadius: corner)
+        let fill = LinearGradient(colors: [Color(white: 0.21), Color(white: 0.13)], startPoint: .top, endPoint: .bottom)
+        Group {
+            if corner == 0 { Rectangle().fill(fill).ignoresSafeArea(edges: .bottom) } else { shape.fill(fill) }
+        }
+        .overlay(alignment: .top) { Color.white.opacity(0.14).frame(height: 1) }
+    }
+}
+
+/// Where the text goes in, sunk into the front.
+private struct PrinterTrough: View {
+    var body: some View {
+        Capsule()
+            .fill(Color(white: 0.11).shadow(.inner(color: .black.opacity(0.8), radius: 4, y: 3)))
+            .overlay { Capsule().strokeBorder(.black.opacity(0.5)) }
+            .background { Capsule().fill(.white.opacity(0.12)).offset(y: 1.5) }
     }
 }

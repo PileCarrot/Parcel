@@ -540,7 +540,7 @@ struct PlansView: View {
                         .onTapGesture { editText = item.text; editing = item }
                 }
                 .swipeActions {
-                    Button("删除", role: .destructive) { _ = store.change { $0.removePlanItem(item.id) } }
+                    Button("删除", role: .destructive) { _ = store.change { $0.removePlanItem(item.id) } }.tint(.red)
                 }
             }
             if room > 0 {

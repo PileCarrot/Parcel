@@ -83,7 +83,7 @@ struct ConfessionView: View {
                     .swipeActions(edge: .trailing) {
                         Button("删除", role: .destructive) {
                             store.change { $0.confessions?.removeAll { $0.id == item.id } }
-                        }
+                        }.tint(.red)
                     }
                     .swipeActions(edge: .leading) {
                         Button(item.hidden == true ? "可以拿出来" : "别拿出来") { toggleHidden(item) }.tint(Orbital.deep)
