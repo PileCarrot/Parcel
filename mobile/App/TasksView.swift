@@ -63,8 +63,6 @@ struct TasksView: View {
     @State private var listOpacity: Double = 1
     @State private var live = SidebarMotion()
     @State private var sheet: TaskSheet?
-    /// Made from the add button; its first task comes next.
-    @State private var madeCategory: String?
     /// A step just added, for the list to open its project.
     @State private var newStep: UUID?
     @State private var showingBranch = false
@@ -153,7 +151,7 @@ struct TasksView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu("添加", systemImage: "plus") {
-                    addTask
+                    Button("任务", action: add)
                     Button("固定事件") { sheet = .event(FixedEvent()) }
                     Button("导入", systemImage: "square.and.arrow.down") { sheet = .importing }
                 }
@@ -163,15 +161,9 @@ struct TasksView: View {
         .onChange(of: store.data.needsFiling, initial: true) { _, needed in
             if needed { store.change(source: .system) { $0.fileCategories() } }
         }
-        .sheet(item: $sheet, onDismiss: {
-            // The 大类 was made for a task: carry on with it.
-            guard let name = madeCategory else { return }
-            madeCategory = nil
-            sheet = .task(store.data.draft(in: name))
-        }) { sheet in
+        .sheet(item: $sheet) { sheet in
             switch sheet {
-            case .task(let task): TaskEditor(task: task, added: added)
-            case .firstCategory(let list): CategoryEditor(name: nil, list: list, saved: { madeCategory = $0 })
+            case .task(let task): TaskEditor(task: task, list: openList, added: added)
             case .category(let name, let list): CategoryEditor(name: name, list: list)
             case .list(let id): ListEditor(id: id)
             case .done: DoneTasksView()
@@ -307,28 +299,20 @@ struct TasksView: View {
         }
     }
 
-    /// Adds to the open 大类. In a list with several it asks which, and an empty list gets its first one.
-    @ViewBuilder private var addTask: some View {
-        if !showingBranch, case .list(let id) = scope {
-            let names = (store.data.categories ?? []).filter { $0.listID == id }.map(\.name)
-            if names.isEmpty {
-                Button("任务") { sheet = .firstCategory(list: id) }
-            } else if names.count == 1 {
-                Button("任务") { sheet = .task(store.data.draft(in: names[0])) }
-            } else {
-                Menu("任务") {
-                    ForEach(names, id: \.self) { name in Button(name) { sheet = .task(store.data.draft(in: name)) } }
-                    Divider()
-                    Button("新增大类", systemImage: "plus") { sheet = .firstCategory(list: id) }
-                }
-            }
-        } else {
-            Button("任务") {
-                var name: String?
-                if !showingBranch, case .category(let open) = scope { name = open }
-                sheet = .task(store.data.draft(in: name))
-            }
+    /// The open list, for a 大类 made while adding.
+    private var openList: UUID? {
+        if !showingBranch, case .list(let id) = scope { id } else { nil }
+    }
+
+    /// Adds to the open 大类, or to a list's only one. Otherwise the editor asks: often the name comes first.
+    private func add() {
+        var name: String?
+        if !showingBranch, case .category(let open) = scope { name = open }
+        if let openList {
+            let inside = (store.data.categories ?? []).filter { $0.listID == openList }
+            if inside.count == 1 { name = inside[0].name }
         }
+        sheet = .task(store.data.draft(in: name))
     }
 
     /// Shows a new step inside its project, and says where a task went that isn't on this page.
@@ -343,12 +327,11 @@ struct TasksView: View {
 }
 
 enum TaskSheet: Identifiable {
-    case task(WorkTask), category(String?, list: UUID?), firstCategory(list: UUID), list(UUID?), done, event(FixedEvent), importing
+    case task(WorkTask), category(String?, list: UUID?), list(UUID?), done, event(FixedEvent), importing
 
     var id: String {
         switch self {
         case .task(let task): task.id.uuidString
-        case .firstCategory(let list): "first-" + list.uuidString
         case .category(let name, _): "category-" + (name ?? "")
         case .list(let id): "list-" + (id?.uuidString ?? "")
         case .done: "done"
