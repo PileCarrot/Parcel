@@ -22,7 +22,7 @@ App 的数据存在手机或模拟器里的 `Application Support/ParcelMobile/st
 - **私人数据放在仓库外面**，比如 `~/Documents/Parcel-private/`。不要放进这个文件夹（`.gitignore` 已经挡住了 `/private/`、`/Parcel-private/`、`*.private.json` 和 `state.json`，但不要依赖它）。
 - **模拟器**：`mobile/Tools/sim-data.sh save` 把模拟器里的数据存到 `~/Documents/Parcel-private/state.json`（旧的会留一份带时间的副本）；`sim-data.sh load` 再放回去，`load 文件` 可以载入任何从 设置 › 导出备份 得到的文件。同时开着几台模拟器时用 `PARCEL_SIM=设备名或 UDID`。
 - **手机**：设置 › 导出备份 存到「文件」或 iCloud 云盘，换机或出问题时 导入备份。
-- **从零开始放数据**：在 + › 导入 里复制格式说明，发给自己的 AI 生成 JSON，再导入。导入只新增，同一个文件导入两次不会重复。
+- **从零开始放数据**：在首页或任务页的 + › 导入 里复制格式说明，发给自己的 AI 生成 JSON，再导入。导入只新增，同一个文件导入两次不会重复。
 
 ## 真机与续签
 

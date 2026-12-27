@@ -890,7 +890,7 @@ struct CelebrationOverlay: View {
 }
 
 /// Paper bits thrown up from the middle of the screen, falling and turning.
-private struct Confetti: View {
+struct Confetti: View {
     private struct Piece {
         let vx = Double.random(in: -420...420), vy = Double.random(in: -1050...(-450))
         let spin = Double.random(in: -9...9), tilt = Double.random(in: 0...(2 * .pi))

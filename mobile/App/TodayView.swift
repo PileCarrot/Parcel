@@ -6,6 +6,14 @@ struct TodayView: View {
     @State private var event: FixedEvent?
     @State private var importing = false
     @State private var planningMeal: Meals.Item?
+    @AppStorage(HomeTool.key) private var tools = HomeTool.standard
+    /// 临时列表 takes the card's place until its button is tapped again.
+    @AppStorage(HomeTool.listKey) private var listing = false
+    @State private var tool: HomeTool?
+    @State private var listFull = false
+    @State private var confessing = ""
+    @State private var asking: AssistantAsk?
+    @State private var askAfterNotes: AssistantAsk?
     let start: (WorkTask) -> Void
     let resumeFocus: () -> Void
     /// Hands the card's namespace up, so the timer can grow out of the card.
@@ -48,8 +56,14 @@ struct TodayView: View {
             ScrollView {
             HomeColumn(viewport: screen.size.height) {
                 Text(dateLabel(context.date)).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                ToolBar(saved: $tools, active: showsList ? .list : nil, open: open)
                 // The card and the next one tucked under it share a fixed space: pulling moves only the
                 // card's bottom edge up, and what it uncovers is the next one.
+                if showsList {
+                    QuickListView(expand: { listFull = true })
+                        .background(featuredColor, in: RoundedRectangle(cornerRadius: 26))
+                        .matchedTransitionSource(id: HomeTool.listKey, in: zoom) { $0.clipShape(RoundedRectangle(cornerRadius: 26)) }
+                } else {
                 GeometryReader { space in
                 let shown = after == nil ? 0 : peek
                 ZStack(alignment: .top) {
@@ -97,6 +111,7 @@ struct TodayView: View {
                 .highPriorityGesture(pull, including: after == nil || peeking ? .subviews : .all)
                 }
                 }
+                }
                 // How today feels: sliding it re-plans the day to match.
                 MoodBar(level: store.data.mood(now: context.date)) { store.setMood($0) }
                 weekPlan(at: context.date)
@@ -125,7 +140,38 @@ struct TodayView: View {
         .sheet(item: $task) { TaskEditor(task: $0) }
         .sheet(item: $event) { EventEditor(event: $0) }
         .sheet(isPresented: $importing) { ImportView() }
+        .sheet(item: $tool, onDismiss: {
+            asking = askAfterNotes
+            askAfterNotes = nil
+        }) { toolPage($0) }
+        .sheet(item: $asking) { AssistantView(opening: $0.text) }
+        .fullScreenCover(isPresented: $listFull) {
+            QuickListView()
+                .background(featuredColor.ignoresSafeArea())
+                .overlay { SparksOverlay() }
+                .navigationTransition(.zoom(sourceID: HomeTool.listKey, in: zoom))
+        }
         .sheet(item: $planningMeal) { MealPlanEditor(item: $0) }
+    }
+
+    private var showsList: Bool { listing && HomeTool.shown(tools).contains(.list) }
+
+    private func open(_ picked: HomeTool) {
+        switch picked {
+        case .list: withAnimation(.snappy) { listing.toggle() }
+        case .task: task = WorkTask(due: WorkTask.endOfDay())
+        case .event: event = FixedEvent()
+        case .confession, .manual, .notes: tool = picked
+        }
+    }
+
+    @ViewBuilder private func toolPage(_ tool: HomeTool) -> some View {
+        switch tool {
+        case .notes: InboxView(ask: { askAfterNotes = AssistantAsk(text: $0) })
+        case .confession: ToolSheet { ConfessionView(text: $confessing) }
+        case .manual: ToolSheet { ManualView() }
+        case .list, .task, .event: EmptyView()
+        }
     }
 
     /// This week's plan, to look at. It is ticked off and changed in the calendar, which a tap opens.
@@ -608,20 +654,21 @@ extension Orbital {
     static let deep = Color(red: 0.09, green: 0.24, blue: 0.18)
 }
 
-/// The home page from top to bottom: date, card, 状态栏, 本周计划. The card is about
+/// The home page from top to bottom: date, 小工具, card, 状态栏, 本周计划. The card is about
 /// 400 points high and leaves the plan's first line on screen; the rest scrolls.
 private struct HomeColumn: Layout {
     let viewport: CGFloat
-    private static let gaps: [CGFloat] = [12, 14, 12]
+    private static let gaps: [CGFloat] = [12, 12, 14, 12]
     /// The plan's heading and first line.
     private static let planPeek: CGFloat = 84
+    private var card: Int { 2 }
     /// Clears the round assistant button that sticks up out of the tab bar.
     private static let bottom: CGFloat = 38
 
     private func heights(_ width: CGFloat, _ subviews: Subviews) -> [CGFloat] {
-        var heights = subviews.indices.map { $0 == 1 ? 0 : subviews[$0].sizeThatFits(.init(width: width, height: nil)).height }
-        let others = heights[0] + heights[2] + min(heights[3], Self.planPeek) + Self.gaps.reduce(0, +) + Self.bottom
-        heights[1] = min(420, max(270, viewport - others))
+        var heights = subviews.indices.map { $0 == card ? 0 : subviews[$0].sizeThatFits(.init(width: width, height: nil)).height }
+        let others = heights[0] + heights[1] + heights[3] + min(heights[4], Self.planPeek) + Self.gaps.reduce(0, +) + Self.bottom
+        heights[card] = min(420, max(270, viewport - others))
         return heights
     }
 

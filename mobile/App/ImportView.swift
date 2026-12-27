@@ -60,10 +60,10 @@ struct ImportView: View {
                     }
                     Section {
                         Button(copied ? "已复制" : "复制格式说明", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                            UIPasteboard.general.string = TaskImport.guide
+                            UIPasteboard.general.string = TaskImport.guide(for: store.data)
                             copied = true
                         }
-                        if let guide = Self.file("Parcel 导入格式.md", TaskImport.guide) {
+                        if let guide = Self.file("Parcel 导入格式.md", TaskImport.guide(for: store.data)) {
                             ShareLink(item: guide) { Label("保存或发送格式说明", systemImage: "square.and.arrow.up") }
                         }
                         if let sample = Self.file("Parcel 示例.json", TaskImport.sample) {
@@ -72,7 +72,7 @@ struct ImportView: View {
                     } header: {
                         Text("让你的 AI 帮你生成")
                     } footer: {
-                        Text("把格式说明发给 Claude、ChatGPT 等，再跟它说说你的待办、课表和目标，让它生成 JSON 文件，存到「文件」里再回来导入。")
+                        Text("格式说明里带着你现在的列表和大类名字。把它发给 Claude、ChatGPT 等，再跟它说说你的待办、课表和目标，让它生成 JSON 文件，存到「文件」里再回来导入。")
                     }
                 }
             }
@@ -100,11 +100,19 @@ struct ImportView: View {
             LabeledContent("任务", value: "\(result.tasks.count) 个")
             LabeledContent("固定事件", value: "\(result.events.count) 个")
             LabeledContent("计划和目标", value: "\(result.plans.count) 条")
+            if !result.categories.isEmpty { LabeledContent("新的大类", value: "\(result.categories.count) 个") }
         } header: {
             Text(fileName).textCase(nil)
         } footer: {
             if result.isEmpty { Text("文件里的内容 App 里都已经有了，没有要新增的。") }
             else { Text("确认没问题，点右上角「导入」。") }
+        }
+        if !result.categories.isEmpty {
+            Section("新的大类") {
+                ForEach(result.categories, id: \.info.name) { item in
+                    LabeledContent(item.info.name, value: [item.list, item.info.type.label].compactMap { $0 }.joined(separator: " · "))
+                }
+            }
         }
         if !result.tasks.isEmpty {
             Section("任务") {

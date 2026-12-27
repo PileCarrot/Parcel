@@ -19,7 +19,9 @@ final class Dictation: ObservableObject {
     private var heard = ""
     private var limit: Task<Void, Never>?
     /// One go is at most this long; it stops by itself after that.
-    static let longest: Duration = .seconds(30)
+    private let longest: Duration
+
+    init(longest: Duration = .seconds(30)) { self.longest = longest }
 
     func toggle() async {
         if listening { stop() } else { await start() }
@@ -48,7 +50,7 @@ final class Dictation: ObservableObject {
             self.request = request
             listening = true
             limit = Task { [weak self] in
-                try? await Task.sleep(for: Self.longest)
+                try? await Task.sleep(for: longest)
                 guard !Task.isCancelled else { return }
                 self?.stop()
             }

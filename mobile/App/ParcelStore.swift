@@ -361,7 +361,7 @@ extension ParcelStore {
     /// Private to a person but kept outside `ParcelData`.
     private static let personalKeys = [InboxNote.key, "shareMealPlansAI", ManualView.shareKey, "syncLifeRecords", AIConsent.key,
                                        AssistantPreferences.key, FocusGoal.key, ConfessionRoom.nameKey, ConfessionRoom.iconKey,
-                                       "parcel.tasks.scope", "parcel.tasks.hidden"]
+                                       "parcel.tasks.scope", "parcel.tasks.hidden", HomeTool.key, HomeTool.listKey]
 
     var owner: UUID? { UserDefaults.standard.string(forKey: Self.ownerKey).flatMap(UUID.init(uuidString:)) }
 

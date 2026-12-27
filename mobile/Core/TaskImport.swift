@@ -8,6 +8,8 @@ struct TaskImport: Equatable {
     var tasks: [WorkTask] = []
     var events: [FixedEvent] = []
     var plans: [PlanLine] = []
+    /// 大类 the app doesn't have yet. One it has keeps its settings.
+    var categories: [NewCategory] = []
     /// Titles left out because an unfinished task with the same title and category already exists.
     var skipped: [String] = []
 
@@ -17,11 +19,19 @@ struct TaskImport: Equatable {
         let text: String
     }
 
+    struct NewCategory: Equatable {
+        /// Without a list ID: the list goes by name until the import is applied, and is made if there is none.
+        let info: CategoryInfo
+        let list: String?
+    }
+
+    static let categoryLimit = 50
+    static let categoryNameLimit = 30
     static let taskLimit = 500
     static let eventLimit = 500
     static let planLimit = 100
 
-    var isEmpty: Bool { tasks.isEmpty && events.isEmpty && plans.isEmpty }
+    var isEmpty: Bool { tasks.isEmpty && events.isEmpty && plans.isEmpty && categories.isEmpty }
 
     // MARK: Reading
 
@@ -40,7 +50,14 @@ struct TaskImport: Equatable {
         var tasks: [Task]?
         var events: [Event]?
         var plans: [Plan]?
+        var categories: [Category]?
 
+        struct Category: Decodable {
+            var name: String
+            var list: String?
+            var type: String?
+            var planned: Bool?
+        }
         struct Task: Decodable {
             var title: String
             var category: String?
@@ -60,6 +77,10 @@ struct TaskImport: Equatable {
             var title: String
             var start: String
             var end: String
+            var location: String?
+            var notes: String?
+            var reminders: [Int]?
+            var alarm: Bool?
         }
         struct Plan: Decodable {
             var scope: String
@@ -164,6 +185,28 @@ struct TaskImport: Equatable {
 
     static func build(_ file: File, into existing: ParcelData, now: Date, calendar: Calendar) throws -> TaskImport {
         var result = TaskImport()
+        let categories = file.categories ?? []
+        guard categories.count <= categoryLimit else { throw ImportError("一次最多导入 \(categoryLimit) 个大类。") }
+        for item in categories {
+            guard let name = clean(item.name), name.count <= categoryNameLimit else {
+                throw ImportError("有大类没有名字或名字太长（最多 \(categoryNameLimit) 字）。")
+            }
+            let list = clean(item.list)
+            guard (list?.count ?? 0) <= categoryNameLimit else { throw ImportError("大类「\(name)」的列表名太长（最多 \(categoryNameLimit) 字）。") }
+            guard existing.categories?.contains(where: { $0.name == name }) != true,
+                  !result.categories.contains(where: { $0.info.name == name }) else { continue }
+            // As when one is added by hand: things in 想做 are kept, not timed, and only 番茄钟 is scheduled.
+            let wish = existing.list(named: list)?.isWish == true || existing.lists == nil && list == ParcelData.wishListName
+            var info = CategoryInfo(name: name, type: wish ? .saved : .pomodoro)
+            if let type = clean(item.type) {
+                guard let value = CategoryType.allCases.first(where: { $0.label == type || $0.rawValue.lowercased() == type.lowercased() }) else {
+                    throw ImportError("大类「\(name)」的类型「\(type)」看不懂，用 \(CategoryType.allCases.map(\.label).joined(separator: " / "))。")
+                }
+                info.type = value
+            }
+            info.planned = item.planned ?? (info.type == .pomodoro)
+            result.categories.append(NewCategory(info: info, list: list))
+        }
         let work = existing.settings.work
         let parentTitle = { (task: WorkTask) in task.parentTaskID.flatMap { id in existing.tasks.first { $0.id == id }?.title } }
         // Unfinished tasks already in the app, by category, project and title.
@@ -277,7 +320,20 @@ struct TaskImport: Equatable {
                 result.skipped.append(title)
                 continue
             }
-            result.events.append(FixedEvent(title: title, start: start, end: end))
+            var event = FixedEvent(title: title, start: start, end: end)
+            event.location = clean(item.location)
+            event.notes = clean(item.notes)
+            guard (event.location?.count ?? 0) <= 200, (event.notes?.count ?? 0) <= 2000 else {
+                throw ImportError("固定事件「\(title)」的地点（最多 200 字）或备注（最多 2000 字）太长。")
+            }
+            if let reminders = item.reminders {
+                guard reminders.allSatisfy(FixedEvent.reminderChoices.contains) else {
+                    throw ImportError("固定事件「\(title)」的提醒只能用这些分钟数：\(FixedEvent.reminderChoices.map(String.init).joined(separator: "、"))。")
+                }
+                event.reminders = Array(Set(reminders)).sorted()
+            }
+            if item.alarm == true { event.alarm = true }
+            result.events.append(event)
         }
 
         let plans = file.plans ?? []
@@ -334,10 +390,25 @@ struct TaskImport: Equatable {
     // MARK: Guide
 
     /// What the user hands their own AI so it can write a file this app reads.
+    /// With the user's own lists and 大类 at the end, so the AI files things under names the app has.
+    static func guide(for data: ParcelData) -> String {
+        let known = data.categories ?? []
+        guard !known.isEmpty else { return guide }
+        func line(_ name: String, _ own: [CategoryInfo]) -> String {
+            "- \(name)：" + (own.isEmpty ? "还没有大类" : own.map { "\($0.name)（\($0.type.label)）" }.joined(separator: "、"))
+        }
+        let alone = known.filter { $0.listID == nil }
+        let lines = (data.lists ?? []).map { list in line(list.name, known.filter { $0.listID == list.id }) }
+            + (alone.isEmpty ? [] : [line("不在列表里", alone)])
+        return guide + "\n\n## 我现在的列表和大类\n\n能放进这些大类的，就用一样的名字，不用再写进 `categories`。\n\n" + lines.joined(separator: "\n") + "\n"
+    }
+
     static let guide = """
     # Parcel 导入格式
 
-    把这份说明发给你的 AI（Claude、ChatGPT 等），再告诉它你的待办、课表和目标，让它按下面的格式生成一个 JSON 文件。然后在 Parcel 里点「+ › 导入」，选这个文件，确认后就会加进来。也可以用 CSV，但 CSV 只能导入任务。
+    把这份说明发给你的 AI（Claude、ChatGPT 等），再告诉它你的待办、课表和目标，让它按下面的格式生成一个 JSON 文件。然后在 Parcel 首页或任务页点「+ › 导入」，选这个文件，确认后就会加进来。也可以用 CSV，但 CSV 只能导入任务。
+
+    任务页有两层：列表（开始时有「学习工作」「生活」「想做」）里放大类，大类里放任务。
 
     导入只会新增，不会删除或修改已有内容。同一个大类里已经有同名、还没完成的任务会被跳过，所以同一个文件导入两次也不会重复。
 
@@ -345,6 +416,11 @@ struct TaskImport: Equatable {
 
     ```json
     {
+      "categories": [
+        { "name": "作品集", "list": "学习工作", "type": "番茄钟" },
+        { "name": "想看的电影", "list": "想做", "type": "收藏" },
+        { "name": "运动", "list": "生活", "type": "打卡" }
+      ],
       "tasks": [
         {
           "title": "作品集排版",
@@ -361,10 +437,12 @@ struct TaskImport: Equatable {
             { "title": "排版项目一", "pomodoros": 3, "due": "2026-12-28" }
           ]
         },
-        { "title": "看电影《某某》", "category": "生活", "pomodoros": 4, "wish": true, "kind": "生活" }
+        { "title": "看电影《某某》", "category": "想看的电影", "notes": "朋友推荐的" },
+        { "title": "拉伸十分钟", "category": "运动" }
       ],
       "events": [
-        { "title": "组会", "start": "2026-12-22 14:00", "end": "2026-12-22 15:30" }
+        { "title": "组会", "start": "2026-12-22 14:00", "end": "2026-12-22 15:30",
+          "location": "三楼会议室", "reminders": [30, 5] }
       ],
       "plans": [
         { "scope": "week", "text": "交作品集初稿", "date": "2026-12-22" },
@@ -374,26 +452,39 @@ struct TaskImport: Equatable {
     }
     ```
 
-    三个部分都可以不写，只写需要的。
+    四个部分都可以不写，只写需要的。
+
+    ### categories（新的大类）
+
+    只写 App 里还没有的大类；已经有的保持原样，写了也不会改。任务用到的大类没写在这里也能导入，会单独放在列表外面。
+
+    | 字段 | 必填 | 说明 |
+    |---|---|---|
+    | name | 是 | 大类的名字，最多 30 字。任务的 `category` 要写得一模一样 |
+    | list | 否 | 放进哪个列表。没有这个列表会新建，不写就单独放 |
+    | type | 否 | 番茄钟（要花时间做的事，有进度和计时）/ 打卡（每天重复的习惯）/ 记次数（做一次记一次）/ 收藏（想看的、想去的，只存着）。不写的话，「想做」里的是收藏，其他是番茄钟 |
+    | planned | 否 | 要不要自动排进日程，`true` / `false`。不写的话只有番茄钟会排；打卡和记次数暂时都不排 |
 
     ### tasks（任务）
 
     | 字段 | 必填 | 说明 |
     |---|---|---|
     | title | 是 | 标题，最多 160 字 |
-    | category | 否 | 大类，比如「作品集」「课内作业」。不写就放进「待分类」。步骤不写就跟项目同一个大类 |
+    | category | 否 | 大类的名字，要和 App 里或上面 `categories` 里的一样。不写就放进「待分类」。步骤不写就跟项目同一个大类 |
     | pomodoros | 否 | 预计几个番茄（1–400），不写是 5 个 |
     | due | 否 | 截止日期。`2026-12-31` 表示那天结束前；也可以写 `2026-12-31 18:00` |
     | earliest | 否 | 最早哪天开始，格式同上 |
     | priority | 否 | 高 / 中 / 低 |
     | energy | 否 | 需要的精力：高 / 中 / 低 |
     | kind | 否 | 输入（看、学）/ 输出（写、做）/ 其他 / 生活（家务、杂事） |
-    | wish | 否 | `true` 表示「想做」：不是必须做的，只在晚上的想做时段排 |
+    | wish | 否 | `true` 表示不是必须做的，会出现在「想做」里。大类已经在「想做」列表里就不用写 |
     | tags | 否 | 标签：Vibe coding 时可做、通勤可做、Token 消耗大、在家做、在学校做（地点只能选一个） |
-    | notes | 否 | 备注，最多 2000 字 |
+    | notes | 否 | 备注，最多 2000 字。点开任务最先看到的就是它，背景、链接、要求都可以写在这里 |
     | steps | 否 | 拆成的步骤，字段同上，最多两层（步骤下面不能再有步骤） |
 
-    有步骤的任务就是一个「项目」，排程时排的是它的步骤。
+    有步骤的任务就是一个「项目」，排程时排的是它的步骤。打卡、记次数和收藏只需要标题、大类和备注，不用写番茄和步骤。
+
+    「想做」里排进日程、又有截止日期的，过期几天后会自动删除，所以一般不要给它们写 due。
 
     ### events（固定事件，比如课、会、约好的事）
 
@@ -402,6 +493,12 @@ struct TaskImport: Equatable {
     | title | 是 | 标题 |
     | start | 是 | 开始，`2026-12-22 14:00` |
     | end | 是 | 结束，要晚于开始 |
+    | location | 否 | 地点，最多 200 字 |
+    | notes | 否 | 备注，最多 2000 字 |
+    | reminders | 否 | 提前几分钟提醒，可以写多个：0、5、10、15、30、60、120、1440。不写是 15 和 5，写 `[]` 是不提醒 |
+    | alarm | 否 | `true` 表示开始时响闹钟 |
+
+    每周重复的课要每一次各写一条。
 
     ### plans（计划和目标，每条一行，最多 60 字）
 
@@ -426,17 +523,20 @@ struct TaskImport: Equatable {
     - 「项目」填一个任务的标题，这一行就变成那个任务的步骤（那个任务可以在同一个文件里，也可以已经在 App 里）。
     - 「想做」填 是 / 否。多个标签用分号隔开。
     - 用 UTF-8 编码保存。
+    - CSV 不能设置大类放在哪个列表，要设置请用 JSON。
 
     ## 给 AI 的提示
 
     - 只输出 JSON 本身，不要加解释，不要加注释。
     - 不确定的字段就不写，不要编。
+    - 先用已有的大类；真的没有合适的，再在 `categories` 里加新的，不要加太多。
     - 番茄是 25 分钟左右的一段专注；一件事要做 2 小时就是 4–5 个番茄。
     """
 
     /// A small example file the user can try first.
     static let sample = """
     {
+      "categories": [ { "name": "作品集", "list": "学习工作" } ],
       "tasks": [
         { "title": "作品集排版", "category": "作品集", "pomodoros": 4, "due": "2026-12-31", "kind": "输出",
           "steps": [ { "title": "选封面图", "pomodoros": 1 }, { "title": "排版项目一", "pomodoros": 3 } ] }
@@ -453,9 +553,31 @@ struct ImportError: LocalizedError, Equatable {
 }
 
 extension ParcelData {
+    static let wishListName = "想做"
+
+    func list(named name: String?) -> CategoryList? {
+        guard let name else { return nil }
+        return lists?.first { $0.name == name } ?? (name == Self.wishListName ? wishList : nil)
+    }
+
     /// Adds what was read. Plans past a period's limit are left out; returns how many were.
     @discardableResult
     mutating func apply(_ file: TaskImport, now: Date = .now, calendar: Calendar = .current) -> Int {
+        if !file.categories.isEmpty {
+            // Makes the starting lists on a new phone, before anything asks for them by name.
+            if lists == nil { fileCategories() }
+            for item in file.categories {
+                var info = item.info
+                if let name = item.list, list(named: name) == nil { lists = (lists ?? []) + [CategoryList(name: name)] }
+                info.listID = list(named: item.list)?.id
+                if let index = categories?.firstIndex(where: { $0.name == info.name }) {
+                    // Only just made with the starting lists above.
+                    if !tasks.contains(where: { $0.category == info.name }) { categories?[index] = info }
+                } else {
+                    categories = (categories ?? []) + [info]
+                }
+            }
+        }
         for task in file.tasks { addTask(task) }
         events.append(contentsOf: file.events)
         var dropped = 0

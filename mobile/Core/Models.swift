@@ -441,6 +441,8 @@ struct ParcelData: Codable, Equatable {
     var mood: MoodLog?
     /// 忏悔室: short lines from the user's lower and bolder moments. On this device and in backups only, never synced or sent to AI.
     var confessions: [Confession]?
+    /// 临时列表. On this device and in backups only.
+    var quickList: [QuickItem]?
     /// The task page's lists, and every 大类 with its settings, both in display order. On this device and in backups
     /// only. Nil until `fileCategories` first runs.
     var lists: [CategoryList]?
