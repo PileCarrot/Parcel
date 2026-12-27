@@ -9,8 +9,38 @@ enum Orbital {
     static let link = Color(red: 0.0, green: 0.35, blue: 0.85)
 }
 
+/// A choice in a form. Its arrows already show it can be tapped, so it isn't blue.
+struct MenuPicker<Title: StringProtocol, Value: Hashable, Content: View>: View {
+    private let title: Title
+    private let selection: Binding<Value>
+    private let content: Content
+
+    init(_ title: Title, selection: Binding<Value>, @ViewBuilder content: () -> Content) {
+        (self.title, self.selection, self.content) = (title, selection, content())
+    }
+
+    var body: some View { Picker(title, selection: selection) { content }.tint(Orbital.ink) }
+}
+
 @main
 struct ParcelApp: App {
+    init() {
+        // The system's back arrow would take the app's blue.
+        let ink = UIColor(Orbital.ink)
+        let arrow = UIImage(systemName: "chevron.backward", withConfiguration: UIImage.SymbolConfiguration(weight: .semibold))?
+            .withTintColor(ink, renderingMode: .alwaysOriginal)
+        let bar = UINavigationBar.appearance()
+        let solid = UINavigationBarAppearance(), clear = UINavigationBarAppearance()
+        solid.configureWithDefaultBackground()
+        clear.configureWithTransparentBackground()
+        for look in [solid, clear] {
+            look.setBackIndicatorImage(arrow, transitionMaskImage: arrow)
+            look.backButtonAppearance.normal.titleTextAttributes = [.foregroundColor: ink]
+        }
+        bar.standardAppearance = solid
+        bar.scrollEdgeAppearance = clear
+    }
+
     @UIApplicationDelegateAdaptor(ParcelNotifications.self) private var notifications
     @StateObject private var login = CloudLogin()
     @StateObject private var store = ParcelStore.shared

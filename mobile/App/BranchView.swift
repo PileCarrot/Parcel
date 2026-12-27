@@ -216,7 +216,7 @@ struct NodeEditor: View {
     var body: some View {
         NavigationStack {
             Form {
-                Picker("上级节点", selection: $node.parentID) {
+                MenuPicker("上级节点", selection: $node.parentID) {
                     Text("根节点").tag(UUID?.none)
                     ForEach(store.data.nodes.filter { $0.id != node.id }) { Text($0.title).tag(Optional($0.id)) }
                 }

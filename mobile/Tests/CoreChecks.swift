@@ -759,7 +759,7 @@ struct CoreChecks {
         precondition(Scheduler.pressure(idle, now: now) == .calm && !idle.shown(.week, now: now).contains { $0.id == essay.id })
         // 种草 past a date stays; scheduled 想做 still expire.
         var old = data
-        for index in [2, 3] { old.tasks[index].due = now.addingTimeInterval(-30 * 86400) }
+        for index in [2, 3] { old.tasks[index].due = now.addingTimeInterval(-120 * 86400) }
         precondition(old.expiredWishes(now: now) == [film.id])
 
         // 打卡 and 记次数. Days change at 04:00.
@@ -1204,14 +1204,18 @@ struct CoreChecks {
         data.settings.wishSafetyFactor = 2
         precondition(Scheduler.wishesAllowed(data, now: at(9), calendar: calendar))
 
-        // An unfinished wish is deleted 7 days after its deadline day (days change at 04:00);
+        // An unfinished wish is deleted 90 days after its deadline day (days change at 04:00);
         // 0 means when that day ends, -1 never. Done wishes and required tasks stay.
         var wishes = ParcelData(tasks: [WorkTask(title: "看展", estimate: 60, isOptional: true, due: at(12)),
                                         WorkTask(title: "作业", estimate: 60, due: at(12)),
                                         WorkTask(title: "已看", status: .done, estimate: 60, isOptional: true, due: at(12))])
         let film2 = wishes.tasks[0].id
-        precondition(wishes.expiredWishes(now: at(3, plusDays: 8), calendar: calendar).isEmpty)
-        precondition(wishes.expiredWishes(now: at(5, plusDays: 8), calendar: calendar) == [film2])
+        precondition(wishes.expiredWishes(now: at(3, plusDays: 91), calendar: calendar).isEmpty)
+        precondition(wishes.expiredWishes(now: at(5, plusDays: 91), calendar: calendar) == [film2])
+        // The old default of a week becomes three months.
+        wishes.settings.wishExpiryDays = 7
+        let longer = try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(wishes.settings))
+        precondition(longer.wishExpiryDays == 90 && longer.isValid)
         wishes.settings.wishExpiryDays = 0
         precondition(wishes.expiredWishes(now: at(23), calendar: calendar).isEmpty)
         precondition(wishes.expiredWishes(now: at(4, plusDays: 1), calendar: calendar) == [film2])

@@ -326,7 +326,7 @@ struct Settings: Codable, Equatable {
     var wishSafetyFactor = 3.0
     /// An unfinished optional task is deleted this many days after its deadline day ends
     /// (0: when that day ends). -1: never.
-    var wishExpiryDays = 7
+    var wishExpiryDays = 90
     /// Nightly sleep, in minutes since midnight; it may run past midnight.
     var sleepFrom = 22 * 60
     var sleepUntil = 6 * 60
@@ -373,7 +373,7 @@ struct Settings: Codable, Equatable {
             meals.allSatisfy { !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.name.count <= MealSlot.nameLimit &&
                 (0..<1440).contains($0.start) && (5...180).contains($0.minutes) } &&
             (0..<1440).contains(wishFrom) && (1...1440).contains(wishUntil) && wishFrom < wishUntil &&
-            (1...6).contains(wishSafetyFactor) && (-1...30).contains(wishExpiryDays) &&
+            (1...6).contains(wishSafetyFactor) && (-1...90).contains(wishExpiryDays) &&
             (0..<1440).contains(sleepFrom) && (0..<1440).contains(sleepUntil) && sleepFrom != sleepUntil &&
             (1...4).contains(sleepSafetyFactor) && categoryColors.count <= 100
     }
@@ -406,6 +406,8 @@ extension Settings {
         wishUntil = try c.decodeIfPresent(Int.self, forKey: .wishUntil) ?? d.wishUntil
         wishSafetyFactor = try c.decodeIfPresent(Double.self, forKey: .wishSafetyFactor) ?? d.wishSafetyFactor
         wishExpiryDays = try c.decodeIfPresent(Int.self, forKey: .wishExpiryDays) ?? d.wishExpiryDays
+        // It used to be a week by default, which was too soon.
+        if wishExpiryDays == 7 { wishExpiryDays = d.wishExpiryDays }
         sleepFrom = try c.decodeIfPresent(Int.self, forKey: .sleepFrom) ?? d.sleepFrom
         sleepUntil = try c.decodeIfPresent(Int.self, forKey: .sleepUntil) ?? d.sleepUntil
         sleepSafetyFactor = try c.decodeIfPresent(Double.self, forKey: .sleepSafetyFactor) ?? d.sleepSafetyFactor
