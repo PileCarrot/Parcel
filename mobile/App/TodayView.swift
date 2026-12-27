@@ -162,7 +162,7 @@ struct TodayView: View {
         case .list:
             if showsList { withAnimation(.snappy) { listing = false }; return }
             // Finished last time, but the app was left before it could close.
-            if store.data.quickFinished, store.data.quickList?.isEmpty == false { store.change { $0.quickList = nil } }
+            if store.data.quickFinished { store.change { $0.quickList = nil } }
             listing = true
             listFull = true
         case .task, .event, .confession, .manual, .notes: tool = picked

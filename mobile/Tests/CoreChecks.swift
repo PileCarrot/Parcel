@@ -288,7 +288,10 @@ struct CoreChecks {
         data.quickRoutines = []
         precondition(data.routines.isEmpty && data.quickList!.count == 2)
         data.toggleQuick(data.quickList![1].id)
-        precondition(data.quickFinished && ParcelData().quickFinished)
+        precondition(data.quickFinished && !ParcelData().quickFinished)
+        var cleared = data
+        cleared.quickList = []
+        precondition(!cleared.quickFinished)
         // Kept in backups, never in what is synced, and old backups still open.
         let back = try ParcelData.decode(data.encoded())
         precondition(back.quickList == data.quickList)
