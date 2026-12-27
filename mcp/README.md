@@ -80,12 +80,12 @@ args = ["/完整路径/Parcel-github/mcp/parcel-mcp.mjs"]
 
 ## 远程版
 
-**代码写好了，还没有上线。** 地址会是 `https://eqrwymylblbcehfeseka.supabase.co/functions/v1/mcp`。
+地址：`https://eqrwymylblbcehfeseka.supabase.co/functions/v1/mcp`（2026-12-27 上线）。
 
 连接时在 AI 里填这个地址，登录方式选 OAuth，浏览器会打开「连接 Parcel」页：用 Parcel 账号的邮箱登录，看清要连的是哪个 AI，点「允许」。
 
 - 只给任务、固定事件、计划和专注记录。AI 拿到的令牌读不到饮食和睡眠，也用不了小P的次数（数据库里挡住，见 `20261227000100_assistant_tokens.sql`）。
-- 断开：直接打开「连接 Parcel」页登录，点「断开」。
+- 断开：直接打开[「连接 Parcel」页](https://pilecarrot.github.io/Parcel/connect/)登录，点「断开」。
 - 时区：ChatGPT 会带上当前时区；其他 AI 用点「允许」时浏览器的时区。换了时区就断开重连一次。
 - 能不能加自定义 MCP 由 AI 那边的套餐决定：Claude 各档都可以（免费版 1 个）；OpenAI 的帮助页只写了 Business、Enterprise 和 Edu 的网页版。
 
@@ -97,15 +97,15 @@ args = ["/完整路径/Parcel-github/mcp/parcel-mcp.mjs"]
 | `supabase/functions/mcp/` | 远程版入口：检查登录、选时区、HTTP |
 | `web/connect/` | 「连接 Parcel」页，由 `.github/workflows/pages.yml` 发布到 GitHub Pages |
 
-### 上线步骤（每一步都要项目所有者同意）
+### 上线步骤（2026-12-27 已做完；重做时每一步都要项目所有者同意）
 
 1. 部署数据库迁移 `20261227000100_assistant_tokens.sql`。**必须最先做**：没有它，AI 的令牌能读到饮食和睡眠。不要带上没部署的 `20261218000200_life_events.sql`；以后要部署它时，也得先挡住带 `client_id` 的令牌。
 2. 部署函数：`supabase functions deploy mcp --remote=<ref> --use-api --no-verify-jwt`。
 3. GitHub 仓库 Settings › Pages，Source 选 GitHub Actions，运行一次 `pages` 工作流。
-4. Supabase › Authentication › URL Configuration：Site URL 改成 `https://pilecarrot.github.io/Parcel`。先记下原来的值；App 和本机版的登录都自带回跳地址，允许列表不动。
+4. Supabase › Authentication › URL Configuration：Site URL 改成 `https://pilecarrot.github.io/Parcel`。原来是 `http://localhost:3000`；App 和本机版的登录都自带回跳地址，允许列表不动。
 5. Supabase › Authentication › OAuth Server：打开，Authorization Path 填 `/connect/`，打开 Dynamic Client Registration。
 
-不要用 `supabase config push`。出问题时关掉第 5 步的开关，所有 AI 就都连不上了，App 不受影响。
+第 4、5 步可以在控制台改，也可以用命令行：在仓库外的空目录里 `config pull` 读出线上全部设置，只改这几项，`config diff` 确认没有别的差异，再 `config push`。**不要推仓库里的 `supabase/config.toml`**，它不全。出问题时关掉第 5 步的开关，所有 AI 就都连不上了，App 不受影响。
 
 ## 其他
 

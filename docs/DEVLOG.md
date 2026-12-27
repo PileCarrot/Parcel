@@ -155,7 +155,7 @@
 
 部署注意：
 - 本机 Supabase CLI 已登录但仓库没 link，命令都加 `--remote=<project ref>`（ref 见 `mobile/Core/AIService.swift`）。
-- **不要** `supabase config push`：仓库里的配置不全，会覆盖线上 Auth 设置。
+- **不要**用仓库里的 `supabase/config.toml` 做 `supabase config push`：配置不全，会覆盖线上 Auth 设置。要改设置，先在仓库外 `config pull`，只改要改的，`config diff` 确认后再推（见 `mcp/README.md`）。
 - **不要**在完整仓库直接 `db push`：会把 life_events 一起发上去。先 `--dry-run` 看清单；上次是在临时目录里只放要发的迁移再推。
 - 部署、迁移、改 Secrets 前先问项目所有者。
 
@@ -187,7 +187,7 @@ PR #16、#17、#18 已合并进 main。
 
 2026-12-21 起 MCP 可以写：`find_free_time`、`add_event`、`add_task`、`undo_added`（见 `supabase/functions/_shared/parcel/write.mjs`）。只加不改，标 source = ai，只能撤回 AI 加的且之后没人改过的。云端实测过一次加固定事件再撤回。
 
-**远程 MCP（remote-mcp，2026-12-27）代码写好、本机测过，没有上线。** 给网页和手机上的 ChatGPT、Claude 用，工具和本机版同一份代码（`supabase/functions/_shared/parcel/`）。登录用 Supabase Auth 自带的 OAuth 服务器（现在是关的），授权页是 `web/connect/`。AI 的令牌带 `client_id`，迁移 `20261227000100_assistant_tokens.sql` 让它读不到饮食睡眠、用不了 `parcel_sync_v1` 和小P次数，**所以迁移要先于打开 OAuth**。上线步骤见 `mcp/README.md`「远程版」，每一步都要项目所有者同意。
+**远程 MCP（remote-mcp，2026-12-27）已经上线：迁移、云函数 `mcp`、授权页（https://pilecarrot.github.io/Parcel/connect/ ）、Site URL、OAuth 服务器和动态注册。**真实的 ChatGPT 和 Claude 还没连过。** 给网页和手机上的 ChatGPT、Claude 用，工具和本机版同一份代码（`supabase/functions/_shared/parcel/`）。登录用 Supabase Auth 自带的 OAuth 服务器，授权页是 `web/connect/`。AI 的令牌带 `client_id`，迁移 `20261227000100_assistant_tokens.sql` 让它读不到饮食睡眠、用不了 `parcel_sync_v1` 和小P次数，**以后加新的 RPC 也要想到这种令牌**（没部署的 life_events 就还没挡）。步骤和怎么关掉见 `mcp/README.md`「远程版」。
 
 以下是只读版的记录：
 
@@ -340,6 +340,12 @@ Supabase 已部署任务与 Branch 节点同步、每日额度和 parse v2 协�
 ---
 
 ## 日志
+
+### 2026-12-27｜Claude Code：远程 MCP 上线（PR #58，分支 `remote-mcp-live`）
+
+- 项目所有者同意后按顺序做了：迁移 `20261227000100_assistant_tokens.sql`（从临时目录推，没带 life_events）、部署函数 `mcp`、合并并发布 GitHub Pages、Site URL 从 `http://localhost:3000` 改成 `https://pilecarrot.github.io/Parcel`、打开 OAuth 服务器和动态注册。
+- 验证：迁移前后账号数据指纹一致；线上带 `client_id` 的令牌读饮食睡眠、v1 和占小P次数都被拒，App 的令牌不受影响；函数对没有令牌和错的令牌返回 401 和发现信息；Auth 设置读回来只变了这几项；官方 MCP 客户端对真实地址完成发现和注册，跳到线上授权页。
+- 没验证：登录并点「允许」之后的步骤、真实的 ChatGPT 和 Claude、AI 的令牌能不能改账号资料。
 
 ### 2026-12-27｜Claude Code：远程 MCP（分支 `remote-mcp`）
 
