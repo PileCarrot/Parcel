@@ -105,6 +105,7 @@ struct ToolSheet<Page: View>: View {
 /// 临时列表, in the place of the home card or filling the screen: tick things off, type or say more.
 struct QuickListView: View {
     @EnvironmentObject private var store: ParcelStore
+    @EnvironmentObject private var login: CloudLogin
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     /// Set on the home page: a tap beside the lines fills the screen.
@@ -112,6 +113,8 @@ struct QuickListView: View {
     @AppStorage(FocusSound.key) private var sound = FocusSound.off
     @StateObject private var dictation = Dictation(longest: .seconds(60))
     @State private var draft = ""
+    /// What was said, while the AI works out the things to do in it.
+    @State private var sorting: String?
     @State private var editing: QuickItem?
     @State private var edited = ""
     @State private var ticks = 0
@@ -244,22 +247,28 @@ struct QuickListView: View {
                     // Return on an empty line stops typing.
                     if !lines.isEmpty, add(lines) { draft = ""; typing = true }
                 }
-                .opacity(dictation.listening ? 0 : 1)
+                .opacity(dictation.listening || sorting != nil ? 0 : 1)
+                .disabled(sorting != nil)
                 .overlay(alignment: .leading) {
                     if dictation.listening {
                         Text(dictation.text.isEmpty ? "正在听…" : dictation.text).lineLimit(1).truncationMode(.head)
+                    } else if let sorting {
+                        Text(sorting).lineLimit(1).truncationMode(.tail).foregroundStyle(.secondary)
                     }
                 }
                 .padding(.leading, 16)
             Button { Task { await dictation.toggle() } } label: {
                 Image(systemName: dictation.listening ? "stop.fill" : "mic.fill")
                     .foregroundStyle(dictation.listening ? .white : Orbital.ink)
+                    .opacity(sorting == nil ? 1 : 0)
+                    .overlay { if sorting != nil { ProgressView().tint(Orbital.ink) } }
                     .frame(width: 44, height: 44)
                     .background(dictation.listening ? Orbital.orange : .clear, in: Circle())
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(dictation.listening ? "停止" : "语音输入")
+            .disabled(sorting != nil)
+            .accessibilityLabel(sorting != nil ? "正在整理" : dictation.listening ? "停止" : "语音输入")
         }
         .frame(height: 48)
         .background(Color.white.opacity(0.6), in: Capsule())
@@ -275,7 +284,7 @@ struct QuickListView: View {
         return saved && fits
     }
 
-    /// Done talking: each thing said becomes a line.
+    /// Done talking: each thing to do becomes a line. Whatever goes wrong, the words are never lost.
     private func heard() {
         // Listening takes the audio session; give the focus sound back afterwards.
         FocusAudio.shared.sync(store.data.active, sound: sound)
@@ -284,10 +293,28 @@ struct QuickListView: View {
             try? await Task.sleep(for: .seconds(0.4))
             guard !dictation.listening else { return }
             let words = dictation.text
-            guard !words.isEmpty else { return }
-            // Kept to be shortened by hand when the list is full.
-            if !add(QuickItem.split(words, spoken: true)) { draft = words }
+            guard !words.isEmpty, sorting == nil else { return }
+            sorting = words
+            let lines = await sort(words)
+            sorting = nil
+            // Kept in the box when there was nothing to do in it, or the list is full.
+            if lines.isEmpty || !add(lines) { draft = draft.isEmpty ? words : draft + " " + words }
         }
+    }
+
+    private func sort(_ words: String) async -> [String] {
+        let pauses = QuickItem.split(words, spoken: true)
+        guard login.signedIn, AIConsent.given else { return pauses }
+        do {
+            return try await GatewayAIService(accessToken: login.access()).list(words)
+        } catch AIError.quota {
+            dictation.problem = "今天的 AI 次数用完了，这次先按停顿拆成几条。"
+        } catch AIError.login {
+            dictation.problem = "登录过期了，这次先按停顿拆成几条。重新登录后就能用 AI 整理。"
+        } catch {
+            dictation.problem = "AI 这次没接上，先按停顿拆成几条。"
+        }
+        return pauses
     }
 
     private func tick(_ item: QuickItem) {

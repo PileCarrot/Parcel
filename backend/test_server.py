@@ -68,6 +68,25 @@ class ParserTest(unittest.TestCase):
             request = call.call_args.args[0]
             self.assertEqual(request.get_header("Authorization"), "Bearer test-only")
             self.assertNotIn(b"test-only", request.data)
+    def test_list_mode(self):
+        def answer(content):
+            envelope = {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(content)}}]}
+            return MagicMock(read=lambda: json.dumps(envelope))
+        with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "test-only"}), patch("urllib.request.urlopen") as call:
+            call.return_value.__enter__.return_value = answer({"items": [" 整理桌子 ", "洗衣服"]})
+            self.assertEqual(parse({"mode": "list", "text": "整理桌子然后洗衣服", "userManual": "x"}), {"items": ["整理桌子", "洗衣服"]})
+            sent = json.loads(json.loads(call.call_args.args[0].data)["messages"][1]["content"])
+            self.assertEqual(sent, {"text": "整理桌子然后洗衣服"})
+            for bad in ({"tasks": []}, {"items": [""]}, {"items": ["x"] * 31}, ["x"]):
+                call.return_value.__enter__.return_value = answer(bad)
+                with self.assertRaises(RuntimeError):
+                    parse({"mode": "list", "text": "x"})
+            call.reset_mock()
+            for text in ("", " ", None, "x" * 2001):
+                with self.assertRaises(ValueError):
+                    parse({"mode": "list", "text": text})
+            call.assert_not_called()
+
     def test_followup_context_and_draft_reaches_provider(self):
         prior = [{"role": "user", "text": "加一个预计两个小时的完善"},
                  {"role": "assistant", "text": "请补充完善什么？"}]

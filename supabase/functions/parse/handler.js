@@ -1,4 +1,4 @@
-import { SYSTEM, TASK_SYSTEM, PLAN_SYSTEM, MANUAL_SYSTEM, STYLES, EMOJI, NUDGE } from "./prompt.js";
+import { SYSTEM, TASK_SYSTEM, PLAN_SYSTEM, MANUAL_SYSTEM, LIST_SYSTEM, STYLES, EMOJI, NUDGE } from "./prompt.js";
 
 export function systemFor(tone) {
   const {style, emoji, nudge} = tone ?? {};
@@ -127,13 +127,24 @@ function context({userManual,taskVersion,utcOffsetMinutes,goalContext,pendingPla
     mealContext:mealContext(meals),pendingMeals:mealDrafts(pendingMeals,8)};
 }
 
+// 临时列表: what was said, as things to do. Nothing but the words is sent.
+function listContext({text}) {
+  if (!string(text,2000) || !text.trim()) throw Error();
+  return {text};
+}
+
+function listItems(items) {
+  if (!Array.isArray(items) || items.length > 30 || !items.every(i => string(i,200) && i.trim())) throw Error();
+  return items.map(i => i.trim());
+}
+
 const reply = (status, data = {error:status}) => Response.json(data, {status, headers:{"Cache-Control":"no-store"}});
 
 export async function handle(req, env, send = fetch) {
   if (req.method !== "POST") return reply(405);
   const authorization = req.headers.get("authorization") || "";
   if (!/^Bearer [^\s]+$/i.test(authorization)) return reply(401);
-  let input, system, extended, version;
+  let input, system, extended, version, list;
   try {
     let size = 0;
     const reader = req.body.getReader();
@@ -146,13 +157,19 @@ export async function handle(req, env, send = fetch) {
       raw += decoder.decode(value,{stream:true});
     }
     const payload = JSON.parse(raw + decoder.decode());
-    input = context(payload);
-    version = payload.taskVersion;
-    extended = [3,4].includes(version);
-    system = systemFor(payload.tone);
-    if (extended) system = TASK_SYSTEM + system.slice(SYSTEM.length);
-    if (version === 4) system += PLAN_SYSTEM;
-    if (input.userManual) system += MANUAL_SYSTEM;
+    list = payload.mode === "list";
+    if (list) {
+      input = listContext(payload);
+      system = LIST_SYSTEM;
+    } else {
+      input = context(payload);
+      version = payload.taskVersion;
+      extended = [3,4].includes(version);
+      system = systemFor(payload.tone);
+      if (extended) system = TASK_SYSTEM + system.slice(SYSTEM.length);
+      if (version === 4) system += PLAN_SYSTEM;
+      if (input.userManual) system += MANUAL_SYSTEM;
+    }
   } catch { return reply(400); }
   const key = env("DEEPSEEK_API_KEY");
   if (!key) return reply(503);
@@ -181,7 +198,9 @@ export async function handle(req, env, send = fetch) {
     stage = "invalid_output";
     const choice = (await response.json()).choices[0];
     if (choice.finish_reason !== "stop") return failure(502,stage);
-    const {tasks,meals=[],plans=[],reply:message,needsClarification=false} = JSON.parse(choice.message.content);
+    const answer = JSON.parse(choice.message.content);
+    if (list) return reply(200,{items:listItems(answer.items)});
+    const {tasks,meals=[],plans=[],reply:message,needsClarification=false} = answer;
     if (!string(message,2000) || typeof needsClarification !== "boolean") return failure(502,stage);
     const validated = extended ? taskDrafts(tasks) : drafts(tasks);
     if (version === 4) {

@@ -101,7 +101,7 @@ struct AIConsentView: View {
             VStack(alignment: .leading, spacing: 18) {
                 CatAvatar(size: 72)
                 Text("小P 会用到 DeepSeek").font(.title2.bold())
-                Text("你和小P说的话，会发给 DeepSeek（一家 AI 公司）来理解。同意之前什么都不会发。")
+                Text("你和小P说的话，还有对临时列表说的话，会发给 DeepSeek（一家 AI 公司）来理解。同意之前什么都不会发。")
                 VStack(alignment: .leading, spacing: 10) {
                     Label("会发送：最近的对话、待确认的草稿、没完成的计划和目标", systemImage: "arrow.up.circle")
                     Label("你打开开关才发送：饭点和饮食计划、「我的说明书」", systemImage: "switch.2")
