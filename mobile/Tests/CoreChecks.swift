@@ -800,6 +800,7 @@ struct CoreChecks {
         var sidebar = data
         let lone = CategoryInfo(name: "待分类"), other = CategoryInfo(name: "杂项")
         sidebar.saveCategory(lone, replacing: nil); sidebar.saveCategory(other, replacing: nil)
+        sidebar.tasks.append(WorkTask(title: "没分的", category: "待分类"))
         let c = { SidebarRow.category($0) }, l = { SidebarRow.list(ids[$0]) }
         precondition(sidebar.sidebarRows(folded: false) == [c("待分类"), c("杂项"), l(0), c("课内作业"), l(1), c("家务"), l(2), c("餐厅")])
         sidebar.moveSidebar(folded: false, from: 1, to: 3)
@@ -818,10 +819,10 @@ struct CoreChecks {
         // A task added to a 大类 in 想做 is optional; one that leaves it isn't.
         sidebar.tasks.append(WorkTask(title: "新店", category: "餐厅"))
         sidebar.fileCategories()
-        precondition(sidebar.tasks[4].isOptional == true)
-        var moved = sidebar.tasks[4]
+        var moved = sidebar.tasks.last!
+        precondition(moved.isOptional == true)
         moved.category = "家务"
-        precondition(sidebar.optional(for: moved, was: sidebar.tasks[4]) == nil && sidebar.optional(for: film, was: film) == true)
+        precondition(sidebar.optional(for: moved, was: sidebar.tasks.last) == nil && sidebar.optional(for: film, was: film) == true)
 
         // Dragged tasks keep their place.
         var order = ParcelData(tasks: ["甲", "乙", "丙"].map { WorkTask(title: $0, category: "家务", estimate: 25) })
@@ -1750,6 +1751,46 @@ struct CoreChecks {
         oldFile.settings = longName
         let reopened = try ParcelData.decode(try JSONEncoder().encode(oldFile))
         precondition(reopened.settings.meals[0].name.count == MealSlot.nameLimit)
+
+        // Adding: a new task fits the 大类 picked for it, and goes where that 大类 is.
+        var filing = ParcelData()
+        let study = CategoryList(name: "学习工作"), wish = CategoryList(name: "想做", isWish: true)
+        filing.lists = [study, wish]
+        filing.categories = [CategoryInfo(name: "单放"), CategoryInfo(name: "作业", listID: study.id), CategoryInfo(name: "展览", listID: wish.id),
+                             CategoryInfo(name: "电影", listID: wish.id, type: .saved, planned: false), CategoryInfo(name: "待分类")]
+        let tonight = WorkTask.endOfDay(day)
+        var draft = filing.draft(in: "作业", due: tonight), held = false
+        precondition(draft.due == tonight && draft.isOptional == nil && draft.kind == .other)
+        draft.category = "展览"; filing.refile(&draft, wasLight: false, due: tonight, held: &held)
+        precondition(draft.due == nil && draft.isOptional == true && held)
+        draft.category = "电影"; filing.refile(&draft, wasLight: false, due: tonight, held: &held)
+        precondition(filing.isLight(draft) && draft.kind == .chore && draft.due == nil)
+        draft.category = "作业"; filing.refile(&draft, wasLight: true, due: tonight, held: &held)
+        precondition(draft.due == tonight && draft.isOptional == nil && draft.kind == .other && !held && !filing.isLight(draft))
+        // A deadline the user chose stays.
+        draft.due = day; draft.category = "展览"; filing.refile(&draft, wasLight: false, due: tonight, held: &held)
+        precondition(draft.due == day)
+        precondition(filing.place(of: draft) == "想做 › 展览" && filing.place(of: WorkTask(category: "单放")) == "单放")
+        // Moved to 想做 on its own, then to another 大类: it goes along. Overdue ones aren't deleted for being moved.
+        let kept = WorkTask(category: "单放", isOptional: true)
+        var elsewhere = kept; elsewhere.category = "作业"; filing.settle(&elsewhere, was: kept)
+        precondition(elsewhere.isOptional == nil)
+        let late = WorkTask(category: "作业", due: day)
+        var wished = late; wished.isOptional = true; filing.settle(&wished, was: late, now: day.addingTimeInterval(86400))
+        precondition(wished.isOptional == true && wished.due == nil)
+        var film = WorkTask(category: "电影", isOptional: true, kind: .chore); let was = film
+        film.category = "作业"; filing.settle(&film, was: was)
+        precondition(film.kind == .other && film.isOptional == nil)
+        // Steps go with their project.
+        filing.tasks = [WorkTask(title: "布展", category: "展览", isOptional: true)]
+        let step = WorkTask(category: "展览", parentTaskID: filing.tasks[0].id)
+        precondition(filing.optional(for: step, was: nil) == true && filing.place(of: step) == "「布展」")
+        // The menu goes by list, without 待分类 while it is empty.
+        precondition(filing.categoryGroups(current: nil).map(\.list) == ["学习工作", "想做", "单独放"])
+        precondition(filing.categoryGroups(current: nil).last?.names == ["单放"] && !filing.sidebarRows(folded: false).contains(.category("待分类")))
+        precondition(filing.categoryGroups(current: "待分类").last?.names == ["单放", "待分类"])
+        filing.tasks.append(WorkTask(title: "随手", category: "待分类"))
+        precondition(filing.sidebarRows(folded: true).contains(.category("待分类")))
 
         // Old backups decode without plans.
         data.mealPlans = nil

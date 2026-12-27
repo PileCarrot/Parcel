@@ -63,6 +63,10 @@ struct TasksView: View {
     @State private var listOpacity: Double = 1
     @State private var live = SidebarMotion()
     @State private var sheet: TaskSheet?
+    /// Made from the add button; its first task comes next.
+    @State private var madeCategory: String?
+    /// A step just added, for the list to open its project.
+    @State private var newStep: UUID?
     @State private var showingBranch = false
     /// Show only tasks with this tag, e.g. 通勤可做 on the way to school.
     @State private var filter: TaskTag?
@@ -149,7 +153,7 @@ struct TasksView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu("添加", systemImage: "plus") {
-                    Button("任务", action: add)
+                    addTask
                     Button("固定事件") { sheet = .event(FixedEvent()) }
                     Button("导入", systemImage: "square.and.arrow.down") { sheet = .importing }
                 }
@@ -159,10 +163,15 @@ struct TasksView: View {
         .onChange(of: store.data.needsFiling, initial: true) { _, needed in
             if needed { store.change(source: .system) { $0.fileCategories() } }
         }
-        .sheet(item: $sheet) { sheet in
+        .sheet(item: $sheet, onDismiss: {
+            // The 大类 was made for a task: carry on with it.
+            guard let name = madeCategory else { return }
+            madeCategory = nil
+            sheet = .task(store.data.draft(in: name))
+        }) { sheet in
             switch sheet {
-            case .task(let task): TaskEditor(task: task)
-            case .light(let task): LightTaskEditor(task: task)
+            case .task(let task): TaskEditor(task: task, added: added)
+            case .firstCategory(let list): CategoryEditor(name: nil, list: list, saved: { madeCategory = $0 })
             case .category(let name, let list): CategoryEditor(name: name, list: list)
             case .list(let id): ListEditor(id: id)
             case .done: DoneTasksView()
@@ -188,7 +197,7 @@ struct TasksView: View {
                     .modifier(SidebarWidth(width: width, least: Self.strip, most: half))
                     .clipped()
                     .overlay(alignment: .trailing) { Divider().ignoresSafeArea(edges: .bottom) }
-                TaskListView(scope: scope, compact: compact && geometry.size.width - half < 270, oneLine: open || settling, filter: filter, clearFilter: { filter = nil },
+                TaskListView(scope: scope, compact: compact && geometry.size.width - half < 270, oneLine: open || settling, filter: filter, newStep: newStep, clearFilter: { filter = nil },
                              sheet: $sheet, start: start)
                     .equatable()
                     .frame(width: listWidth)
@@ -298,45 +307,54 @@ struct TasksView: View {
         }
     }
 
-    /// Adds to the open 大类, or the first one of the open list.
-    private func add() {
-        var category: String?
-        switch scope {
-        case .category(let name): category = name
-        case .list(let id): category = store.data.categories?.first { $0.listID == id }?.name
-        default: break
+    /// Adds to the open 大类. In a list with several it asks which, and an empty list gets its first one.
+    @ViewBuilder private var addTask: some View {
+        if !showingBranch, case .list(let id) = scope {
+            let names = (store.data.categories ?? []).filter { $0.listID == id }.map(\.name)
+            if names.isEmpty {
+                Button("任务") { sheet = .firstCategory(list: id) }
+            } else if names.count == 1 {
+                Button("任务") { sheet = .task(store.data.draft(in: names[0])) }
+            } else {
+                Menu("任务") {
+                    ForEach(names, id: \.self) { name in Button(name) { sheet = .task(store.data.draft(in: name)) } }
+                    Divider()
+                    Button("新增大类", systemImage: "plus") { sheet = .firstCategory(list: id) }
+                }
+            }
+        } else {
+            Button("任务") {
+                var name: String?
+                if !showingBranch, case .category(let open) = scope { name = open }
+                sheet = .task(store.data.draft(in: name))
+            }
         }
-        sheet = store.data.newTask(in: category, optional: store.data.wishList.map { scope == .list($0.id) } ?? false)
+    }
+
+    /// Shows a new step inside its project, and says where a task went that isn't on this page.
+    private func added(_ task: WorkTask) {
+        let root = task.parentTaskID ?? task.id
+        let seen = !showingBranch && store.data.shown(scope).contains { item in
+            item.id == root && filter.map { store.data.matches(item, tag: $0) } ?? true
+        }
+        if !seen { store.notice = "已添加到 " + store.data.place(of: task) }
+        else if task.parentTaskID != nil { newStep = task.id }
     }
 }
 
 enum TaskSheet: Identifiable {
-    case task(WorkTask), light(WorkTask), category(String?, list: UUID?), list(UUID?), done, event(FixedEvent), importing
+    case task(WorkTask), category(String?, list: UUID?), firstCategory(list: UUID), list(UUID?), done, event(FixedEvent), importing
 
     var id: String {
         switch self {
-        case .task(let task), .light(let task): task.id.uuidString
+        case .task(let task): task.id.uuidString
+        case .firstCategory(let list): "first-" + list.uuidString
         case .category(let name, _): "category-" + (name ?? "")
         case .list(let id): "list-" + (id?.uuidString ?? "")
         case .done: "done"
         case .event(let event): "event-" + event.id.uuidString
         case .importing: "import"
         }
-    }
-}
-
-extension ParcelData {
-    /// The editor for a task: only 番茄钟 tasks need estimates and steps.
-    func editor(for task: WorkTask) -> TaskSheet { type(of: task) == .pomodoro ? .task(task) : .light(task) }
-
-    /// `optional`: added from the 想做 list, whatever the 大类.
-    func newTask(in category: String?, optional: Bool = false) -> TaskSheet {
-        let wish = optional || category.map(isInWishList) == true
-        if let category, info(category).type != .pomodoro || wish && !isInWishList(category) {
-            return .light(WorkTask(category: category, estimate: 2 * settings.work, isOptional: wish ? true : nil, kind: .chore))
-        }
-        // 想做 past its deadline gets deleted, so it starts without one.
-        return .task(WorkTask(category: category, isOptional: wish ? true : nil, due: wish ? nil : WorkTask.endOfDay()))
     }
 }
 
@@ -349,6 +367,7 @@ struct TaskListView: View, Equatable {
     /// No second line of a title and no tags: next to the open sidebar, and while it closes.
     let oneLine: Bool
     let filter: TaskTag?
+    let newStep: UUID?
     let clearFilter: () -> Void
     @Binding var sheet: TaskSheet?
     let start: (WorkTask) -> Void
@@ -356,7 +375,7 @@ struct TaskListView: View, Equatable {
     @State private var deleting: WorkTask?
     @State private var finishing: WorkTask?
 
-    nonisolated static func == (a: Self, b: Self) -> Bool { a.scope == b.scope && a.compact == b.compact && a.oneLine == b.oneLine && a.filter == b.filter }
+    nonisolated static func == (a: Self, b: Self) -> Bool { a.scope == b.scope && a.compact == b.compact && a.oneLine == b.oneLine && a.filter == b.filter && a.newStep == b.newStep }
 
     /// Tasks and the steps of open ones, as separate lines, so a task never changes height.
     private struct Line: Identifiable {
@@ -408,6 +427,10 @@ struct TaskListView: View, Equatable {
         .environment(\.defaultMinListRowHeight, 10)
         .contentMargins(.top, 8, for: .scrollContent)
         .contentMargins(.bottom, 40, for: .scrollContent)
+        .onChange(of: newStep) { _, id in
+            guard let project = store.data.tasks.first(where: { $0.id == id })?.parentTaskID else { return }
+            withAnimation { _ = expanded.insert(project) }
+        }
         .confirmationDialog(deleting.map { "删除「\($0.title)」？" } ?? "", isPresented: Binding(
             get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible, presenting: deleting) { task in
             if store.data.subtasks(of: task).isEmpty {
@@ -522,7 +545,7 @@ struct TaskListView: View, Equatable {
         Button("编辑", systemImage: "pencil") { edit(task) }.tint(Orbital.orange)
     }
 
-    private func edit(_ task: WorkTask) { sheet = store.data.editor(for: task) }
+    private func edit(_ task: WorkTask) { sheet = .task(task) }
 
     /// A step was tapped: straight to its timer.
     private func tapped(_ step: WorkTask, done: Bool) {
@@ -861,21 +884,17 @@ struct MoreSettingsButton: View {
     }
 }
 
-struct TaskEditor: View {
+/// 番茄钟 tasks: estimates, deadline, steps. Opened through `TaskEditor`.
+struct FullTaskEditor: View {
     @EnvironmentObject private var store: ParcelStore
     @Environment(\.dismiss) private var dismiss
-    @State var task: WorkTask
-    @State private var delete = false
-    @State private var addingCategory = false
-    @State private var newCategory = ""
-    @State private var more = false
-    /// The deadline a new task starts out with, taken off while it is a step: steps follow their project's.
-    @State private var droppedDue: Date?
-    /// Remembered from when it opened, or the form would change its layout while closing after a save.
-    @State private var openedNew: Bool?
-
+    @Binding var task: WorkTask
     /// Adding asks where a task goes; opening one shows its notes and keeps that under 更多设置.
-    private var isNew: Bool { openedNew ?? !store.data.tasks.contains { $0.id == task.id } }
+    let isNew: Bool
+    let addCategory: () -> Void
+    let saved: () -> Void
+    @State private var delete = false
+    @State private var more = false
 
     private var bufferText: String {
         if task.kind == .chore { return "按预估" }
@@ -887,12 +906,6 @@ struct TaskEditor: View {
 
     private var incomplete: Bool {
         (locked ?? task.category) == nil || task.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private var categories: [String] {
-        let custom = Set(store.data.tasks.compactMap(\.category) + (store.data.categories ?? []).map(\.name) + [task.category].compactMap { $0 })
-            .subtracting(TaskCategory.defaults)
-        return TaskCategory.defaults + custom.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
     var body: some View {
@@ -974,8 +987,6 @@ struct TaskEditor: View {
             }
             .navigationTitle(isNew ? "新建任务" : "任务详情").navigationBarTitleDisplayMode(.inline)
             .onAppear {
-                guard openedNew == nil else { return }
-                openedNew = isNew
                 // It can't be saved without a 大类, so don't hide where to pick one.
                 if !isNew && (locked ?? task.category) == nil { more = true }
             }
@@ -984,19 +995,6 @@ struct TaskEditor: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存", action: save)
                         .disabled(incomplete)
-                }
-            }
-            .onChange(of: task.parentTaskID) { _, project in
-                guard isNew else { return }
-                if project != nil, task.due == WorkTask.endOfDay(task.createdAt) { droppedDue = task.due; task.due = nil }
-                else if project == nil, task.due == nil, let due = droppedDue { task.due = due; droppedDue = nil }
-            }
-            .alert("新增大类", isPresented: $addingCategory) {
-                TextField("大类名称", text: $newCategory)
-                Button("取消", role: .cancel) {}
-                Button("添加") {
-                    let name = newCategory.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !name.isEmpty { task.category = name }
                 }
             }
             .confirmationDialog("删除任务？", isPresented: $delete, titleVisibility: .visible) {
@@ -1009,7 +1007,10 @@ struct TaskEditor: View {
         if store.data.subtasks(of: task).isEmpty {
             Picker("项目", selection: $task.parentTaskID) {
                 Text("无").tag(UUID?.none)
-                ForEach(store.data.tasks.filter { $0.id != task.id && $0.parentTaskID == nil }) {
+                // A finished project has left the page; a step added to it would be lost there.
+                ForEach(store.data.tasks.filter {
+                    $0.id == task.parentTaskID || $0.id != task.id && $0.parentTaskID == nil && !store.data.isDone($0)
+                }) {
                     Text($0.displayTitle).tag(Optional($0.id))
                 }
             }
@@ -1018,14 +1019,7 @@ struct TaskEditor: View {
         if let locked {
             LabeledContent("大类", value: locked)
         } else {
-            Picker("大类", selection: $task.category) {
-                Text("请选择").tag(String?.none)
-                ForEach(categories, id: \.self) { Text($0).tag(Optional($0)) }
-            }
-            Button("新增大类", systemImage: "plus") {
-                newCategory = ""
-                addingCategory = true
-            }
+            CategoryPicker(selection: $task.category, add: addCategory)
         }
     }
 
@@ -1038,7 +1032,7 @@ struct TaskEditor: View {
     private func save() {
         if let locked { task.category = locked }
         guard task.category != nil else { return }
-        task.isOptional = store.data.optional(for: task, was: store.data.tasks.first { $0.id == task.id })
+        store.data.settle(&task, was: store.data.tasks.first { $0.id == task.id })
         task.estimate = task.plannedPomodoros(work: store.data.settings.work) * store.data.settings.work
         task.completedAt = task.status == .done ? task.completedAt ?? .now : nil
         if let parentID = task.parentTaskID, store.data.active?.taskID == parentID {
@@ -1067,7 +1061,7 @@ struct TaskEditor: View {
                 data.nodes.append(BranchNode(title: task.title, parentID: parentNode, taskID: task.id,
                                              x: 100 + Double(index % 3) * 170, y: 60 + Double(index / 3) * 100))
             }
-        }) { dismiss() }
+        }) { saved(); dismiss() }
     }
 
     private func remove() {
