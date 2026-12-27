@@ -39,6 +39,7 @@ test('remote MCP: discovery and refusals',async()=>{
   assert.equal(meta.status,200);
   const found=await meta.json();
   assert.equal(found.resource,MCP);
+  assert.equal(found.resource_name,'Parcel Planner');
   assert.deepEqual(found.authorization_servers,[BASE+'/auth/v1']);
   for(const req of [post(call('get_day'),''),new Request(MCP)]) {
     const res=await ask(req);
@@ -61,6 +62,7 @@ test('remote MCP: discovery and refusals',async()=>{
 test('remote MCP: protocol, time zone, add and undo',async()=>{
   const c=cloud({conflicts:1}), ask=async m=>(await handle(post(m),env,c.send)).json();
   const init=await ask({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-06-18'}});
+  assert.equal(init.result.serverInfo.title,'Parcel Planner');
   assert.ok(init.result.instructions.includes('Asia/Shanghai'));
   assert.equal((await handle(post({jsonrpc:'2.0',method:'notifications/initialized'}),env,c.send)).status,202);
   const {tools}=(await ask({jsonrpc:'2.0',id:2,method:'tools/list'})).result;

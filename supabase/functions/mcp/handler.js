@@ -35,7 +35,7 @@ export async function handle(req, env, send = fetch) {
   const resource = `${base}/functions/v1/mcp`;
   if (req.method === "GET" && new URL(req.url).pathname.endsWith(METADATA)) {
     return json(200, {
-      resource, resource_name: "Parcel", authorization_servers: [`${base}/auth/v1`],
+      resource, resource_name: "Parcel Planner", authorization_servers: [`${base}/auth/v1`],
       scopes_supported: ["email", "offline_access"], bearer_methods_supported: ["header"],
     });
   }

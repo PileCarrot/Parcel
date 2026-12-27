@@ -138,7 +138,7 @@ export async function handle(message, { tz, load, mutate }) {
       return reply({
         protocolVersion: PROTOCOLS.includes(params.protocolVersion) ? params.protocolVersion : PROTOCOLS[0],
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: 'parcel', title: 'Parcel', version: VERSION },
+        serverInfo: { name: 'parcel', title: 'Parcel Planner', version: VERSION },
         instructions: instructions(tz),
       })
     case 'ping': return reply({})

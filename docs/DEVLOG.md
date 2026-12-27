@@ -187,7 +187,7 @@ PR #16、#17、#18 已合并进 main。
 
 2026-12-21 起 MCP 可以写：`find_free_time`、`add_event`、`add_task`、`undo_added`（见 `supabase/functions/_shared/parcel/write.mjs`）。只加不改，标 source = ai，只能撤回 AI 加的且之后没人改过的。云端实测过一次加固定事件再撤回。
 
-**远程 MCP（remote-mcp，2026-12-27）已经上线**：迁移、云函数 `mcp`、授权页（https://pilecarrot.github.io/Parcel/connect/ ）、Site URL、OAuth 服务器和动态注册。ChatGPT 网页版已连上并读到数据；**Claude 和手机 App 还没连过。** 给网页和手机上的 ChatGPT、Claude 用，工具和本机版同一份代码（`supabase/functions/_shared/parcel/`）。登录用 Supabase Auth 自带的 OAuth 服务器，授权页是 `web/connect/`。AI 的令牌带 `client_id`，迁移 `20261227000100_assistant_tokens.sql` 让它读不到饮食睡眠、用不了 `parcel_sync_v1` 和小P次数，**以后加新的 RPC 也要想到这种令牌**（没部署的 life_events 就还没挡）。步骤和怎么关掉见 `mcp/README.md`「远程版」。
+**远程 MCP（remote-mcp，2026-12-27）已经上线**，对外名字是 **Parcel Planner**（App 里的「小P」不变）：迁移、云函数 `mcp`、授权页（https://pilecarrot.github.io/Parcel/connect/ ）、Site URL、OAuth 服务器和动态注册。ChatGPT 网页版已连上并读到数据；**Claude 和手机 App 还没连过。** 给网页和手机上的 ChatGPT、Claude 用，工具和本机版同一份代码（`supabase/functions/_shared/parcel/`）。登录用 Supabase Auth 自带的 OAuth 服务器，授权页是 `web/connect/`。AI 的令牌带 `client_id`，迁移 `20261227000100_assistant_tokens.sql` 让它读不到饮食睡眠、用不了 `parcel_sync_v1` 和小P次数，**以后加新的 RPC 也要想到这种令牌**（没部署的 life_events 就还没挡）。步骤和怎么关掉见 `mcp/README.md`「远程版」。
 
 以下是只读版的记录：
 
@@ -340,6 +340,13 @@ Supabase 已部署任务与 Branch 节点同步、每日额度和 parse v2 协�
 ---
 
 ## 日志
+
+### 2026-12-27｜Claude Code：MCP 改名 Parcel Planner（分支 `mcp-name`）
+
+- 服务器自报的名字（`serverInfo.title` 和发现信息的 `resource_name`）从「Parcel」改成「Parcel Planner」，云函数 `mcp` 已重新部署，线上发现信息读回来是新名字。没有动数据库和 Auth 设置。
+- ChatGPT 里要改两处：插件页的 Edit（要升版本号），和插件设置里的 App name。改完连接还在，不用重新登录。没有在对话里再调用一次工具。
+- 检查：mcp 10 项、cloud 19 项通过。没查过商标，正式上架前要查。
+- 给普通用户用之前还缺：正式的发信服务（现在整个项目每小时 2 封）、开放注册、App 里的「连接 AI」页；之后再申请进 ChatGPT 和 Claude 的插件目录。
 
 ### 2026-12-27｜Claude Code：远程 MCP 上线（PR #58，分支 `remote-mcp-live`）
 
