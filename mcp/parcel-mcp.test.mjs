@@ -4,7 +4,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { appDay, day, dayLabel, focusHistory, goals, instant, listTasks, normalize } from './data.mjs'
+import { appDay, day, dayLabel, focusHistory, goals, instant, listTasks, normalize } from '../supabase/functions/_shared/parcel/data.mjs'
 
 const TZ = 'Asia/Shanghai'
 const now = new Date('2026-12-20T06:00:00Z') // 14:00 in Shanghai

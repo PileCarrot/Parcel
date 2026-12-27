@@ -16,6 +16,7 @@ test('life events on the task schema', async t=>{
   await db.exec(`create role authenticated; create role anon; create role service_role;
     create schema auth; create table auth.users(id uuid primary key);
     create function auth.uid() returns uuid language sql as $$ select current_setting('test.uid')::uuid $$;
+    create function auth.jwt() returns jsonb language sql as $$ select '{}'::jsonb $$;
     insert into auth.users values ('${a}'),('${b}');`);
   const dir='../supabase/migrations/';
   for(const file of readdirSync(dir).filter(f=>f.endsWith('.sql')).sort())

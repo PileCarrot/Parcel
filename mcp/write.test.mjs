@@ -1,8 +1,8 @@
 // node --test mcp/   (no network)
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { normalize } from './data.mjs'
-import { addEvent, addTask, freeTime, fromLocal, removeAdded, writable } from './write.mjs'
+import { normalize } from '../supabase/functions/_shared/parcel/data.mjs'
+import { addEvent, addTask, freeTime, fromLocal, removeAdded, writable } from '../supabase/functions/_shared/parcel/write.mjs'
 
 const TZ = 'Europe/London'
 const now = new Date('2026-12-21T10:02:00Z')
