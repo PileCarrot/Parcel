@@ -1,6 +1,6 @@
 # Parcel AI gateway (development only)
 
-This loopback-only Python 3 service uses DeepSeek to parse natural language into new task drafts. Only the latest input, recent messages of the unsaved batch (at most 12 messages and 6000 Unicode scalars), and currently pending task drafts are sent in the prompt. No stored task list, calendar, long-term history or credentials are sent in the prompt. The app clears batch context once it is confirmed or discarded; closing the assistant also resets the session. The iOS app validates the response, asks for confirmation and calls its existing deterministic Scheduler.
+This loopback-only Python 3 service uses DeepSeek to parse natural language into new task drafts. Only the latest input, recent messages of the unsaved batch (at most 12 messages and 6000 Unicode scalars), and currently pending task drafts are sent in the prompt. With the user's permission (off by default), their own notes on what helps them (`userManual`, at most 2000 code points) are sent too; they only shape the reply. No stored task list, calendar, long-term history or credentials are sent in the prompt. The app clears batch context once it is confirmed or discarded; closing the assistant also resets the session. The iOS app validates the response, asks for confirmation and calls its existing deterministic Scheduler.
 
 ## Running locally
 1. Get an API key at https://platform.deepseek.com/api_keys and ensure the account has a balance.

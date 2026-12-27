@@ -295,6 +295,7 @@ struct GatewayAIService: AIService {
         let taskVersion = 4
         let utcOffsetMinutes: Int
         let goalContext: GoalContext?
+        let userManual: String?
         let pendingPlans: [TaskParseResponse.PlanDraft]
         let focusMinutes: Int
         let now: String
@@ -305,6 +306,8 @@ struct GatewayAIService: AIService {
         let tone: AssistantTone?
     }
     var goals = GoalContext()
+    /// 我的说明书, nil unless the user allows sharing it.
+    var manual: String? = nil
     var pendingPlans: [TaskParseResponse.PlanDraft] = []
     var accessToken: String? = nil
     var tone: AssistantTone? = nil
@@ -328,7 +331,7 @@ struct GatewayAIService: AIService {
         request.httpMethod = "POST"
         request.timeoutInterval = 55
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(Request(text: text, utcOffsetMinutes: TimeZone.current.secondsFromGMT(for: now) / 60, goalContext: goals.isEmpty ? nil : goals, pendingPlans: pendingPlans, focusMinutes: focusMinutes, now: format.string(from: now), recentConversation: ConversationTurn.recent(history), pendingTasks: pending, mealContext: meals, pendingMeals: pendingMeals, tone: tone))
+        request.httpBody = try JSONEncoder().encode(Request(text: text, utcOffsetMinutes: TimeZone.current.secondsFromGMT(for: now) / 60, goalContext: goals.isEmpty ? nil : goals, userManual: manual, pendingPlans: pendingPlans, focusMinutes: focusMinutes, now: format.string(from: now), recentConversation: ConversationTurn.recent(history), pendingTasks: pending, mealContext: meals, pendingMeals: pendingMeals, tone: tone))
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw AIError.unavailable }
         if http.statusCode == 401 { throw AIError.login }
@@ -394,6 +397,23 @@ enum ParcelAuth {
         let access_token: String
         let refresh_token: String
         let expires_in: Int
+    }
+
+    struct Account: Equatable {
+        let id: UUID
+        let email: String?
+    }
+
+    /// Whose access token it is. Only read to tell accounts apart on this phone; the server checks the signature.
+    static func account(_ token: String) -> Account? {
+        let parts = token.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3 else { return nil }
+        var body = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        body += String(repeating: "=", count: (4 - body.count % 4) % 4)
+        guard let data = Data(base64Encoded: body),
+              let claims = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let id = (claims["sub"] as? String).flatMap(UUID.init(uuidString:)) else { return nil }
+        return Account(id: id, email: claims["email"] as? String)
     }
 
     static func request(_ path: String, body: [String: Any]) async throws -> Data {

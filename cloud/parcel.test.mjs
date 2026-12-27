@@ -221,3 +221,25 @@ test('v4 goals, follow-ups, limits and legacy isolation', async () => {
   assert.equal((await run({})).status,502);
   assert.equal((await run({pendingPlans:output})).status,400);
 });
+
+test('v4 user manual: only when sent, bounded, never in older protocols', async () => {
+  const {MANUAL_SYSTEM} = await import('../supabase/functions/parse/prompt.js');
+  assert.equal(MANUAL_SYSTEM,readFileSync('../backend/server.py','utf8').split('"""')[9]);
+  let system, user;
+  const run = fields => handle(request({...input,taskVersion:4,...fields}),env,async (url,opts) => {
+    if (url.endsWith('parcel_reserve_v1')) return Response.json(true);
+    const messages = JSON.parse(opts.body).messages;
+    system = messages[0].content;
+    user = JSON.parse(messages[1].content);
+    return Response.json({choices:[{finish_reason:'stop',message:{content:'{"tasks":[],"reply":"ok"}'}}]});
+  });
+  assert.equal((await run({userManual:' 累的时候先吃饭 '})).status,200);
+  assert.equal(user.userManual,'累的时候先吃饭');
+  assert.ok(system.endsWith(MANUAL_SYSTEM));
+  for (const fields of [{},{userManual:null},{userManual:' '},{userManual:'x',taskVersion:3}]) {
+    assert.equal((await run(fields)).status,200);
+    assert.ok(!('userManual' in user) && !system.includes('userManual'));
+  }
+  assert.equal((await run({userManual:'👩‍💻'.repeat(666)})).status,200);
+  for (const userManual of [['x'],{a:1},'x'.repeat(2001)]) assert.equal((await run({userManual})).status,400);
+});
