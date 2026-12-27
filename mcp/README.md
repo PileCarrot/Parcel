@@ -87,7 +87,7 @@ args = ["/完整路径/Parcel-github/mcp/parcel-mcp.mjs"]
 - 只给任务、固定事件、计划和专注记录。AI 拿到的令牌读不到饮食和睡眠，也用不了小P的次数（数据库里挡住，见 `20261227000100_assistant_tokens.sql`）。
 - 断开：直接打开[「连接 Parcel」页](https://pilecarrot.github.io/Parcel/connect/)登录，点「断开」。
 - 时区：ChatGPT 会带上当前时区；其他 AI 用点「允许」时浏览器的时区。换了时区就断开重连一次。
-- 能不能加自定义 MCP 由 AI 那边的套餐决定：Claude 各档都可以（免费版 1 个）；ChatGPT 实测 Plus 的网页版可以（帮助页只写了 Business、Enterprise 和 Edu）。
+- 能不能加自定义 MCP 由 AI 那边的套餐决定：Claude 各档都可以（免费版 1 个）；ChatGPT 帮助页只写了 Business、Enterprise 和 Edu 的网页版，实测个人套餐也可以。
 - ChatGPT 里在 Plugins › Add › Add custom MCP server 添加，名字不能只叫「Parcel」（已被占用），比如叫「Parcel 小P」；对话里打 @ 选它。
 - 登录邮件里只有链接时，要在同一个浏览器里打开。整个项目每小时最多发 2 封。
 

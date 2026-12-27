@@ -187,7 +187,7 @@ PR #16、#17、#18 已合并进 main。
 
 2026-12-21 起 MCP 可以写：`find_free_time`、`add_event`、`add_task`、`undo_added`（见 `supabase/functions/_shared/parcel/write.mjs`）。只加不改，标 source = ai，只能撤回 AI 加的且之后没人改过的。云端实测过一次加固定事件再撤回。
 
-**远程 MCP（remote-mcp，2026-12-27）已经上线：迁移、云函数 `mcp`、授权页（https://pilecarrot.github.io/Parcel/connect/ ）、Site URL、OAuth 服务器和动态注册。ChatGPT 网页版（Plus）已连上并读到数据；**Claude 和手机 App 还没连过。** 给网页和手机上的 ChatGPT、Claude 用，工具和本机版同一份代码（`supabase/functions/_shared/parcel/`）。登录用 Supabase Auth 自带的 OAuth 服务器，授权页是 `web/connect/`。AI 的令牌带 `client_id`，迁移 `20261227000100_assistant_tokens.sql` 让它读不到饮食睡眠、用不了 `parcel_sync_v1` 和小P次数，**以后加新的 RPC 也要想到这种令牌**（没部署的 life_events 就还没挡）。步骤和怎么关掉见 `mcp/README.md`「远程版」。
+**远程 MCP（remote-mcp，2026-12-27）已经上线**：迁移、云函数 `mcp`、授权页（https://pilecarrot.github.io/Parcel/connect/ ）、Site URL、OAuth 服务器和动态注册。ChatGPT 网页版已连上并读到数据；**Claude 和手机 App 还没连过。** 给网页和手机上的 ChatGPT、Claude 用，工具和本机版同一份代码（`supabase/functions/_shared/parcel/`）。登录用 Supabase Auth 自带的 OAuth 服务器，授权页是 `web/connect/`。AI 的令牌带 `client_id`，迁移 `20261227000100_assistant_tokens.sql` 让它读不到饮食睡眠、用不了 `parcel_sync_v1` 和小P次数，**以后加新的 RPC 也要想到这种令牌**（没部署的 life_events 就还没挡）。步骤和怎么关掉见 `mcp/README.md`「远程版」。
 
 以下是只读版的记录：
 
@@ -346,9 +346,8 @@ Supabase 已部署任务与 Branch 节点同步、每日额度和 parse v2 协�
 - 项目所有者同意后按顺序做了：迁移 `20261227000100_assistant_tokens.sql`（从临时目录推，没带 life_events）、部署函数 `mcp`、合并并发布 GitHub Pages、Site URL 从 `http://localhost:3000` 改成 `https://pilecarrot.github.io/Parcel`、打开 OAuth 服务器和动态注册。
 - 验证：迁移前后账号数据指纹一致；线上带 `client_id` 的令牌读饮食睡眠、v1 和占小P次数都被拒，App 的令牌不受影响；函数对没有令牌和错的令牌返回 401 和发现信息；Auth 设置读回来只变了这几项；官方 MCP 客户端对真实地址完成发现和注册，跳到线上授权页。
 - 项目所有者同意后，用真实账号走完：邮件链接登录、允许、换令牌、列出 8 个工具，四个读取工具都有数据。同一个令牌读饮食睡眠、用 v1、占小P次数、改账号资料（`PUT /auth/v1/user`）、看其他连接，全部 403。
-- 真实的 ChatGPT 网页版（Plus 套餐，Plugins › Add › Add custom MCP server）：自动注册、授权、连接都通过，在对话里用 @ 选它，能读到任务。名字不能只叫「Parcel」，和别家的插件重名。
+- 真实的 ChatGPT 网页版（Plugins › Add › Add custom MCP server）：自动注册、授权、连接都通过，在对话里用 @ 选它，能读到任务。名字不能只叫「Parcel」，和别家的插件重名。
 - 没验证：真实的 Claude（连接器设置只能账号本人操作）；手机上的 ChatGPT 和 Claude；真实账号上用远程版加任务或事件（只在本机假云端试过）；授权页的验证码登录（线上邮件只有链接）。
-- 账号的连接列表里留着一条「Parcel 连接测试」，令牌没有保存，可以在授权页断开。
 
 ### 2026-12-27｜Claude Code：远程 MCP（分支 `remote-mcp`）
 
