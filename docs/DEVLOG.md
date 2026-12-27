@@ -185,7 +185,9 @@ PR #16、#17、#18 已合并进 main。
 
 ### MCP（readonly-mcp → mcp-write）
 
-2026-12-21 起 MCP 可以写：`find_free_time`、`add_event`、`add_task`、`undo_added`（见 `mcp/write.mjs`）。只加不改，标 source = ai，只能撤回 AI 加的且之后没人改过的。云端实测过一次加固定事件再撤回。下一步：远程 MCP + OAuth（手机上的 Claude、ChatGPT 才能用）。
+2026-12-21 起 MCP 可以写：`find_free_time`、`add_event`、`add_task`、`undo_added`（见 `supabase/functions/_shared/parcel/write.mjs`）。只加不改，标 source = ai，只能撤回 AI 加的且之后没人改过的。云端实测过一次加固定事件再撤回。
+
+**远程 MCP（remote-mcp，2026-12-27）代码写好、本机测过，没有上线。** 给网页和手机上的 ChatGPT、Claude 用，工具和本机版同一份代码（`supabase/functions/_shared/parcel/`）。登录用 Supabase Auth 自带的 OAuth 服务器（现在是关的），授权页是 `web/connect/`。AI 的令牌带 `client_id`，迁移 `20261227000100_assistant_tokens.sql` 让它读不到饮食睡眠、用不了 `parcel_sync_v1` 和小P次数，**所以迁移要先于打开 OAuth**。上线步骤见 `mcp/README.md`「远程版」，每一步都要项目所有者同意。
 
 以下是只读版的记录：
 
@@ -338,6 +340,16 @@ Supabase 已部署任务与 Branch 节点同步、每日额度和 parse v2 协�
 ---
 
 ## 日志
+
+### 2026-12-27｜Claude Code：远程 MCP（分支 `remote-mcp`）
+
+- 工具和协议从 `mcp/` 拆到 `supabase/functions/_shared/parcel/`，本机版和远程版共用；本机版的用法不变。
+- 新云函数 `mcp`：Streamable HTTP、无会话；每个请求都向 Supabase Auth 核对令牌（断开后马上失效），没有令牌时返回 OAuth 发现信息。令牌、数据和时区都不跨请求保存。
+- 授权页 `web/connect/`：验证码和邮件链接都能登录（线上邮件现在只有链接）；显示 AI 的名字和要回到的网址，因为动态注册时谁都能自称 ChatGPT；直接打开可以断开。点「允许」时把浏览器时区存到账号的 `user_metadata.timezone`。
+- 迁移：三个 RPC 换成同名外壳，带 `client_id` 的令牌不能读饮食睡眠、不能用 v1、不能占小P次数；原函数移进 `parcel_private`。
+- 验证：mcp 10 项、cloud 19 项通过；用官方 MCP SDK 客户端、Deno 和本机假 Supabase 走完发现、注册、授权、换令牌、加事件、读回、撤回、断开。
+- 没验证：真实的 Supabase OAuth 服务器、真实的 ChatGPT 和 Claude；OpenAI 的帮助页没写个人套餐能不能加自定义 MCP，也没写手机上能不能用；AI 的令牌能不能改账号资料（`PUT /auth/v1/user`），上线后先用测试账号查。
+- 下一步：项目所有者同意后按 `mcp/README.md` 上线。
 
 ### 2026-12-27｜Claude Code：临时列表做成小票和打印机（分支 `receipt-list`）
 

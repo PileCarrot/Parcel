@@ -7,5 +7,9 @@ enable_signup = false
 # Authorization is enforced by the authenticated quota RPC before any model request.
 verify_jwt = false
 
+[functions.mcp]
+# The function checks the token itself, so that a missing one gets the OAuth challenge MCP clients look for.
+verify_jwt = false
+
 [auth.email]
 max_frequency = "30s"

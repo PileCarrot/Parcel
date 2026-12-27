@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-Hans">
+<!-- Where you let an assistant (ChatGPT, Claude) into Parcel: the consent page of Supabase Auth's OAuth server, which
+     sends people here with ?authorization_id=. Opened without one, it lists what is connected. One static file, no
+     dependencies; the sign-in lives in this page's memory only. -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src https://eqrwymylblbcehfeseka.supabase.co; base-uri 'none'; form-action 'none'">
+<title>连接 Parcel</title>
+<link rel="stylesheet" href="style.css">
+<main>
+  <h1 id="title">连接 Parcel</h1>
+
+  <form id="mail" hidden>
+    <input id="email" type="email" autocomplete="email" required placeholder="Parcel 账号的邮箱" aria-label="Parcel 账号的邮箱">
+    <button>发送验证码</button>
+  </form>
+
+  <form id="check" hidden>
+    <input id="code" inputmode="numeric" autocomplete="one-time-code" required placeholder="邮件里的验证码" aria-label="邮件里的验证码">
+    <button>登录</button>
+    <button type="button" class="plain" id="again">换个邮箱</button>
+  </form>
+
+  <section id="ask" hidden>
+    <p>允许后会回到 <b id="host"></b>。不是你刚才在用的 AI，就点「拒绝」。</p>
+    <ul>
+      <li>读任务、固定事件、计划和专注记录</li>
+      <li>加任务和固定事件，撤回它加的</li>
+      <li class="no">读不到饮食和睡眠</li>
+    </ul>
+    <button id="allow">允许</button>
+    <button class="plain" id="deny">拒绝</button>
+  </section>
+
+  <ul id="grants" hidden></ul>
+  <p id="note" role="status"></p>
+</main>
+<script src="connect.js"></script>
+</html>
