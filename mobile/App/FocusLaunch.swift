@@ -236,7 +236,7 @@ struct Burst: Identifiable {
 }
 
 /// A small pop of confetti from one point, drawn once and gone in about a second.
-private struct BurstView: View {
+struct BurstView: View {
     let burst: Burst
     @State private var start = Date()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

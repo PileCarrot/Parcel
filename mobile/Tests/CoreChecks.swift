@@ -188,22 +188,36 @@ struct CoreChecks {
         precondition(sample.tasks.count == 3 && sample.plans.count == 1)
         let guideJSON = TaskImport.guide.components(separatedBy: "```json\n")[1].components(separatedBy: "```")[0]
         let full = try TaskImport.read(Data(guideJSON.utf8), into: data, now: now, calendar: calendar)
-        precondition(full.tasks.count == 4 && full.events.count == 1 && full.plans.count == 3)
+        precondition(full.tasks.count == 5 && full.events.count == 1 && full.plans.count == 3 && full.categories.count == 3)
         let project = full.tasks[0]
         precondition(project.estimate == 4 * data.settings.work && project.priority == 3 && project.energy == .high)
         precondition(project.kind == .output && project.has(.home) && project.notes == "先排三个项目")
         precondition(calendar.component(.hour, from: project.due!) == 23)
         precondition(full.tasks[1].parentTaskID == project.id && full.tasks[1].category == "作品集")
-        precondition(full.tasks[3].isOptional == true && full.tasks[3].kind == .chore)
+        precondition(full.events[0].location == "三楼会议室" && full.events[0].reminders == [5, 30])
         precondition(calendar.component(.hour, from: full.events[0].start) == 14)
 
         // Applying adds tasks with nodes, events and plans; a second import of the same file adds nothing.
         data.apply(full, now: now, calendar: calendar)
         try data.validate()
-        precondition(data.tasks.count == 4 && data.nodes.count == 4 && data.events.count == 1)
+        precondition(data.tasks.count == 5 && data.nodes.count == 5 && data.events.count == 1)
         precondition(data.planItems(.year, at: now, calendar: calendar).map(\.text) == ["拿到设计岗 offer"])
         let again = try TaskImport.read(Data(guideJSON.utf8), into: data, now: now, calendar: calendar)
-        precondition(again.tasks.isEmpty && again.events.isEmpty && again.skipped.count == 5)
+        precondition(again.tasks.isEmpty && again.events.isEmpty && again.skipped.count == 6 && again.categories.isEmpty)
+        // New 大类 land in their lists with the type and 计入安排 they'd get by hand; what's in 想做 is optional.
+        data.fileCategories()
+        precondition(data.info("作品集").listID == data.list(named: "学习工作")?.id && data.info("作品集").planned)
+        precondition(data.isInWishList("想看的电影") && data.info("想看的电影").type == .saved && !data.info("想看的电影").planned)
+        precondition(data.info("运动").type == .checkIn && data.tasks.first { $0.category == "想看的电影" }?.isOptional == true)
+        precondition(TaskImport.guide(for: data).contains("- 想做：想看的电影（收藏）") && TaskImport.guide(for: ParcelData()) == TaskImport.guide)
+        // One the app already has keeps its settings; a list it doesn't have is made.
+        let filed = #"{"categories":[{"name":"运动","list":"想做","type":"收藏"},{"name":"吉他","list":"兴趣","type":"count"}]}"#
+        let extra = try TaskImport.read(Data(filed.utf8), into: data, now: now, calendar: calendar)
+        precondition(extra.categories.map(\.info.name) == ["吉他"] && !extra.isEmpty)
+        var lists2 = data
+        lists2.apply(extra, now: now, calendar: calendar)
+        precondition(lists2.info("运动").type == .checkIn && lists2.info("吉他").type == .count && !lists2.info("吉他").planned)
+        precondition(lists2.lists?.last?.name == "兴趣" && lists2.info("吉他").listID == lists2.lists?.last?.id)
         data.apply(again, now: now, calendar: calendar)
         precondition(data.planItems(.week, at: now, calendar: calendar).count == 1)
 
@@ -228,11 +242,35 @@ struct CoreChecks {
         precondition(fails(#"{"tasks":[{"pomodoros":2}]}"#))
         precondition(fails(#"{"tasks":[{"title":"a","due":"明天"}]}"#))
         precondition(fails(#"{"tasks":[{"title":"a","kind":"学习"}]}"#))
+        precondition(fails(#"{"categories":[{"name":"a","type":"学习"}]}"#))
+        precondition(fails(#"{"events":[{"title":"a","start":"2026-12-22 14:00","end":"2026-12-22 15:00","reminders":[7]}]}"#))
         precondition(fails(#"{"tasks":[{"title":"a","steps":[{"title":"b","steps":[{"title":"c"}]}]}]}"#))
         precondition(fails(#"{"events":[{"title":"a","start":"2026-12-22 15:00","end":"2026-12-22 14:00"}]}"#))
         precondition(fails("大类,番茄\n作品集,2\n", "x.csv"))
         precondition(fails("标题,项目\n摘要,不存在的项目\n", "x.csv"))
         precondition(fails("not json at all {", "x.json"))
+    }
+
+    static func checkQuickList() throws {
+        precondition(QuickItem.split("呃，买牛奶，然后取快递。还有那个给妈妈打电话", spoken: true) == ["买牛奶", "取快递", "给妈妈打电话"])
+        precondition(QuickItem.split("嗯。", spoken: true).isEmpty && QuickItem.split(" \n ", spoken: false).isEmpty)
+        // Typed lines stay as typed.
+        precondition(QuickItem.split("买牛奶，鸡蛋\n取快递", spoken: false) == ["买牛奶，鸡蛋", "取快递"])
+        var data = ParcelData()
+        precondition(data.addQuick(["买牛奶", "取快递"]))
+        let id = data.quickList![0].id
+        data.toggleQuick(id)
+        data.editQuick(id, text: " 买豆浆 ")
+        data.editQuick(id, text: "  ")
+        precondition(data.quickList![0].done && data.quickList![0].text == "买豆浆" && !data.quickList![1].done)
+        precondition(!data.addQuick(Array(repeating: "x", count: ParcelData.quickLimit - 1)) && data.quickList!.count == 2)
+        // Kept in backups, never in what is synced, and old backups still open.
+        let back = try ParcelData.decode(data.encoded())
+        precondition(back.quickList == data.quickList)
+        let synced = String(decoding: try JSONEncoder().encode(ParcelSnapshot(data)), as: UTF8.self)
+        precondition(!synced.contains("买豆浆"))
+        let old = try ParcelData.decode(ParcelData().encoded())
+        precondition(old.quickList == nil && data.tasks.isEmpty)
     }
 
     static func checkPlans() throws {
@@ -787,6 +825,7 @@ struct CoreChecks {
         try checkNextStep()
         try checkPlans()
         try checkImport()
+        try checkQuickList()
         try checkProjectMerge()
         try checkTags()
         let sampleLink = ParcelAuth.base + "/auth/v1/verify?token=test&type=magiclink&redirect_to=com.pilecarrot.parcel.mobile%3A%2F%2Fauth%2Fcallback"

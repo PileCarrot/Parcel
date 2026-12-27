@@ -80,11 +80,15 @@ struct ParcelApp: App {
         }
         .overlay(alignment: .bottom) {
             // 小P opens the assistant; its name sits under it like the other tabs.
-            Button { showingAssistant = true } label: {
-                CatAvatar(size: 58)
-                    .shadow(color: .black.opacity(0.10), radius: 5, y: 2)
+            // Fills the height, or the keyboard would push it up over what is being typed.
+            VStack {
+                Spacer()
+                Button { showingAssistant = true } label: {
+                    CatAvatar(size: 58)
+                        .shadow(color: .black.opacity(0.10), radius: 5, y: 2)
+                }
+                .accessibilityLabel("AI 排程助手")
             }
-            .accessibilityLabel("AI 排程助手")
             .padding(.bottom, 20)
             .ignoresSafeArea(.keyboard)
             .opacity(asksWake || store.welcoming ? 0 : 1)
@@ -126,6 +130,7 @@ struct ParcelApp: App {
             .onChange(of: store.data.active) { old, new in celebrate(after: old, now: new) }
             // Under the timer screen the timer shows its own.
             .overlay { if !showingFocus { CelebrationOverlay() } }
+            .overlay { SparksOverlay() }
             .onChange(of: focusSound) { FocusAudio.shared.sync(store.data.active, sound: focusSound) }
             .task(id: scenePhase == .active ? store.data.active?.deadline : nil) {
                 guard scenePhase == .active, let session = store.data.active, let deadline = session.deadline else { return }

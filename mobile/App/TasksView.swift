@@ -146,7 +146,11 @@ struct TasksView: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button("新建任务", systemImage: "plus", action: add)
+                Menu("添加", systemImage: "plus") {
+                    Button("任务", action: add)
+                    Button("固定事件") { sheet = .event(FixedEvent()) }
+                    Button("导入", systemImage: "square.and.arrow.down") { sheet = .importing }
+                }
             }
         }
         .onChange(of: store.data.needsFiling, initial: true) { _, needed in
@@ -159,6 +163,8 @@ struct TasksView: View {
             case .category(let name, let list): CategoryEditor(name: name, list: list)
             case .list(let id): ListEditor(id: id)
             case .done: DoneTasksView()
+            case .event(let event): EventEditor(event: event)
+            case .importing: ImportView()
             }
         }
     }
@@ -302,7 +308,7 @@ struct TasksView: View {
 }
 
 enum TaskSheet: Identifiable {
-    case task(WorkTask), light(WorkTask), category(String?, list: UUID?), list(UUID?), done
+    case task(WorkTask), light(WorkTask), category(String?, list: UUID?), list(UUID?), done, event(FixedEvent), importing
 
     var id: String {
         switch self {
@@ -310,6 +316,8 @@ enum TaskSheet: Identifiable {
         case .category(let name, _): "category-" + (name ?? "")
         case .list(let id): "list-" + (id?.uuidString ?? "")
         case .done: "done"
+        case .event(let event): "event-" + event.id.uuidString
+        case .importing: "import"
         }
     }
 }
