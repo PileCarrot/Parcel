@@ -125,7 +125,9 @@ struct QuickListView: View {
     @State private var printed: CGFloat = 0
     /// Each tick's place on screen, where its confetti comes from.
     @State private var frames: [UUID: CGRect] = [:]
-    @FocusState private var typing: Bool
+    @State private var typing = false
+    /// The keyboard is up. It is this, not `typing`, that moves the receipt, so the two move together.
+    @State private var lifted = false
 
     private var items: [QuickItem] { store.data.quickList ?? [] }
     private var full: Bool { expand == nil }
@@ -167,6 +169,12 @@ struct QuickListView: View {
         }
         .background { if !full { Color.clear.contentShape(Rectangle()).onTapGesture(perform: tapBlank) } }
         .sensoryFeedback(.success, trigger: ticks)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            withAnimation(Self.keyboard) { lifted = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            withAnimation(Self.keyboard) { lifted = false }
+        }
         .onChange(of: dictation.listening) { _, on in if !on { heard() } }
         .onChange(of: phase) { if phase != .active { dictation.stop() } }
         .onDisappear { dictation.stop() }
@@ -225,14 +233,17 @@ struct QuickListView: View {
         if !fits { store.error = Self.fullNotice }
     }
 
+    /// How the system's keyboard moves.
+    private static let keyboard = Animation.interpolatingSpring(mass: 3, stiffness: 1000, damping: 500, initialVelocity: 0)
     private static let fullNotice = "临时列表最多 \(ParcelData.quickLimit) 条，先清掉一些吧。"
 
-    /// The receipt standing in its printer. It gets longer as lines are added, until it fills the space and scrolls.
+    /// The receipt in its printer. While typing it is as long as its lines, so each new one pushes it up out of the slot.
+    /// Otherwise it is pulled out all the way: the lines are at the top, with blank paper under them.
     private var desk: some View {
         GeometryReader { space in
             let head: CGFloat = full ? 62 : 16
             let room = max(0, space.size.height - Printer.deck + Printer.tuck - 6)
-            let height = min(room, max(full ? 190 : 120, head + printed + Printer.tuck + 14))
+            let height = lifted ? min(room, max(full ? 190 : 120, head + printed + Printer.tuck + 14)) : room
             ZStack(alignment: .bottom) {
                 PrinterBack().padding(.bottom, Printer.deck).allowsHitTesting(false)
                 VStack(spacing: 0) {
@@ -244,12 +255,15 @@ struct QuickListView: View {
                 }
                 .frame(height: height)
                 .background { ReceiptPaper().allowsHitTesting(false) }
-                .overlay(alignment: .bottomTrailing) {
-                    if store.data.quickFinished { ReceiptStamp().padding(.trailing, 18).padding(.bottom, Printer.tuck + 14) }
+                .overlay(alignment: .topTrailing) {
+                    // Under the last line, or over it when there is no room.
+                    if store.data.quickFinished {
+                        ReceiptStamp().padding(.trailing, 18).padding(.top, max(0, min(head + printed + 10, height - Printer.tuck - 48)))
+                    }
                 }
                 .padding(.horizontal, full ? 30 : 24)
                 .padding(.bottom, Printer.deck - Printer.tuck)
-                .animation(.snappy(duration: 0.35), value: height)
+                .animation(lifted ? .snappy(duration: 0.35) : nil, value: printed)
                 entry
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
@@ -261,14 +275,19 @@ struct QuickListView: View {
         ScrollViewReader { reader in
             ScrollView {
                 VStack(spacing: 0) { ForEach(items) { line($0).padding(.horizontal, 16).id($0.id) } }
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { printed = $0 }
             }
             .scrollIndicators(.hidden)
             .scrollBounceBehavior(.basedOnSize)
             .contentShape(Rectangle())
             .onTapGesture(perform: tapBlank)
-            .onChange(of: items.count) { old, new in
-                if new > old, let last = items.last { withAnimation { reader.scrollTo(last.id, anchor: .bottom) } }
+            // Once the new line is laid out, and after that pass.
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { old, tall in
+                printed = tall
+                guard old > 0, tall > old, let last = items.last else { return }
+                Task { withAnimation { reader.scrollTo(last.id, anchor: .bottom) } }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                if let last = items.last { withAnimation { reader.scrollTo(last.id, anchor: .bottom) } }
             }
         }
     }
@@ -297,6 +316,10 @@ struct QuickListView: View {
             .onChange(of: items.count) { old, new in
                 if new > old, let last = items.last { withAnimation { reader.scrollTo(last.id, anchor: .bottom) } }
             }
+            // Not before the keyboard is all the way up: until then there is nothing to scroll.
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                if let last = items.last { withAnimation { reader.scrollTo(last.id, anchor: .bottom) } }
+            }
         }
     }
 
@@ -307,17 +330,7 @@ struct QuickListView: View {
     /// Set into the front of the printer.
     private var entry: some View {
         HStack(spacing: 8) {
-            TextField("", text: $draft, prompt: Text("想到什么写什么").foregroundStyle(Printer.faint))
-                .foregroundStyle(Printer.text)
-                .tint(Printer.text)
-                .focused($typing)
-                .submitLabel(.next)
-                .onSubmit {
-                    let lines = QuickItem.split(draft, spoken: false)
-                    // Return on an empty line stops typing.
-                    if !lines.isEmpty, add(lines) { draft = ""; typing = true }
-                }
-                .accessibilityLabel("想到什么写什么")
+            EntryField(text: $draft, typing: $typing, enter: enter)
                 .opacity(dictation.listening || sorting != nil ? 0 : 1)
                 .disabled(sorting != nil)
                 .overlay(alignment: .leading) {
@@ -350,11 +363,18 @@ struct QuickListView: View {
         .background { PrinterFront(corner: full ? 0 : 26) }
     }
 
+    private func enter() {
+        let lines = QuickItem.split(draft, spoken: false)
+        // Return on an empty line stops typing. What doesn't fit in the list stays in the box.
+        if lines.isEmpty { typing = false } else if add(lines) { draft = "" }
+    }
+
     @discardableResult
     private func add(_ lines: [String]) -> Bool {
         guard !lines.isEmpty else { return true }
         var fits = false
-        let saved = withAnimation { store.change { fits = $0.addQuick(lines) } }
+        // On the home card the scrolling moves the lines. A line that animates in can't be scrolled to until it has settled.
+        let saved = withAnimation(full ? .default : nil) { store.change { fits = $0.addQuick(lines) } }
         if !fits { store.error = Self.fullNotice }
         return saved && fits
     }
@@ -797,5 +817,62 @@ private struct PrinterTrough: View {
             .fill(Color(white: 0.11).shadow(.inner(color: .black.opacity(0.8), radius: 4, y: 3)))
             .overlay { Capsule().strokeBorder(.black.opacity(0.5)) }
             .background { Capsule().fill(.white.opacity(0.12)).offset(y: 1.5) }
+    }
+}
+
+/// The box on the printer. SwiftUI's own closes the keyboard on return and has to open it again,
+/// which shakes the printer; here return only adds the line.
+private struct EntryField: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var typing: Bool
+    let enter: () -> Void
+
+    func makeUIView(context: Context) -> UITextField {
+        let field = UITextField()
+        field.delegate = context.coordinator
+        field.addTarget(context.coordinator, action: #selector(Coordinator.changed), for: .editingChanged)
+        field.font = .preferredFont(forTextStyle: .body)
+        field.adjustsFontForContentSizeCategory = true
+        field.textColor = UIColor(Printer.text)
+        field.tintColor = UIColor(Printer.text)
+        field.attributedPlaceholder = NSAttributedString(string: "想到什么写什么", attributes: [.foregroundColor: UIColor(Printer.faint)])
+        field.accessibilityLabel = "想到什么写什么"
+        field.returnKeyType = .next
+        field.keyboardAppearance = .light
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return field
+    }
+
+    func updateUIView(_ field: UITextField, context: Context) {
+        context.coordinator.box = self
+        field.isEnabled = context.environment.isEnabled
+        // During an update the bindings can hold an older value, while an animation is still being applied,
+        // and that would wipe what was typed since. Afterwards they hold the latest.
+        DispatchQueue.main.async { [coordinator = context.coordinator] in coordinator.match(field) }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var box: EntryField
+
+        init(_ box: EntryField) { self.box = box }
+
+        /// Gives the field what was set from outside it.
+        func match(_ field: UITextField) {
+            if field.text != box.text { field.text = box.text }
+            if !box.typing, field.isFirstResponder { field.resignFirstResponder() }
+        }
+
+        @objc func changed(_ field: UITextField) { box.text = field.text ?? "" }
+        func textFieldDidBeginEditing(_ field: UITextField) { box.typing = true }
+        func textFieldDidEndEditing(_ field: UITextField) { box.typing = false }
+
+        func textFieldShouldReturn(_ field: UITextField) -> Bool {
+            box.enter()
+            match(field)
+            return false
+        }
     }
 }
