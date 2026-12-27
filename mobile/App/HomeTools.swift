@@ -110,6 +110,9 @@ struct QuickListView: View {
     @Environment(\.scenePhase) private var phase
     /// Set on the home page: a tap beside the lines fills the screen.
     var expand: (() -> Void)?
+    /// Called a moment after the last line is ticked off.
+    let finish: () -> Void
+    @State private var managing = false
     @AppStorage(FocusSound.key) private var sound = FocusSound.off
     @StateObject private var dictation = Dictation(longest: .seconds(60))
     @State private var draft = ""
@@ -124,6 +127,8 @@ struct QuickListView: View {
 
     private var items: [QuickItem] { store.data.quickList ?? [] }
     private var full: Bool { expand == nil }
+    /// 常用列表 are out to pick from.
+    private var picks: Bool { full && !items.contains { $0.routine == true } }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -139,15 +144,23 @@ struct QuickListView: View {
                     Button("清掉做完的") {
                         withAnimation { _ = store.change { $0.quickList?.removeAll(where: \.done) } }
                     }
-                    .font(.subheadline).foregroundStyle(.secondary)
+                    .font(.subheadline).foregroundStyle(Orbital.link)
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
+                }
+                if picks {
+                    Button("编辑") { managing = true }
+                        .font(.subheadline).foregroundStyle(Orbital.link)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                        .accessibilityLabel("编辑常用列表")
                 }
             }
             .buttonStyle(.plain)
             .padding(.leading, 8).padding(.trailing, full ? 22 : 18)
             // Always there, or the first tick would move the lines under the finger.
             .frame(height: 44)
+            if picks { routines }
             if full { page } else { card }
             entry
         }
@@ -156,6 +169,13 @@ struct QuickListView: View {
         .onChange(of: dictation.listening) { _, on in if !on { heard() } }
         .onChange(of: phase) { if phase != .active { dictation.stop() } }
         .onDisappear { dictation.stop() }
+        .task(id: closes) {
+            guard closes else { return }
+            // Time for the confetti, and to untick a slip of the finger.
+            try? await Task.sleep(for: .seconds(2.4))
+            if !Task.isCancelled { finish() }
+        }
+        .sheet(isPresented: $managing) { RoutinesView() }
         .alert("语音输入", isPresented: Binding(get: { dictation.problem != nil }, set: { if !$0 { dictation.problem = nil } })) {
             Button("好", role: .cancel) {}
         } message: { Text(dictation.problem ?? "") }
@@ -167,8 +187,44 @@ struct QuickListView: View {
     }
 
     private func tapBlank() {
-        if typing { typing = false } else { expand?() }
+        if typing || KeyboardDismissal.justHappened { typing = false } else { expand?() }
     }
+
+    /// Everything was ticked off here just now, and nothing more is being added.
+    private var closes: Bool {
+        ticks > 0 && !items.isEmpty && items.allSatisfy(\.done) && draft.isEmpty && !typing && sorting == nil && !dictation.listening
+    }
+
+    /// 常用列表: a tap puts its steps on the page, and this row folds away until they are done.
+    private var routines: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(store.data.routines) { routine in
+                    Button { start(routine) } label: { chip { Text(routine.name) } }
+                }
+            }
+            .padding(.horizontal, 22)
+        }
+        .buttonStyle(.plain)
+        .scrollIndicators(.hidden)
+        .padding(.bottom, 8)
+        .transition(.move(edge: .top).combined(with: .opacity))
+    }
+
+    private func chip(@ViewBuilder _ label: () -> some View) -> some View {
+        label().font(.subheadline.weight(.medium)).foregroundStyle(Orbital.ink)
+            .padding(.horizontal, 16).frame(minHeight: 44)
+            .background(Color.white.opacity(0.6), in: Capsule())
+            .contentShape(Capsule())
+    }
+
+    private func start(_ routine: QuickRoutine) {
+        var fits = false
+        withAnimation(.snappy) { _ = store.change { fits = $0.startRoutine(routine) } }
+        if !fits { store.error = Self.fullNotice }
+    }
+
+    private static let fullNotice = "临时列表最多 \(ParcelData.quickLimit) 条，先清掉一些吧。"
 
     /// On the home page. Lines past the bottom scroll; with room to spare, a drag scrolls the page.
     private var card: some View {
@@ -280,7 +336,7 @@ struct QuickListView: View {
         guard !lines.isEmpty else { return true }
         var fits = false
         let saved = withAnimation { store.change { fits = $0.addQuick(lines) } }
-        if !fits { store.error = "临时列表最多 \(ParcelData.quickLimit) 条，先清掉一些吧。" }
+        if !fits { store.error = Self.fullNotice }
         return saved && fits
     }
 
@@ -326,6 +382,118 @@ struct QuickListView: View {
         // A sound would take the microphone's audio session.
         guard !dictation.listening else { return }
         if finished { FocusAudio.shared.chime() } else { LaunchSound.shared.tick(items.filter(\.done).count) }
+    }
+}
+
+/// 常用列表, to add, change, reorder and delete.
+struct RoutinesView: View {
+    @EnvironmentObject private var store: ParcelStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var editing: QuickRoutine?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(store.data.routines) { routine in
+                    Button { editing = routine } label: {
+                        HStack {
+                            Text(routine.name).foregroundStyle(Orbital.ink)
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Color(.tertiaryLabel))
+                        }
+                        .contentShape(Rectangle())
+                    }
+                }
+                .onDelete { gone in change { $0.remove(atOffsets: gone) } }
+                .onMove { from, to in change { $0.move(fromOffsets: from, toOffset: to) } }
+                if store.data.routines.count < QuickRoutine.limit {
+                    Button("新列表", systemImage: "plus") { editing = QuickRoutine(name: "", steps: [""]) }
+                }
+            }
+            .navigationTitle("常用列表").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .sheet(item: $editing) { RoutineEditor(routine: $0) }
+        }
+    }
+
+    private func change(_ edit: (inout [QuickRoutine]) -> Void) {
+        store.change { data in
+            var all = data.routines
+            edit(&all)
+            data.quickRoutines = all
+        }
+    }
+}
+
+private struct RoutineEditor: View {
+    private struct Step: Identifiable {
+        let id = UUID()
+        var text: String
+    }
+    @EnvironmentObject private var store: ParcelStore
+    @Environment(\.dismiss) private var dismiss
+    private let id: UUID
+    @State private var name: String
+    @State private var steps: [Step]
+    @State private var deleting = false
+    @FocusState private var focus: UUID?
+
+    init(routine: QuickRoutine) {
+        id = routine.id
+        _name = State(initialValue: routine.name)
+        _steps = State(initialValue: routine.steps.map { Step(text: $0) })
+    }
+
+    private var result: QuickRoutine? { QuickRoutine(id: id, name: name, steps: steps.map(\.text)).tidied }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("名字", text: $name)
+                        .onChange(of: name) {
+                            if name.count > QuickRoutine.nameLimit { name = String(name.prefix(QuickRoutine.nameLimit)) }
+                        }
+                }
+                Section {
+                    ForEach($steps) { $step in
+                        TextField("要做的一步", text: $step.text)
+                            .focused($focus, equals: step.id)
+                            .submitLabel(.next)
+                            .onSubmit { if !step.text.isEmpty { add(after: step.id) } }
+                    }
+                    .onDelete { steps.remove(atOffsets: $0) }
+                    .onMove { steps.move(fromOffsets: $0, toOffset: $1) }
+                    if steps.count < QuickRoutine.limit { Button("加一步", systemImage: "plus") { add(after: steps.last?.id) } }
+                }
+                if store.data.routines.contains(where: { $0.id == id }) {
+                    Section { Button("删除列表", role: .destructive) { deleting = true } }
+                }
+            }
+            .navigationTitle(name.isEmpty ? "新列表" : name).navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        if let result, store.change({ $0.saveRoutine(result) }) { dismiss() }
+                    }
+                    .disabled(result == nil)
+                }
+            }
+            .confirmationDialog("删除「\(name)」？", isPresented: $deleting, titleVisibility: .visible) {
+                Button("删除列表", role: .destructive) {
+                    if store.change({ data in data.quickRoutines = data.routines.filter { $0.id != id } }) { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func add(after last: UUID?) {
+        guard steps.count < QuickRoutine.limit else { return }
+        let step = Step(text: "")
+        let index = steps.firstIndex { $0.id == last }.map { $0 + 1 } ?? steps.endIndex
+        steps.insert(step, at: index)
+        focus = step.id
     }
 }
 

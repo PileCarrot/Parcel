@@ -37,7 +37,6 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
 
     private var unsaved: Bool { loaded && settings != store.data.settings }
-    private static let saveBlue = Color(red: 0.0, green: 0.45, blue: 0.95)
 
     private func leave() { if let close { close() } else { dismiss() } }
 
@@ -176,7 +175,7 @@ struct SettingsView: View {
                     Text(unsaved ? "保存设置" : "设置已保存").font(.body.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 32)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(Self.saveBlue)
+                .tint(Orbital.link)
                 .disabled(!unsaved || !settings.isValid)
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
@@ -220,7 +219,7 @@ struct SettingsView: View {
             }
             if unsaved {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("保存") { save() }.fontWeight(.semibold).tint(Self.saveBlue).disabled(!settings.isValid)
+                    Button("保存") { save() }.fontWeight(.semibold).tint(Orbital.link).disabled(!settings.isValid)
                 }
             }
         }
@@ -379,7 +378,7 @@ struct WakeView: View {
             .buttonStyle(.plain)
             Button("还没起床，暂时跳过", action: skip)
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Orbital.link)
                 .padding(.vertical, 12)
                 .contentShape(Rectangle())
                 .buttonStyle(.plain)

@@ -5,6 +5,8 @@ enum Orbital {
     static let mint = Color(red: 0.60, green: 0.86, blue: 0.80)
     static let orange = Color(red: 0.95, green: 0.48, blue: 0.25)
     static let ink = Color(red: 0.10, green: 0.13, blue: 0.12)
+    /// Words that can be tapped and have no button shape of their own. Also the app's tint.
+    static let link = Color(red: 0.0, green: 0.35, blue: 0.85)
 }
 
 @main
@@ -66,18 +68,25 @@ struct ParcelApp: App {
                               tab = .calendar
                           })
             }
+                .tint(Orbital.link)
                 .tabItem { Label("今日", systemImage: "sun.max") }.tag(Tab.today)
             NavigationStack { CalendarView(mode: $calendarMode, day: $calendarDay, start: { zoomFromCard = false; start($0) }) }
+                .tint(Orbital.link)
                 .tabItem { Label("日历", systemImage: "calendar") }.tag(Tab.calendar)
             Color.clear
+                .tint(Orbital.link)
                 .tabItem { Label { Text("小P") } icon: { Image(uiImage: UIImage()) } }.tag(Tab.assistant)
                 .accessibilityHidden(true)
             NavigationStack { TasksView(start: { zoomFromCard = false; start($0) }) }
+                .tint(Orbital.link)
                 .tabItem { Label("任务", systemImage: "checklist") }.tag(Tab.tasks)
             NavigationStack { HistoryView(visible: tab == .history) }
+                .tint(Orbital.link)
                 .tabItem { Label("日志", systemImage: "book") }
                 .tag(Tab.history)
         }
+        // The chosen tab stays dark; only what is on the pages is blue.
+        .tint(Orbital.ink)
         .overlay(alignment: .bottom) {
             // 小P opens the assistant; its name sits under it like the other tabs.
             // Fills the height, or the keyboard would push it up over what is being typed.
@@ -139,7 +148,8 @@ struct ParcelApp: App {
                 guard !Task.isCancelled, store.data.active == session else { return }
                 store.finish(source: .system)
             }
-            .tint(Orbital.ink)
+            .tint(Orbital.link)
+            .background(KeyboardDismissal())
             .preferredColorScheme(.light)
             .alert("Parcel", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
                 Button("好", role: .cancel) { store.error = nil }

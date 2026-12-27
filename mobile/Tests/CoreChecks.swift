@@ -270,6 +270,25 @@ struct CoreChecks {
         data.editQuick(id, text: "  ")
         precondition(data.quickList![0].done && data.quickList![0].text == "买豆浆" && !data.quickList![1].done)
         precondition(!data.addQuick(Array(repeating: "x", count: ParcelData.quickLimit - 1)) && data.quickList!.count == 2)
+        // 常用列表: the ones it comes with, until something is changed; then the user's own, even none.
+        precondition(data.quickRoutines == nil && !data.routines.isEmpty && data.routines.allSatisfy { $0.tidied == $0 })
+        var shower = data.routines[0]
+        precondition(data.startRoutine(shower) && !data.quickFinished)
+        precondition(data.quickList!.map(\.text) == shower.steps + ["买豆浆", "取快递"])
+        precondition(data.quickList!.filter { $0.routine == true }.count == shower.steps.count)
+        data.quickList!.removeAll { $0.routine == true }
+        shower.steps = [" 开热水 ", "", "洗澡"]
+        data.saveRoutine(shower)
+        precondition(data.routines[0].steps == ["开热水", "洗澡"] && data.routines.count == QuickRoutine.standard.count)
+        data.saveRoutine(QuickRoutine(name: "  ", steps: ["x"]))
+        data.saveRoutine(QuickRoutine(name: "空的", steps: [" "]))
+        precondition(data.routines.count == QuickRoutine.standard.count)
+        data.saveRoutine(QuickRoutine(name: "浇花", steps: ["接水", "浇花"]))
+        precondition(data.routines.last?.name == "浇花")
+        data.quickRoutines = []
+        precondition(data.routines.isEmpty && data.quickList!.count == 2)
+        data.toggleQuick(data.quickList![1].id)
+        precondition(data.quickFinished && ParcelData().quickFinished)
         // Kept in backups, never in what is synced, and old backups still open.
         let back = try ParcelData.decode(data.encoded())
         precondition(back.quickList == data.quickList)
