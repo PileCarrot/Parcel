@@ -141,7 +141,7 @@ struct WelcomeView: View {
         VStack(spacing: 0) {
             HStack {
                 if step > 0 {
-                    Button("上一步", systemImage: "chevron.backward") { go(step - 1) }.labelStyle(.iconOnly)
+                    Button("上一步", systemImage: "chevron.backward") { go(step - 1) }.labelStyle(.iconOnly).tint(Orbital.ink)
                         .frame(width: 44, height: 44)
                 }
                 Spacer()
@@ -206,7 +206,7 @@ struct WelcomeView: View {
                 if store.data.tasks.isEmpty {
                     Section {
                         TextField("比如：整理笔记", text: $title)
-                        Picker("大概要多久", selection: $estimate) {
+                        MenuPicker("大概要多久", selection: $estimate) {
                             Text("25 分钟").tag(25)
                             Text("1 小时").tag(60)
                             Text("2 小时").tag(120)

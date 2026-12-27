@@ -467,6 +467,7 @@ struct TaskListView: View, Equatable {
         case -1: nil
         case 0: "有截止日期的，逾期当天结束时自动删除。"
         case 1: "有截止日期的，逾期第二天结束时自动删除。"
+        case 90: "有截止日期的，逾期三个月后自动删除。"
         case let days: "有截止日期的，逾期 \(days) 天后自动删除。"
         }
     }
@@ -940,8 +941,8 @@ struct FullTaskEditor: View {
                 }
                 if more {
                     Section {
-                        Picker("类型", selection: $task.kind) { ForEach(TaskKind.allCases, id: \.self) { Text($0.rawValue) } }
-                        Picker("精力需求", selection: $task.energy) { ForEach(Energy.allCases, id: \.self) { Text($0.rawValue) } }
+                        MenuPicker("类型", selection: $task.kind) { ForEach(TaskKind.allCases, id: \.self) { Text($0.rawValue) } }
+                        MenuPicker("精力需求", selection: $task.energy) { ForEach(Energy.allCases, id: \.self) { Text($0.rawValue) } }
                         Stepper("优先级 \(task.priority)", value: $task.priority, in: 1...3)
                         OptionalDateField(title: "最早开始", date: $task.earliest)
                         LabeledContent("留时间", value: bufferText)
@@ -955,7 +956,7 @@ struct FullTaskEditor: View {
                         ForEach(TaskTag.special, id: \.self) { tag in
                             Toggle(tag.label, isOn: Binding(get: { task.has(tag) }, set: { task.setTag(tag, $0) }))
                         }
-                        Picker("地点", selection: Binding(
+                        MenuPicker("地点", selection: Binding(
                             get: { TaskTag.places.first(where: task.has) },
                             set: { place in
                                 for other in TaskTag.places { task.setTag(other, false) }
@@ -1005,7 +1006,7 @@ struct FullTaskEditor: View {
 
     @ViewBuilder private var placePickers: some View {
         if store.data.subtasks(of: task).isEmpty {
-            Picker("项目", selection: $task.parentTaskID) {
+            MenuPicker("项目", selection: $task.parentTaskID) {
                 Text("无").tag(UUID?.none)
                 // A finished project has left the page; a step added to it would be lost there.
                 ForEach(store.data.tasks.filter {

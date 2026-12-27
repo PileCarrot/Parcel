@@ -62,7 +62,7 @@ struct CategoryPicker: View {
     let add: () -> Void
 
     var body: some View {
-        Picker("大类", selection: $selection) {
+        MenuPicker("大类", selection: $selection) {
             if selection == nil { Text("请选择").tag(String?.none) }
             ForEach(store.data.categoryGroups(current: selection), id: \.names) { group in
                 Section(group.list) { ForEach(group.names, id: \.self) { Text($0).tag(Optional($0)) } }
@@ -189,11 +189,11 @@ struct CategoryEditor: View {
             Form {
                 Section {
                     TextField("名字", text: $info.name).disabled(name == TaskCategory.unsorted)
-                    Picker("放在哪个列表", selection: $info.listID) {
+                    MenuPicker("放在哪个列表", selection: $info.listID) {
                         Text("单独放").tag(UUID?.none)
                         ForEach(store.data.lists ?? []) { Text($0.name).tag(Optional($0.id)) }
                     }
-                    Picker("颜色", selection: Binding(get: { colour }, set: { colour = $0; choseColour = true })) {
+                    MenuPicker("颜色", selection: Binding(get: { colour }, set: { colour = $0; choseColour = true })) {
                         ForEach(CategoryColor.allCases, id: \.self) { colour in
                             Label { Text(colour.label) } icon: { Image(uiImage: colour.swatch) }.tag(colour)
                         }

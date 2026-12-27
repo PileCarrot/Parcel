@@ -37,6 +37,6 @@ xcodebuild -project ParcelMobile.xcodeproj -scheme ParcelMobile \
 5. **界面：Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.** 不加多余的小标题、副标题和说明文字，让布局自己说明。只有不写用户就会丢数据或误操作时，才加一句。
 6. **界面：打字和点按。**
    - 能打字的地方，弹出键盘后，点文字框以外的任何地方都要收起键盘。`KeyboardDismissal` 已经装在整个 App 的窗口上，新页面不用再写；如果点空白处另有用途，先看 `KeyboardDismissal.justHappened`。
-   - 能点的文字，如果没有按钮底色或边框，就用蓝色（`Orbital.link`，也是 App 的默认强调色），不能点时变灰。例外：左上角返回这类大家默认能点的位置、工具栏图标、整行可点的列表行，删除类用红色。不要给能点的字写死黑色或灰色。
+   - 能点的文字，如果没有按钮底色或边框，就用蓝色（`Orbital.link`，也是 App 的默认强调色），不能点时变灰。例外：一看就能点的用深色，包括左上角返回、左右箭头、带上下箭头的选项（表单里用 `MenuPicker`，不要直接用 `Picker`）、工具栏图标、整行可点的列表行；删除类用红色。不要给能点的字写死黑色或灰色。
 7. 改动完成后，运行对应的检查。没法验证的部分，要明确写出来。
 8. **每次工作结束前更新 `docs/DEVLOG.md`**：更新「当前状态」，并在「日志」最上面加一条记录。这样下一个 AI 助手能接着做。

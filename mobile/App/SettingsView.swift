@@ -87,12 +87,12 @@ struct SettingsView: View {
                 Stepper("专注 \(settings.work) 分钟", value: $settings.work, in: 1...180)
                 Stepper("短休 \(settings.rest) 分钟", value: $settings.rest, in: 1...180)
                 Stepper("长休 \(settings.longRest) 分钟", value: $settings.longRest, in: 1...180)
-                Picker("结束提示音", selection: $chime) {
+                MenuPicker("结束提示音", selection: $chime) {
                     ForEach(FocusChime.allCases) { Text($0.label).tag($0) }
                 }
                 .onChange(of: chime) { FocusAudio.shared.chime(chime) }
                 Toggle("开始前的启动清单", isOn: $launchEnabled)
-                Picker("小P说话", selection: $buddyTone) {
+                MenuPicker("小P说话", selection: $buddyTone) {
                     ForEach(BuddyTone.allCases) { Text($0.label).tag($0) }
                 }
                 Toggle("冬天飘雪", isOn: $snow)
@@ -107,7 +107,7 @@ struct SettingsView: View {
                         value: Binding(get: { Int((settings.fillRatio * 100).rounded()) },
                                        set: { settings.fillRatio = Double($0) / 100 }),
                         in: 10...100, step: 5)
-                Picker("优先匹配精力", selection: $settings.preferredEnergy) {
+                MenuPicker("优先匹配精力", selection: $settings.preferredEnergy) {
                     ForEach(Energy.allCases, id: \.self) { Text($0.rawValue) }
                 }
             } header: { Text("排程") } footer: {
@@ -116,7 +116,7 @@ struct SettingsView: View {
             if !categories.isEmpty {
                 Section {
                     ForEach(categories, id: \.self) { category in
-                        Picker(category, selection: Binding(
+                        MenuPicker(category, selection: Binding(
                             get: { settings.color(for: category) },
                             set: { settings.categoryColors[category] = $0 })) {
                             ForEach(CategoryColor.allCases, id: \.self) { colour in
@@ -133,10 +133,10 @@ struct SettingsView: View {
             Section {
                 DatePicker("想做时段开始", selection: time($settings.wishFrom), displayedComponents: .hourAndMinute)
                 DatePicker("想做时段结束", selection: time($settings.wishUntil), displayedComponents: .hourAndMinute)
-                Picker("逾期后自动删除", selection: $settings.wishExpiryDays) {
+                MenuPicker("逾期后自动删除", selection: $settings.wishExpiryDays) {
                     Text("当天").tag(0)
                     Text("隔天").tag(1)
-                    Text("7 天后").tag(7)
+                    Text("三个月后").tag(90)
                     Text("不删除").tag(-1)
                 }
             } header: { Text("想做") } footer: {
@@ -215,6 +215,7 @@ struct SettingsView: View {
             if unsaved || close != nil {
                 ToolbarItem(placement: .topBarLeading) {
                     Button { if unsaved { askSave = true } else { leave() } } label: { Label("返回", systemImage: "chevron.backward") }
+                        .tint(Orbital.ink)
                 }
             }
             if unsaved {
@@ -398,7 +399,7 @@ struct AssistantSettingsView: View {
     var body: some View {
         Form {
             Section("语气") {
-                Picker("助手风格", selection: $draft.tone.style) {
+                MenuPicker("助手风格", selection: $draft.tone.style) {
                     ForEach(AssistantTone.Style.allCases, id: \.self) { style in
                         Text(style.label).tag(style)
                     }
@@ -411,12 +412,12 @@ struct AssistantSettingsView: View {
                     .onChange(of: draft.name) { _, value in
                         if value.count > 16 { draft.name = String(value.prefix(16)) }
                     }
-                Picker("Emoji 频率", selection: $draft.tone.emoji) {
+                MenuPicker("Emoji 频率", selection: $draft.tone.emoji) {
                     Text("不用").tag(AssistantTone.Emoji.off)
                     Text("偶尔").tag(AssistantTone.Emoji.rare)
                     Text("适量").tag(AssistantTone.Emoji.moderate)
                 }
-                Picker("督促力度", selection: $draft.tone.nudge) {
+                MenuPicker("督促力度", selection: $draft.tone.nudge) {
                     Text("轻柔").tag(AssistantTone.Nudge.gentle)
                     Text("适中").tag(AssistantTone.Nudge.normal)
                     Text("直接").tag(AssistantTone.Nudge.direct)

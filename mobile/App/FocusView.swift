@@ -263,7 +263,7 @@ struct FocusView: View {
         }
         .overlay(alignment: .topTrailing) {
             Menu {
-                Picker("专注声音", selection: $sound) {
+                MenuPicker("专注声音", selection: $sound) {
                     ForEach(FocusSound.allCases) { Text($0.label).tag($0) }
                 }
             } label: {
@@ -690,7 +690,7 @@ struct HistoryView: View {
             }
         } label: {
             Image(systemName: icon).frame(minWidth: 44, minHeight: 44)
-        }.accessibilityLabel(label)
+        }.tint(Orbital.ink).accessibilityLabel(label)
     }
 
     @ViewBuilder
@@ -783,7 +783,7 @@ struct RecordEditor: View {
             Form {
                 TextField("标题", text: $record.title)
                 DatePicker("记录时间", selection: $record.date)
-                Picker("任务", selection: $record.taskID) {
+                MenuPicker("任务", selection: $record.taskID) {
                     Text("无").tag(UUID?.none)
                     ForEach(store.data.tasks) { Text($0.title).tag(Optional($0.id)) }
                     if let id = record.taskID, !store.data.tasks.contains(where: { $0.id == id }) {
