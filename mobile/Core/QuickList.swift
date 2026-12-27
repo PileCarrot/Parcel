@@ -63,8 +63,8 @@ extension ParcelData {
     /// The user's own once anything was changed; deleting them all leaves none.
     var routines: [QuickRoutine] { quickRoutines ?? QuickRoutine.standard }
 
-    /// Nothing in 临时列表 is left to do.
-    var quickFinished: Bool { (quickList ?? []).allSatisfy(\.done) }
+    /// Everything in 临时列表 is ticked off. An empty one isn't finished: it is waiting for the first line.
+    var quickFinished: Bool { quickList?.isEmpty == false && quickList!.allSatisfy(\.done) }
 
     /// The steps go on top of whatever is already there. False when the list is full.
     @discardableResult
