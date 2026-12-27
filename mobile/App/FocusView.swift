@@ -463,7 +463,7 @@ struct InboxView: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         .swipeActions(edge: .trailing) {
-                            Button("删掉", role: .destructive) { remove([note.id]) }
+                            Button("删掉", role: .destructive) { remove([note.id]) }.tint(.red)
                         }
                         .swipeActions(edge: .leading) {
                             Button("加成任务") {
