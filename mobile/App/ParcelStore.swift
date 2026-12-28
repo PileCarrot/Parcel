@@ -92,6 +92,7 @@ final class ParcelStore: ObservableObject {
         var copy = data
         edit(&copy)
         copy.fileCategories()
+        copy.advanceRepeats()
         do { try copy.recordChanges(from: data, source: source) }
         catch { self.error = error.localizedDescription; return false }
         return save(copy)
@@ -157,7 +158,7 @@ final class ParcelStore: ObservableObject {
         }
     }
 
-    /// Daily upkeep: deletes 想做 past their expiry and refreshes meal and event reminders.
+    /// Daily upkeep: deletes 想做 past their expiry, moves missed repeating tasks on, and refreshes meal and event reminders.
     func tidy(now: Date = .now) {
         // Filing would save a file, and a phone with a file counts as set up: the welcome pages would not come back.
         guard !welcoming else { return }
@@ -165,8 +166,9 @@ final class ParcelStore: ObservableObject {
         let expired = data.expiredWishes(now: now)
         if canEdit, !expired.isEmpty || data.deletions?.contains(where: { $0.archived != nil && now.timeIntervalSince($0.deletedAt) >= 30 * 86400 }) == true {
             change(source: .system) { data in for id in expired { data.removeTask(id, withSubtasks: true) } }
-        } else if canEdit, data.needsFiling {
-            change(source: .system) { $0.fileCategories() }
+        } else if canEdit, data.needsFiling || data.repeatsAreBehind(now: now) {
+            // Every change files 大类 and moves repeating tasks on.
+            change(source: .system) { _ in }
         } else {
             updateMealNotifications()
         }

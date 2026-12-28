@@ -583,13 +583,15 @@ struct TaskListView: View, Equatable {
                     if let due = store.data.nextDue(of: task) {
                         // Pieces of their own: the date slides over instead of blending into a longer text.
                         HStack(spacing: 0) {
+                            if task.repeats != nil { Image(systemName: "repeat").font(.caption2).padding(.trailing, 3) }
                             if !compact { Text("截止 ").fixedSize().transition(.wideOnly) }
                             Text(due.formatted(.dateTime.month().day().weekday().locale(Locale(identifier: "zh_CN")))).layoutPriority(1)
                             if !compact && !isList { Text(" · " + (task.category ?? TaskCategory.unsorted)).transition(.wideOnly) }
                         }
                         .font(.caption).foregroundStyle(DueUrgency(due: due).color).lineLimit(1)
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("截止 " + due.formatted(.dateTime.month().day().weekday().locale(Locale(identifier: "zh_CN"))))
+                        .accessibilityLabel("截止 " + due.formatted(.dateTime.month().day().weekday().locale(Locale(identifier: "zh_CN")))
+                                            + (task.repeats.map { "，" + $0.label(due: task.due ?? due) } ?? ""))
                     } else if !isList {
                         Text(task.category ?? TaskCategory.unsorted).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
@@ -913,6 +915,7 @@ struct FullTaskEditor: View {
                     // Steps work to their project's deadline unless given one of their own.
                     OptionalDateField(title: task.parentTaskID == nil ? "截止日期" : "单独的截止日期", date: $task.due,
                                       initial: { WorkTask.endOfDay() })
+                    if task.parentTaskID == nil { RepeatPicker(task: $task) }
                 } footer: {
                     if isNew { placeNote }
                 }
@@ -981,8 +984,18 @@ struct FullTaskEditor: View {
                         .disabled(incomplete)
                 }
             }
+            .onChange(of: task.due) { old, new in
+                if let old, let new { task.repeats?.follow(from: old, to: new) } else if new == nil { task.repeats = nil }
+            }
             .confirmationDialog("删除任务？", isPresented: $delete, titleVisibility: .visible) {
-                Button("删除任务", role: .destructive, action: remove)
+                if let due = task.due, let next = task.repeats?.upcoming(after: due, now: .now, calendar: .current)?.due {
+                    Button("跳过这次，下次 " + next.formatted(.dateTime.month().day().weekday().locale(Locale(identifier: "zh_CN")))) {
+                        if store.change({ $0.skipRepeat(task.id) }) { dismiss() }
+                    }
+                    Button("删除，以后也不重复", role: .destructive, action: remove)
+                } else {
+                    Button("删除任务", role: .destructive, action: remove)
+                }
             }
         }
     }
@@ -1016,6 +1029,7 @@ struct FullTaskEditor: View {
     private func save() {
         if let locked { task.category = locked }
         guard task.category != nil else { return }
+        if let due = task.due, let rule = task.repeats { task.due = rule.fitted(due) }
         store.data.settle(&task, was: store.data.tasks.first { $0.id == task.id })
         task.estimate = task.plannedPomodoros(work: store.data.settings.work) * store.data.settings.work
         task.completedAt = task.status == .done ? task.completedAt ?? .now : nil

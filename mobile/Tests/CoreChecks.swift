@@ -32,6 +32,148 @@ struct CoreChecks {
         precondition(data == before)
     }
 
+    static func checkRepeats() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Europe/London")!
+        cal.firstWeekday = 2
+        func at(_ text: String, _ hour: Int = 23, _ minute: Int = 59) -> Date {
+            let p = text.split(separator: "-").map { Int($0)! }
+            return cal.date(from: DateComponents(year: p[0], month: p[1], day: p[2], hour: hour, minute: minute))!
+        }
+        func dates(_ rule: Repeat, from: String, _ count: Int) -> [Date] {
+            var result: [Date] = [], due = at(from)
+            while result.count < count, let next = rule.next(after: due, calendar: cal) { result.append(next); due = next }
+            return result
+        }
+        // 2026-12-27 is a Sunday, the fourth and last of its month.
+        let sunday = at("2026-12-27")
+        precondition(dates(.daily(), from: "2027-03-27", 2) == [at("2027-03-28"), at("2027-03-29")])
+        precondition(dates(.weekly([2, 4]), from: "2026-12-28", 3) == [at("2026-12-30"), at("2027-01-04"), at("2027-01-06")])
+        precondition(dates(.weekly(Repeat.workdays), from: "2027-01-01", 1) == [at("2027-01-04")])
+        var fortnight = Repeat.weekly([2, 4]); fortnight.every = 2
+        precondition(dates(fortnight, from: "2026-12-28", 3) == [at("2026-12-30"), at("2027-01-11"), at("2027-01-13")])
+        // The 31st comes back after shorter months, and 29 February after common years.
+        precondition(dates(.monthly(at("2027-01-31"), calendar: cal), from: "2027-01-31", 3) == [at("2027-02-28"), at("2027-03-31"), at("2027-04-30")])
+        precondition(dates(.yearly(at("2028-02-29"), calendar: cal), from: "2028-02-29", 4).last == at("2032-02-29"))
+        precondition(dates(.monthlyByWeekday(at("2026-12-23"), calendar: cal), from: "2026-12-23", 2) == [at("2027-01-27"), at("2027-02-24")])
+        let lastFriday = Repeat.monthlyByWeekday(at("2027-01-29"), calendar: cal)
+        precondition(lastFriday.week == -1 && dates(lastFriday, from: "2027-01-29", 2) == [at("2027-02-26"), at("2027-03-26")])
+        var ending = Repeat.daily(); ending.until = at("2026-12-29")
+        precondition(dates(ending, from: "2026-12-27", 9).count == 2)
+        // Broken numbers from elsewhere still end.
+        precondition(Repeat(unit: .week, every: 0, weekdays: [9]).next(after: sunday, calendar: cal) == at("2027-01-03"))
+
+        precondition(Repeat.weekly([1, 2, 4]).label(due: sunday, calendar: cal) == "每周一、三、日")
+        precondition(Repeat.weekly(Repeat.workdays).label(due: sunday, calendar: cal) == "每个工作日")
+        precondition(fortnight.label(due: sunday, calendar: cal) == "每 2 周的周一、三")
+        precondition(Repeat.monthly(sunday, calendar: cal).label(due: sunday, calendar: cal) == "每月27日")
+        precondition(lastFriday.label(due: at("2027-01-29"), calendar: cal) == "每月最后一个周五")
+        precondition(Repeat.yearly(sunday, calendar: cal).label(due: sunday, calendar: cal) == "每年12月27日")
+
+        // Moving the deadline moves the rule; a rule for other days moves the deadline.
+        var rule = Repeat.weekly([1]); rule.follow(from: sunday, to: at("2026-12-29"), calendar: cal)
+        precondition(rule.weekdays == [3])
+        precondition(Repeat.weekly([4, 6]).fitted(sunday, calendar: cal) == at("2026-12-30"))
+
+        // Finishing adds the next one; the finished one keeps its focus.
+        let now = at("2026-12-28", 10, 0)
+        var data = ParcelData()
+        data.lists = nil
+        data.addTask(WorkTask(title: "洗衣服", category: "家务", estimate: 50, due: at("2026-12-28"), notes: "深色分开", repeats: .weekly([2])))
+        let first = data.tasks[0].id
+        data.fileCategories()
+        data.records = [FocusRecord(taskID: first, title: "洗衣服", date: now, seconds: 1500)]
+        func change(_ data: inout ParcelData, at time: Date, _ edit: (inout ParcelData) -> Void) throws {
+            let before = data
+            edit(&data)
+            data.advanceRepeats(now: time, calendar: cal)
+            try data.recordChanges(from: before, source: .user, now: time)
+            try data.validate()
+        }
+        let open = data
+        try change(&data, at: now) { $0.setDone(first, true, at: now) }
+        precondition(data.tasks.count == 2 && data.tasks[0].repeats == nil && data.tasks[0].status == .done)
+        let second = data.tasks[1]
+        precondition(second.due == at("2027-01-04") && second.repeats?.weekdays == [2] && second.notes == "深色分开" && second.status == .pending)
+        precondition(data.workedSeconds(for: second) == 0 && data.workedSeconds(for: data.tasks[0]) == 1500)
+        // Finished on another device, where nothing adds the next one.
+        var elsewhere = open
+        elsewhere.setDone(first, true, at: now)
+        precondition(!open.repeatsAreBehind(now: now, calendar: cal) && elsewhere.repeatsAreBehind(now: now, calendar: cal))
+        precondition(!data.repeatsAreBehind(now: now, calendar: cal))
+        // Another phone that finishes it adds the same one.
+        var other = open
+        try change(&other, at: now.addingTimeInterval(60)) { $0.setDone(first, true, at: now) }
+        let both = try data.merging(other)
+        precondition(both.tasks.count == 2)
+        // The next one keeps out of sight while the finished one shows, and shows once that is gone.
+        precondition(data.shown(.category("家务"), now: now, calendar: cal).map(\.id) == [first])
+        precondition(data.shown(.category("家务"), now: now.addingTimeInterval(90000), calendar: cal).map(\.id) == [second.id])
+        // Un-finishing takes it back, and finishing again brings it back.
+        var undone = data
+        try change(&undone, at: now.addingTimeInterval(5)) { $0.setDone(first, false) }
+        precondition(undone.tasks.map(\.id) == [first] && undone.tasks[0].repeats == open.tasks[0].repeats && undone.nodes.count == 1)
+        try change(&undone, at: now.addingTimeInterval(9)) { $0.setDone(first, true, at: now) }
+        precondition(undone.tasks.map(\.id) == [first, second.id] && undone.deletions?.contains { $0.group == .tasks } != true)
+        // Not when the next one was already worked on.
+        var worked = data
+        worked.records.append(FocusRecord(taskID: second.id, title: "洗衣服", date: now, seconds: 60))
+        try change(&worked, at: now.addingTimeInterval(5)) { $0.setDone(first, false) }
+        precondition(worked.tasks.count == 2 && worked.tasks[0].repeats == nil && worked.tasks[1].repeats != nil)
+
+        // Planned on its own day only, unless it may start earlier.
+        var plan = data
+        let blocks = Scheduler.generate(plan, now: now, calendar: cal).blocks.filter { $0.taskID == second.id }
+        precondition(!blocks.isEmpty && blocks.allSatisfy { cal.isDate($0.start, inSameDayAs: at("2027-01-04")) })
+        plan.tasks[1].earliest = at("2026-12-30", 0, 0)
+        precondition(Scheduler.generate(plan, now: now, calendar: cal).blocks.first { $0.taskID == second.id }!.start < at("2026-12-31"))
+
+        // Missed: it waits as it is, then becomes the next one from 04:00 of that day, starting over.
+        var missed = open
+        precondition(!missed.repeatsAreBehind(now: at("2027-01-04", 3, 0), calendar: cal))
+        try change(&missed, at: at("2027-01-03")) { _ in }
+        precondition(missed.tasks[0].due == at("2026-12-28"))
+        precondition(missed.repeatsAreBehind(now: at("2027-01-18", 5, 0), calendar: cal))
+        try change(&missed, at: at("2027-01-18", 5, 0)) { _ in }
+        precondition(missed.tasks.count == 1 && missed.tasks[0].due == at("2027-01-18") && missed.workedSeconds(for: missed.tasks[0]) == 0)
+        precondition(!missed.repeatsAreBehind(now: at("2027-01-18", 5, 0), calendar: cal))
+        // Finished late, the ones gone by are left out.
+        var late = open
+        try change(&late, at: at("2027-01-03")) { $0.setDone(first, true) }
+        precondition(late.tasks[1].due == at("2027-01-04"))
+
+        // Steps come along, unticked and in order. Ends after the last time.
+        var project = ParcelData()
+        project.addTask(WorkTask(title: "周报", category: "工作", earliest: at("2026-12-26", 9, 0), due: at("2026-12-28"), repeats: Repeat(unit: .week, weekdays: [2], left: 2)))
+        let root = project.tasks[0].id
+        project.addTask(WorkTask(title: "收集", category: "工作", parentTaskID: root))
+        project.addTask(WorkTask(title: "写", category: "工作", parentTaskID: root, due: at("2026-12-27"), dependencies: [project.tasks[1].id]))
+        project.fileCategories()
+        let saved0 = project
+        try change(&project, at: now) { for step in $0.subtasks(of: $0.tasks[0]) { $0.setDone(step.id, true, at: now) } }
+        let next = project.tasks.first { $0.repeats != nil }!
+        let steps = project.steps(of: next)
+        precondition(steps.map(\.title) == ["收集", "写"] && steps.allSatisfy { $0.status == .pending } && steps[1].dependencies == [steps[0].id])
+        precondition(steps[1].due == at("2027-01-03") && next.earliest == at("2027-01-02", 9, 0) && next.repeats?.left == 1)
+        try change(&project, at: now) { $0.setDone(next.id, true, at: now) }
+        precondition(project.tasks.count == 6 && project.tasks.allSatisfy { project.isDone($0) })
+        // Un-ticking one step takes the next project back, with the count.
+        var weekly = saved0
+        try change(&weekly, at: now) { for step in $0.subtasks(of: $0.tasks[0]) { $0.setDone(step.id, true, at: now) } }
+        try change(&weekly, at: now.addingTimeInterval(5)) { $0.setDone($0.tasks[1].id, false) }
+        precondition(weekly.tasks.count == 3 && weekly.tasks[0].repeats?.left == 2 && weekly.tasks[0].repeats?.from == nil)
+
+        var skipping = open
+        precondition(skipping.skipRepeat(first, now: now, calendar: cal) && skipping.tasks[0].due == at("2027-01-04"))
+        // Without a deadline, or as a step, there is nothing to repeat.
+        skipping.tasks[0].due = nil
+        skipping.advanceRepeats(now: now, calendar: cal)
+        precondition(skipping.tasks[0].repeats == nil)
+        // It survives a backup, and older backups have none.
+        let saved = try ParcelData.decode(open.encoded())
+        precondition(saved.tasks[0].repeats == open.tasks[0].repeats)
+    }
+
     static func checkAssistantFields() throws {
         let decoder = JSONDecoder()
         let now = ISO8601DateFormatter().date(from:"2027-01-15T09:00:00Z")!
@@ -850,6 +992,7 @@ struct CoreChecks {
         try checkCategoryColors()
         try checkDataV2()
         try checkMergeRepairs()
+        try checkRepeats()
         try checkAssistantFields()
         try checkNextStep()
         try checkPlans()

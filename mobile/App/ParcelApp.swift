@@ -284,7 +284,11 @@ private struct SyncTriggers: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onChange(of: phase, initial: true) { if phase != .inactive { autoSync.request(store, login) } }
-            .onChange(of: store.data) { if store.data != store.lastSynced { autoSync.request(store, login, after: .seconds(5)) } }
+            .onChange(of: store.data) {
+                if store.data != store.lastSynced { autoSync.request(store, login, after: .seconds(5)) }
+                // A repeating task finished on another device came in.
+                if store.data.repeatsAreBehind() { store.tidy() }
+            }
             .onChange(of: login.signedIn) { autoSync.request(store, login) }
     }
 }
