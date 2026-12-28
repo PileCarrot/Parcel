@@ -36,13 +36,15 @@ enum Scheduler {
     // - task lengths include the estimate buffer (ParcelData.plannedMinutes)
     // - blocks are one pomodoro (settings.work); a chore is planned in one go
     // - a subtask without a deadline works to its parent's
+    // - a 行程单 with a day holds its time like a fixed event, and unfinished tasks in it get no blocks of their own
     // - a repeating task stays on its own day unless it has a 最早开始 (ParcelData.earliest)
     static func generate(_ data: ParcelData, now: Date = .now, calendar: Calendar = .current) -> SchedulePreview {
         let settings = data.settings
         var result = SchedulePreview(blocks: data.plan.filter { $0.start < now })
         let firstDay = calendar.startOfDay(for: now)
         guard let horizon = calendar.date(byAdding: .day, value: horizonDays, to: firstDay) else { return result }
-        let fixed = data.events.filter { $0.end > now && $0.start < horizon }.sorted { $0.start < $1.start }
+        let fixed = data.allEvents.filter { $0.end > now && $0.start < horizon }.sorted { $0.start < $1.start }
+        let inTrips = data.tripTasks(now: now, calendar: calendar)
         for (index, event) in fixed.enumerated() {
             for other in fixed.dropFirst(index + 1).prefix(while: { $0.start < event.end }) {
                 result.warnings.append("固定事件重叠：\(event.title) / \(other.title)")
@@ -50,7 +52,7 @@ enum Scheduler {
         }
 
         let groupIDs = Set(data.tasks.compactMap(\.parentTaskID))
-        let tasks = data.tasks.filter { !groupIDs.contains($0.id) && data.remaining($0) > 0 && data.isPlanned($0) }.map { task in
+        let tasks = data.tasks.filter { !groupIDs.contains($0.id) && data.remaining($0) > 0 && data.isPlanned($0) && inTrips[$0.id] == nil }.map { task in
             var task = task
             task.earliest = data.earliest(of: task, calendar: calendar)
             return task
@@ -86,6 +88,7 @@ enum Scheduler {
         }
         let isOpen = { (task: WorkTask) in urgency[task.id, default: .distantFuture] == .distantFuture }
         var completion = Dictionary(uniqueKeysWithValues: data.tasks.filter { data.remaining($0) == 0 }.map { ($0.id, now) })
+            .merging(inTrips) { $1 }
         var lastEnd: [UUID: Date] = [:]
         let fixedIntervals = fixed.map { DateInterval(start: $0.start, end: $0.end) } +
             Meals.busy(data, from: now, to: horizon, now: now, calendar: calendar)
@@ -366,8 +369,9 @@ enum Scheduler {
         }
 
         let groupIDs = Set(data.tasks.compactMap(\.parentTaskID))
+        let inTrips = data.tripTasks(now: now, calendar: calendar)
         let work = data.tasks.compactMap { task -> (due: Date, minutes: Int)? in
-            guard !groupIDs.contains(task.id), task.isOptional != true, task.kind != .chore, data.isPlanned(task),
+            guard !groupIDs.contains(task.id), inTrips[task.id] == nil, task.isOptional != true, task.kind != .chore, data.isPlanned(task),
                   let due = data.due(of: task), due > now, due < horizon else { return nil }
             let minutes = data.remaining(task)
             return minutes > 0 ? (due, minutes) : nil
@@ -392,7 +396,7 @@ enum Scheduler {
     static func focusBudgets(_ data: ParcelData, now: Date, calendar: Calendar) -> [(start: Date, minutes: Int)] {
         let today = calendar.startOfDay(for: now)
         let end = calendar.date(byAdding: .day, value: horizonDays, to: today) ?? today
-        let fixed = data.events.map { DateInterval(start: $0.start, end: $0.end) } +
+        let fixed = data.allEvents.map { DateInterval(start: $0.start, end: $0.end) } +
             Meals.busy(data, from: now, to: end, now: now, calendar: calendar)
         var budgets: [(start: Date, minutes: Int)] = []
         for offset in 0..<horizonDays {
@@ -422,8 +426,9 @@ enum Scheduler {
         let today = calendar.startOfDay(for: now)
         guard let horizon = calendar.date(byAdding: .day, value: horizonDays, to: today) else { return true }
         let groupIDs = Set(data.tasks.compactMap(\.parentTaskID))
+        let inTrips = data.tripTasks(now: now, calendar: calendar)
         let work = data.tasks.compactMap { task -> (due: Date, minutes: Int)? in
-            guard !groupIDs.contains(task.id), task.isOptional != true, task.kind != .chore, task.status != .done, data.isPlanned(task),
+            guard !groupIDs.contains(task.id), inTrips[task.id] == nil, task.isOptional != true, task.kind != .chore, task.status != .done, data.isPlanned(task),
                   let due = data.due(of: task), due > now, due < horizon else { return nil }
             let left = max(0, task.estimate - data.workedSeconds(for: task) / 60)
             return left > 0 ? (due, left) : nil

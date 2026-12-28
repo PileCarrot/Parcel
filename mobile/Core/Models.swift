@@ -119,6 +119,8 @@ struct WorkTask: ParcelRecord {
     var repeats: Repeat?
     /// Focus before this was for an occurrence that was missed or skipped, and doesn't count for this one.
     var countFrom: Date?
+    /// 行程单: this task is a day out with stops (see `Trip`), never timed or scheduled as work.
+    var trip: Trip?
 
     /// A fresh task like this one, for the next occurrence.
     func copy(id: UUID, now: Date) -> WorkTask {
@@ -212,7 +214,7 @@ enum EventAlerts {
     }
 
     static func reminders(_ data: ParcelData, now: Date, horizon: TimeInterval = 7 * 86400, limit: Int = 40) -> [Reminder] {
-        data.events.flatMap { event -> [Reminder] in
+        data.allEvents.flatMap { event -> [Reminder] in
             event.activeReminders.compactMap { minutes in
                 let fire = event.start.addingTimeInterval(Double(-minutes * 60))
                 guard fire > now, fire <= now.addingTimeInterval(horizon) else { return nil }
@@ -530,6 +532,7 @@ struct ParcelData: Codable, Equatable {
             tasks[index].status = .pending
             tasks[index].completedAt = nil
         }
+        settleStops(of: id, done: done, at: now)
     }
 
     /// Pomodoros planned for a task; a parent's are its subtasks' together.
@@ -722,7 +725,7 @@ struct ParcelData: Codable, Equatable {
     /// or given a 给下一次的自己 note. A project with one started step stays whole.
     func unstartedTasks() -> [UUID] {
         var touched = Set<UUID>()
-        for task in tasks where task.status != .pending || task.nextStep != nil || task.checks?.isEmpty == false { touched.insert(task.id) }
+        for task in tasks where task.status != .pending || task.trip != nil || task.nextStep != nil || task.checks?.isEmpty == false { touched.insert(task.id) }
         for record in records {
             if let id = record.taskID { touched.insert(id) }
             if let id = record.projectID { touched.insert(id) }
@@ -952,6 +955,7 @@ struct ParcelData: Codable, Equatable {
               records.allSatisfy({ (0...86400).contains($0.seconds) }),
               (plan + (previousPlan ?? [])).allSatisfy({ $0.start < $0.end && taskIDs.contains($0.taskID) })
         else { throw DataError.invalid("请检查时长和日期") }
+        guard tripsAreValid else { throw DataError.invalid("行程单里有一站的名字或时间不对") }
         guard (manual ?? "").count <= Self.manualLimit else {
             throw DataError.invalid("我的说明书最多 \(Self.manualLimit) 字，请先精简")
         }

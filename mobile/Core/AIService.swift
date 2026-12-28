@@ -333,6 +333,18 @@ struct GatewayAIService: AIService {
         return try QuickItem.lines(fromAI: await send(ListRequest(text: text), timeout: 20))
     }
 
+    static let tripLimit = 6000
+    private struct TripRequest: Encodable {
+        let mode = "trip"
+        let text: String
+    }
+
+    /// 行程单: the stops in what was said or in a pasted travel guide. Only this text is sent.
+    func trip(_ text: String) async throws -> [TripStop] {
+        guard text.unicodeScalars.count <= Self.tripLimit else { throw AIError.tooLong }
+        return try TripStop.stops(fromAI: await send(TripRequest(text: text), timeout: 50))
+    }
+
     private func send(_ body: some Encodable, timeout: TimeInterval) async throws -> Data {
         var request: URLRequest
         if let accessToken {
@@ -625,6 +637,7 @@ extension ParcelData {
                         nodes[node].parentID = task.parentTaskID.flatMap { id in nodes.first { $0.taskID == id }?.id }
                     }
                 }
+                if task.trip != nil, task.status == .done { settleStops(of: task.id, done: true, at: now) }
                 if task.status == .done { plan.removeAll { $0.taskID == task.id && $0.end > now } }
                 previousPlan = nil
             } else { addTask(task) }

@@ -32,6 +32,87 @@ struct CoreChecks {
         precondition(data == before)
     }
 
+    static func checkTrips() throws {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: .now), day = cal.date(byAdding: .day, value: 3, to: today)!
+        func at(_ hour: Int, _ minute: Int = 0) -> Date { cal.date(bySettingHour: hour, minute: minute, second: 0, of: day)! }
+
+        // Times follow from the stops: a gap before a fixed time, late when it can't be made.
+        var trip = Trip(start: 600, stops: [TripStop(title: "博物馆", minutes: 90), TripStop(title: "午饭", minutes: 60, at: 780), TripStop(title: "看展", at: 810)])
+        precondition(trip.rows.map(\.from) == [600, 780, 840] && trip.rows.map(\.gap) == [0, 90, 0] && trip.rows.map(\.late) == [0, 0, 30])
+        precondition(trip.minutes == 270 && Trip().minutes == 0)
+        trip.add(TripStop(title: "买票", at: 700)); trip.add(TripStop(title: "回家"))
+        precondition(trip.stops.map(\.title) == ["博物馆", "买票", "午饭", "看展", "回家"])
+
+        // Typed stops.
+        func typed(_ text: String) -> String? { TripStop(typed: text).map { "\($0.title)|\($0.minutes)|\($0.at.map(Trip.clock) ?? "-")" } }
+        precondition(typed("午饭 45分钟") == "午饭|45|-" && typed("  ") == nil && typed("散步") == "散步|30|-")
+        precondition(typed("喝咖啡 1个半小时 下午三点半") == "喝咖啡|90|15:30" && typed("先去博物馆大概两个小时") == "去博物馆|120|-")
+        precondition(typed("12:30 吃饭") == "吃饭|30|12:30" && typed("晚上8点看电影2小时") == "看电影|120|20:00" && typed("半小时坐地铁") == "坐地铁|30|-")
+        precondition(typed("1小时20分钟逛街") == "逛街|80|-" && typed("吃点心") == "吃点心|30|-" && typed("一点点奶茶") == "一点点奶茶|30|-" && typed("早一点回家") == "早一点回家|30|-")
+        precondition(TripStop.split("先去博物馆两小时，然后吃饭\n回家").map(\.title) == ["去博物馆", "吃饭", "回家"])
+        let answer = try TripStop.stops(fromAI: Data(#"{"stops":[{"title":"馆","minutes":60,"at":"09:05","note":" "}]}"#.utf8))
+        precondition(answer[0].at == 545 && answer[0].notes == nil)
+        for bad in [#"{"stops":[{"title":"","minutes":60}]}"#, #"{"stops":[{"title":"a","minutes":0}]}"#, #"{"stops":[{"title":"a","minutes":5,"at":"9"}]}"#, "{}"] {
+            precondition((try? TripStop.stops(fromAI: Data(bad.utf8))) == nil)
+        }
+
+        // Undated: in the list, not in the calendar, and its task is still planned.
+        var data = ParcelData()
+        data.settings.meals = []
+        let milk = WorkTask(title: "买牛奶", estimate: 25), read = WorkTask(title: "看书", estimate: 25)
+        data.tasks = [milk, read]
+        var out = WorkTask(title: "一日", category: "生活", trip: Trip(start: 600, stops: [
+            TripStop(title: "买牛奶", minutes: 25, taskID: milk.id), TripStop(title: "公园", minutes: 60)]))
+        precondition(data.tripCandidates(for: Trip()).count == 2 && data.tripCandidates(for: out.trip!).map(\.id) == [read.id])
+        precondition(!data.saveTrip(out) && data.tasks.count == 3)
+        precondition(data.allEvents.isEmpty && data.nextDue(of: data.tasks[2]) == nil && data.tasks[2].estimate == 85)
+        precondition(data.shown(.category("生活")).count == 1 && data.tripCandidates(for: Trip()).count == 2)
+        precondition(Set(Scheduler.generate(data).blocks.map(\.taskID)) == [milk.id, read.id])
+        try data.validate()
+
+        // Dated: holds its time, keeps the work away, and takes over its task.
+        data.plan = [PlanBlock(taskID: read.id, start: at(10, 30), end: at(11))]
+        out.trip?.day = day
+        precondition(data.saveTrip(out))
+        precondition(data.allEvents.map { [$0.start, $0.end] } == [[at(10), at(11, 25)]] && data.allEvents[0].id == out.id)
+        precondition(data.nextDue(of: data.tasks[2]) == at(11, 25) && !EventAlerts.reminders(data, now: .now).isEmpty)
+        precondition(data.shown(.todo).contains { $0.id == out.id })
+        let blocks = Scheduler.generate(data).blocks
+        precondition(blocks.map(\.taskID) == [read.id] && !blocks.contains { $0.start < at(11, 25) && $0.end > at(10) })
+        // Once the day is over the task is planned again.
+        precondition(data.tripTasks(now: at(12)).isEmpty)
+        let copy = try ParcelData.decode(data.encoded())
+        precondition(copy.tasks[2].trip == data.tasks[2].trip)
+        let json = String(decoding: try data.encoded(), as: UTF8.self); precondition(json.contains(MealChange.dateString(day, calendar: cal)))
+
+        // Ticking a stop finishes its task, and the other way round.
+        let stops = data.tasks[2].trip!.stops
+        data.setStop(stops[0].id, in: out.id, done: true)
+        precondition(data.isDone(data.tasks[0]) && !data.isDone(data.tasks[2]))
+        data.setStop(stops[0].id, in: out.id, done: false)
+        precondition(!data.isDone(data.tasks[0]) && data.tasks[2].trip?.stops[0].doneAt == nil)
+        data.setDone(milk.id, true); data.tidyTrips()
+        precondition(data.isDone(data.tasks[2].trip!.stops[0]))
+        data.setStop(stops[1].id, in: out.id, done: true)
+        precondition(data.isDone(data.tasks[2]) && data.doneAt(data.tasks[2]) != nil && EventAlerts.reminders(data, now: .now).isEmpty)
+        data.setDone(out.id, false)
+        precondition(!data.isDone(data.tasks[2]) && data.isDone(data.tasks[0]))
+        // The task deleted, its stop stays done; the trip deleted, its task stays.
+        var less = data
+        less.removeTask(milk.id); less.tidyTrips()
+        precondition(less.isDone(less.tasks[1].trip!.stops[0]))
+        data.removeTask(out.id)
+        precondition(data.tasks.map(\.id) == [milk.id, read.id])
+        // 小P moves it by its deadline, and finishing it ticks every stop.
+        less.tasks[1].due = WorkTask.endOfDay(today); less.tidyTrips()
+        precondition(less.tasks[1].due == nil && less.tasks[1].trip?.day == today)
+        less.setDone(out.id, true)
+        precondition(less.tasks[1].trip!.stops.allSatisfy { less.isDone($0) })
+        less.tasks[1].trip?.stops[0].minutes = 0
+        precondition((try? less.validate()) == nil)
+    }
+
     static func checkRepeats() throws {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(identifier: "Europe/London")!
@@ -993,6 +1074,7 @@ struct CoreChecks {
         try checkDataV2()
         try checkMergeRepairs()
         try checkRepeats()
+        try checkTrips()
         try checkAssistantFields()
         try checkNextStep()
         try checkPlans()

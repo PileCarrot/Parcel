@@ -266,3 +266,23 @@ test('list mode: only the words are sent, items checked, quota kept', async () =
   assert.deepEqual(await (await run({})).json(),{items:[]});
   for (items of [undefined,'x',[1],[''],['x'.repeat(201)],Array(31).fill('x')]) assert.equal((await run({})).status,502);
 });
+
+test('trip mode: only the text is sent, stops checked', async () => {
+  const {TRIP_SYSTEM} = await import('../supabase/functions/parse/prompt.js');
+  assert.ok(readFileSync('../backend/server.py','utf8').includes('TRIP_SYSTEM = """' + TRIP_SYSTEM + '"""'));
+  let messages, stops = [{title:' 博物馆 ',minutes:120,at:null},{title:'午饭',minutes:60,at:'12:30',note:' 订了位 '}], calls = 0;
+  const run = fields => handle(request({mode:'trip',text:'先去博物馆',...fields}),env,async (url,opts) => {
+    calls++;
+    if (url.endsWith('parcel_reserve_v1')) return Response.json(true);
+    messages = JSON.parse(opts.body).messages;
+    return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({stops})}}]});
+  });
+  assert.deepEqual(await (await run({userManual:'private'})).json(),{stops:[{title:'博物馆',minutes:120},{title:'午饭',minutes:60,at:'12:30',note:'订了位'}]});
+  assert.equal(messages[0].content,TRIP_SYSTEM);
+  assert.deepEqual(JSON.parse(messages[1].content),{text:'先去博物馆'});
+  calls = 0;
+  for (const text of ['',null,'x'.repeat(6001)]) assert.equal((await run({text})).status,400);
+  assert.equal(calls,0);
+  const ok = {title:'x',minutes:5};
+  for (stops of [undefined,[{...ok,minutes:0}],[{...ok,minutes:'5'}],[{...ok,at:'24:00'}],[{...ok,title:' '}],[null],Array(31).fill(ok)]) assert.equal((await run({})).status,502);
+});

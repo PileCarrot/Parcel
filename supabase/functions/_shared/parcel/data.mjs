@@ -50,6 +50,49 @@ export function dayLabel(value, timeZone) {
   return date ? localDate(new Date(date.getTime() + 12 * 3600e3), timeZone) : null
 }
 
+/** "yyyy-MM-dd HH:mm" on the local clock of timeZone, as an instant. */
+export function fromLocal(text, timeZone) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/.exec(String(text ?? '').trim())
+  if (!m) throw new Error(`时间要写成 yyyy-MM-dd HH:mm，比如 2026-12-22 15:00：${text}`)
+  const wall = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5])
+  const offset = t => {
+    const p = parts(new Date(t), timeZone)
+    return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute) - Math.floor(t / 60e3) * 60e3
+  }
+  let t = wall - offset(wall)
+  t = wall - offset(t)
+  return new Date(t)
+}
+
+/** Minutes since midnight of "HH:mm", or null. */
+export function minutesOf(text) {
+  const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(text))
+  return m ? +m[1] * 60 + +m[2] : null
+}
+
+export const clock = minutes => `${String(Math.floor(minutes / 60) % 24).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`
+
+/** The stops of a 行程单 with the times they get, in minutes since midnight. The same rule as Trip.rows in the app. */
+export function tripRows(trip) {
+  let now = trip.start
+  return trip.stops.map(stop => {
+    const from = Math.max(now, stop.at ?? now)
+    const row = { stop, from, to: from + Math.max(1, stop.minutes), late: Math.max(0, now - (stop.at ?? now)) }
+    now = row.to
+    return row
+  })
+}
+
+/** Trips that have a day, as the fixed events they amount to. */
+export function tripEvents(data, timeZone) {
+  return data.tasks.flatMap(task => {
+    const label = task.trip?.stops?.length ? dayLabel(task.trip.day, timeZone) : null
+    if (!label) return []
+    const start = fromLocal(`${label} ${clock(task.trip.start)}`, timeZone)
+    return [{ id: task.id, title: task.title, start, end: new Date(start.getTime() + (tripRows(task.trip).at(-1).to - task.trip.start) * 60e3) }]
+  })
+}
+
 function addDays(label, days) {
   const d = new Date(`${label}T12:00:00Z`)
   d.setUTCDate(d.getUTCDate() + days)
@@ -76,7 +119,7 @@ function focusedMinutes(data, ids) {
 
 function stepsOf(data, task) { return data.tasks.filter(t => t.parentTaskID === task.id) }
 
-function isDone(data, task) {
+export function isDone(data, task) {
   const steps = stepsOf(data, task)
   return task.status === STATUS.done || (steps.length > 0 && steps.every(s => s.status === STATUS.done))
 }
@@ -104,6 +147,19 @@ function taskView(data, task, tz) {
   if (waits.length) view.waitsFor = waits
   if (task.nextStep) view.noteForNextTime = task.nextStep
   if (task.notes) view.notes = task.notes
+  if (task.trip) {
+    // Its time is the stops'; the task's own fields say nothing about it.
+    for (const key of ['due', 'earliestStart', 'focusedMinutes', 'priority', 'energy', 'kind']) delete view[key]
+    const byID = new Map(data.tasks.map(t => [t.id, t]))
+    view.trip = {
+      date: dayLabel(task.trip.day, tz) ?? '日期待定',
+      stops: tripRows(task.trip).map(({ stop, from, to }) => ({
+        title: stop.title, start: clock(from), end: clock(to),
+        done: byID.has(stop.taskID) ? isDone(data, byID.get(stop.taskID)) : !!stop.doneAt,
+        ...(stop.notes ? { notes: stop.notes } : {}),
+      })),
+    }
+  }
   if (steps.length) view.steps = steps.map(s => taskView(data, s, tz))
   return view
 }
@@ -133,7 +189,7 @@ export function day(data, label, tz, now = new Date()) {
     const a = appDay(start, tz), b = appDay(new Date(instant(end).getTime() - 1), tz)
     return a <= date && date <= b
   }
-  const events = data.events.filter(e => instant(e.start) && instant(e.end) && within(e.start, e.end))
+  const events = [...data.events, ...tripEvents(data, tz)].filter(e => instant(e.start) && instant(e.end) && within(e.start, e.end))
     .sort((a, b) => instant(a.start) - instant(b.start))
     .map(e => ({ title: e.title, start: localTime(e.start, tz), end: localTime(e.end, tz) }))
   const due = data.tasks.filter(t => t.due && appDay(t.due, tz) === date)

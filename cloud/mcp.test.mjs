@@ -66,7 +66,7 @@ test('remote MCP: protocol, time zone, add and undo',async()=>{
   assert.ok(init.result.instructions.includes('Asia/Shanghai'));
   assert.equal((await handle(post({jsonrpc:'2.0',method:'notifications/initialized'}),env,c.send)).status,202);
   const {tools}=(await ask({jsonrpc:'2.0',id:2,method:'tools/list'})).result;
-  assert.equal(tools.length,8);
+  assert.equal(tools.length,9);
   assert.ok(tools.every(t=>t.securitySchemes[0].type==='oauth2'));
   const added=await ask(call('add_event',{title:'整理冰箱',start:'2027-01-05 10:00',minutes:30}));
   assert.equal(added.result.isError,undefined);

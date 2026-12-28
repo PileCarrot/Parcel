@@ -3,25 +3,13 @@
 // BranchNode), so the app reads them as its own. Everything added is marked source "ai".
 
 import { randomUUID } from 'node:crypto'
-import { appDay, instant, localTime, parts } from './data.mjs'
+import { appDay, clock, fromLocal, instant, isDone, localTime, minutesOf, tripEvents, tripRows } from './data.mjs'
 
 export const GROUPS = ['tasks', 'nodes', 'events', 'records', 'planItems']
 const UNSORTED = '待分类'
 const POMODORO = 25
 
-/** "yyyy-MM-dd HH:mm" on the local clock of timeZone, as an instant. */
-export function fromLocal(text, timeZone) {
-  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/.exec(String(text ?? '').trim())
-  if (!m) throw new Error(`时间要写成 yyyy-MM-dd HH:mm，比如 2026-12-22 15:00：${text}`)
-  const wall = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5])
-  const offset = t => {
-    const p = parts(new Date(t), timeZone)
-    return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute) - Math.floor(t / 60e3) * 60e3
-  }
-  let t = wall - offset(wall)
-  t = wall - offset(t)
-  return new Date(t)
-}
+export { fromLocal }
 
 const id = () => randomUUID().toUpperCase()
 const meta = now => ({ id: id(), createdAt: now.toISOString(), updatedAt: now.toISOString(), source: 'ai' })
@@ -73,6 +61,52 @@ export function addEvent(payload, args, now, timeZone) {
   return event
 }
 
+/** A 行程单: a task whose `trip` holds the stops. Without a date it stays out of the calendar. Returns it. */
+export function addTrip(payload, args, now, timeZone) {
+  const title = text(args.title, 100)
+  if (!title) throw new Error('行程单需要标题')
+  if (!Array.isArray(args.stops) || !args.stops.length) throw new Error('行程单至少要有一站')
+  if (args.stops.length > 50) throw new Error('一张行程单最多 50 站')
+  const time = value => {
+    const m = minutesOf(value)
+    if (m == null) throw new Error(`几点要写成 HH:mm，比如 09:30：${value}`)
+    return m
+  }
+  if (args.date) fromLocal(`${args.date} 00:00`, timeZone)
+  const used = new Set()
+  const stops = args.stops.map(s => {
+    const stop = { id: id(), title: '', minutes: Math.min(Math.max(Math.round(s.minutes ?? 30), 5), 1440) }
+    if (s.task) {
+      const parents = new Set(payload.tasks.map(t => t.parentTaskID))
+      const same = payload.tasks.filter(t => t.title === String(s.task).trim() && !t.trip && !parents.has(t.id) && !isDone(payload, t))
+      if (same.length !== 1) throw new Error(same.length ? `有 ${same.length} 个没做完的任务都叫「${s.task}」，这一站请改用 title` : `没找到没做完的任务「${s.task}」，这一站请改用 title`)
+      if (used.has(same[0].id)) throw new Error(`「${s.task}」放了两次`)
+      used.add(same[0].id)
+      stop.taskID = same[0].id
+      stop.title = same[0].title.slice(0, 100)
+      if (s.minutes == null) stop.minutes = Math.min(Math.max(same[0].estimate, 5), 1440)
+    }
+    stop.title = text(s.title, 100) ?? stop.title
+    if (!stop.title) throw new Error('每一站都要有名字')
+    if (s.at) stop.at = time(s.at)
+    const notes = text(s.notes, 500)
+    if (notes) stop.notes = notes
+    return stop
+  })
+  const trip = { start: args.start ? time(args.start) : 600, stops, ...(args.date ? { day: args.date } : {}) }
+  const task = {
+    ...meta(now), title, category: text(args.category, 30) ?? UNSORTED, status: '未开始',
+    estimate: Math.min(tripRows(trip).at(-1).to - trip.start, 10100), segment: 30, priority: 2, energy: '中', kind: '生活',
+    dependencies: [], notes: '', trip,
+  }
+  if (args.wish) task.isOptional = true
+  payload.tasks.push(task)
+  return task
+}
+
+/** What add_trip answers with: when each stop comes out. */
+export const tripPlan = trip => tripRows(trip).map(r => ({ title: r.stop.title, start: clock(r.from), end: clock(r.to), ...(r.late ? { lateMinutes: r.late } : {}) }))
+
 /** Takes back a task (with its steps and nodes) or an event the assistant added and nobody changed since. */
 export function removeAdded(payload, rowID, now) {
   const stamp = now.toISOString()
@@ -101,7 +135,7 @@ export function removeAdded(payload, rowID, now) {
   return gone
 }
 
-/** Gaps of at least `minutes` between fixed events on one day, within from–until (local HH:mm). */
+/** Gaps of at least `minutes` between fixed events and trips on one day, within from–until (local HH:mm). */
 export function freeTime(data, { date, minutes = 30, from = '09:00', until = '22:00' }, timeZone, now = new Date()) {
   const label = date ?? appDay(now, timeZone)
   const open = fromLocal(`${label} ${from}`, timeZone)
@@ -109,7 +143,7 @@ export function freeTime(data, { date, minutes = 30, from = '09:00', until = '22
   if (!(close > open)) throw new Error('until 要晚于 from')
   // Never offer time already past; round up to the next 5 minutes.
   let cursor = new Date(Math.max(open, Math.ceil(now.getTime() / 300e3) * 300e3))
-  const busy = data.events
+  const busy = [...data.events, ...tripEvents(data, timeZone)]
     .map(e => ({ title: e.title, start: instant(e.start), end: instant(e.end) }))
     .filter(e => e.start && e.end && e.end > open && e.start < close)
     .sort((a, b) => a.start - b.start)
@@ -124,7 +158,7 @@ export function freeTime(data, { date, minutes = 30, from = '09:00', until = '22
     date: label, window: `${from}–${until}`,
     busy: busy.map(e => ({ title: e.title, start: localTime(e.start, timeZone), end: localTime(e.end, timeZone) })),
     free: gaps,
-    note: '只看了固定事件。自动排程的任务块不在云端，挑时间时可以留点余量。',
+    note: '只看了固定事件和定了日期的行程单。自动排程的任务块不在云端，挑时间时可以留点余量。',
   }
 }
 

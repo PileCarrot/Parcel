@@ -1,8 +1,8 @@
 // The MCP tools and protocol, shared by the server on your computer (mcp/) and the one in the cloud (functions/mcp).
 import { day, focusHistory, goals, listTasks, localTime, TAGS } from './data.mjs'
-import { addEvent, addTask, freeTime, removeAdded } from './write.mjs'
+import { addEvent, addTask, addTrip, freeTime, removeAdded, tripPlan } from './write.mjs'
 
-const VERSION = '0.3.0'
+const VERSION = '0.4.0'
 
 const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
 const adds = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
@@ -19,7 +19,7 @@ const TOOLS = [
   {
     name: 'list_tasks',
     title: '任务列表',
-    description: '列出 Parcel 里的任务（一级任务和它的步骤），按截止时间排序。每项有截止、预估分钟、已专注分钟、精力、类型、标签和「给下一次的自己」的留言。默认只列没做完的「必须做」。',
+    description: '列出 Parcel 里的任务（一级任务和它的步骤），按截止时间排序。每项有截止、预估分钟、已专注分钟、精力、类型、标签和「给下一次的自己」的留言；行程单带 trip（日期和每一站几点到几点）。默认只列没做完的「必须做」。',
     inputSchema: {
       type: 'object', additionalProperties: false,
       properties: {
@@ -35,7 +35,7 @@ const TOOLS = [
   {
     name: 'get_day',
     title: '某一天',
-    description: '某一天的固定事件、当天截止的任务和已经做的专注记录。Parcel 的一天从凌晨 4 点开始。云端不保存自动排程结果，所以没有「几点做什么」，除非读的是本地文件。',
+    description: '某一天的固定事件、行程单、当天截止的任务和已经做的专注记录。Parcel 的一天从凌晨 4 点开始。云端不保存自动排程结果，所以没有「几点做什么」，除非读的是本地文件。',
     inputSchema: { type: 'object', additionalProperties: false, properties: { date: DATE } },
     annotations: { title: '某一天', ...readOnly },
     run: (data, a, tz) => day(data, a.date, tz),
@@ -59,7 +59,7 @@ const TOOLS = [
   {
     name: 'find_free_time',
     title: '找空闲时间',
-    description: '某一天在固定事件之间的空档（默认 9:00–22:00，至少 30 分钟），已经过去的时间不算。用来给新的固定事件挑时间。自动排程的任务块不在云端，挑的时候留点余量。',
+    description: '某一天在固定事件和行程单之间的空档（默认 9:00–22:00，至少 30 分钟），已经过去的时间不算。用来给新的固定事件挑时间。自动排程的任务块不在云端，挑的时候留点余量。',
     inputSchema: {
       type: 'object', additionalProperties: false,
       properties: {
@@ -113,16 +113,49 @@ const TOOLS = [
     write: (payload, a, now, tz) => summary('任务', addTask(payload, a, now, tz), tz),
   },
   {
+    name: 'add_trip',
+    title: '加行程单',
+    description: '在 Parcel 里加一张行程单：一天里按顺序去的几站，每站有预计时长。没定哪天去就不填 date，它只放在任务里；填了 date 会放进日历并占住那段时间。每站的几点由 App 按顺序推算，只有约好的时间（订位、车票）才填 at。加之前先把每一站念给用户确认。',
+    inputSchema: {
+      type: 'object', additionalProperties: false, required: ['title', 'stops'],
+      properties: {
+        title: { type: 'string', description: '名称，比如「剑桥一日」，最多 100 字' },
+        date: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: '哪天去，yyyy-MM-dd。没定就不填' },
+        start: { type: 'string', pattern: '^\\d{2}:\\d{2}$', description: '几点出发，HH:mm，默认 10:00' },
+        category: { type: 'string', description: '大类。不填就是「待分类」' },
+        wish: { type: 'boolean', description: '放进「想做」而不是「必须做」' },
+        stops: {
+          type: 'array', minItems: 1, maxItems: 50,
+          items: {
+            type: 'object', additionalProperties: false,
+            properties: {
+              title: { type: 'string', description: '这一站做什么。填了 task 可以不填' },
+              minutes: { type: 'integer', minimum: 5, maximum: 1440, description: '预计多久，分钟，默认 30' },
+              at: { type: 'string', pattern: '^\\d{2}:\\d{2}$', description: '约好的时间，HH:mm。没约就不填' },
+              notes: { type: 'string' },
+              task: { type: 'string', description: '用户已有的、没做完的任务或步骤的完整标题。这一站做完，那个任务也算完成' },
+            },
+          },
+        },
+      },
+    },
+    annotations: { title: '加行程单', ...adds },
+    write: (payload, a, now, tz) => {
+      const task = addTrip(payload, a, now, tz)
+      return { ...summary('行程单', task, tz), date: task.trip.day ?? '日期待定', stops: tripPlan(task.trip) }
+    },
+  },
+  {
     name: 'undo_added',
     title: '撤回助手加的内容',
-    description: '撤回用 add_task 或 add_event 加的一项（用加的时候返回的 id）。用户自己建的、或加了之后在手机上改过的，不能在这里删。',
+    description: '撤回用 add_task、add_event 或 add_trip 加的一项（用加的时候返回的 id）。用户自己建的、或加了之后在手机上改过的，不能在这里删。',
     inputSchema: { type: 'object', additionalProperties: false, required: ['id'], properties: { id: { type: 'string' } } },
     annotations: { title: '撤回助手加的内容', readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     write: (payload, a, now, tz) => ({ removed: removeAdded(payload, a.id, now) }),
   },
 ]
 
-const instructions = tz => `Parcel 是用户的时间管理 App。可以读任务、某一天、目标和专注记录，可以加任务（add_task）和固定事件（add_event），
+const instructions = tz => `Parcel 是用户的时间管理 App。可以读任务、某一天、目标和专注记录，可以加任务（add_task）、固定事件（add_event）和行程单（add_trip），
 加之前先跟用户确认内容和时间。不能改或删用户自己建的东西，只能用 undo_added 撤回助手加的；用户想改别的，请他在手机上改。
 时间都是本地时间（${tz}）。计划没完成不算失败：回答时不要列「逾期」清单、不要批评，给一个现在能做的最小下一步。
 饮食和睡眠记录不会通过这里提供。`

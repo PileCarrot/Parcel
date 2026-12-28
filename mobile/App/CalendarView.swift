@@ -11,6 +11,8 @@ struct PlanEntry: Identifiable {
     var task: WorkTask?
     var meal: Meals.Item?
     var sleep: Sleep.Entry?
+    /// A 行程单 with a day.
+    var trip: WorkTask?
     /// For a merged entry, every block it stands for.
     var blocks: [PlanBlock] = []
 
@@ -35,6 +37,9 @@ struct PlanEntry: Identifiable {
 
     static func all(_ data: ParcelData, now: Date = .now, calendar: Calendar = .current) -> [PlanEntry] {
         let fixed = data.events.map { PlanEntry(id: $0.id.uuidString, title: $0.title, start: $0.start, end: $0.end, event: $0) }
+        let trips = data.tripEvents(calendar: calendar).compactMap { event in
+            data.tasks.first { $0.id == event.id }.map { PlanEntry(id: event.id.uuidString, title: event.title, start: event.start, end: event.end, trip: $0) }
+        }
         // Planned work whose time went by without being done leaves no ghost behind.
         let work = data.plan.filter { !data.isMissed($0, now: now) }.compactMap { block in
             data.tasks.first { $0.id == block.taskID }.map {
@@ -50,7 +55,7 @@ struct PlanEntry: Identifiable {
         let nights = Sleep.entries(data, from: from, to: to, now: now, calendar: calendar).map {
             PlanEntry(id: $0.id, title: "睡觉", start: $0.start, end: $0.end, sleep: $0)
         }
-        return (fixed + work + meals + nights).sorted { $0.start < $1.start }
+        return (fixed + trips + work + meals + nights).sorted { $0.start < $1.start }
     }
 
     /// "15:00".
@@ -120,13 +125,16 @@ struct CalendarView: View {
                 Button("自动安排", systemImage: "sparkle") { store.reschedule() }.tint(Orbital.ink)
                 Menu("添加", systemImage: "plus") {
                     Button("任务") { task = store.data.draft(in: nil, due: WorkTask.endOfDay(max(day, .now))) }
+                    Button("行程单") { task = WorkTask(category: TaskCategory.unsorted, trip: Trip(day: day)) }
                     Button("固定事件") { event = FixedEvent(start: hourOnDay(9), end: hourOnDay(10)) }
                     Button("导入", systemImage: "square.and.arrow.down") { importing = true }
                 }
                 .tint(Orbital.ink)
             }
         }
-        .sheet(item: $task) { TaskEditor(task: $0) }
+        .sheet(item: $task) { task in
+            if task.trip != nil { TripView(task: task) } else { TaskEditor(task: task) }
+        }
         .sheet(item: $event) { EventEditor(event: $0) }
         .sheet(isPresented: $importing) { ImportView() }
         .sheet(item: $block) { PlanEditor(block: $0) }
@@ -259,14 +267,15 @@ struct CalendarView: View {
         let isSleep = entry.sleep != nil
         // A meal still waiting to be marked stays bright, however late; a night not slept yet is faint.
         let past = (entry.end <= now && !(isMeal && entry.meal?.status == nil)) || entry.sleep?.recorded == false
-        let colour = store.data.settings.color(for: entry.task.flatMap(store.data.category(of:)))
+        let colour = store.data.settings.color(for: (entry.task ?? entry.trip).flatMap(store.data.category(of:)))
         let tint = isEvent ? Color.gray : isMeal ? Self.mealTint : isSleep ? Self.sleepTint : colour.tint
         return Button {
-            if let fixed = entry.event { event = fixed } else if let item = entry.meal { meal = item } else { block = entry.block }
+            if let fixed = entry.event { event = fixed } else if let trip = entry.trip { task = trip } else if let item = entry.meal { meal = item } else { block = entry.block }
         } label: {
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 3) {
                     if isEvent { Image(systemName: "lock.fill").font(.system(size: 8)) }
+                    if entry.trip != nil { Image(systemName: "map.fill").font(.system(size: 8)) }
                     if isSleep { Image(systemName: "moon.zzz.fill").font(.system(size: 8)) }
                     if isMeal {
                         Image(systemName: entry.meal?.status == .eaten ? "checkmark" : entry.meal?.status == .skipped ? "minus" : "fork.knife")
@@ -278,6 +287,13 @@ struct CalendarView: View {
                     Text("\(PlanEntry.dayTime(entry.start, now: entry.start))–\(PlanEntry.dayTime(entry.end, now: entry.start))" +
                          (entry.blocks.count > 1 ? " · \(entry.blocks.count) 段" : ""))
                         .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                // The stops, as many as fit.
+                if let rows = entry.trip?.trip?.rows {
+                    ForEach(rows.prefix(max(0, Int((height(of: entry) - 40) / 16)))) { row in
+                        Text("\(Trip.clock(row.from)) \(row.stop.title)").font(.caption2.monospacedDigit()).lineLimit(1)
+                            .strikethrough(store.data.isDone(row.stop))
+                    }
                 }
             }
             .padding(.horizontal, 5)

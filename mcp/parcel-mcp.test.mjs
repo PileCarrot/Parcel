@@ -94,9 +94,9 @@ test('MCP protocol over a local file', async () => {
   assert.equal(await handle({ jsonrpc: '2.0', method: 'notifications/initialized' }), null)
   const list = await handle({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
   assert.deepEqual(list.result.tools.map(t => t.name),
-    ['list_tasks', 'get_day', 'get_goals', 'get_focus_history', 'find_free_time', 'add_event', 'add_task', 'undo_added'])
+    ['list_tasks', 'get_day', 'get_goals', 'get_focus_history', 'find_free_time', 'add_event', 'add_task', 'add_trip', 'undo_added'])
   assert.ok(list.result.tools.every(t => !('run' in t) && !('write' in t)))
-  assert.deepEqual(list.result.tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), ['add_event', 'add_task', 'undo_added'])
+  assert.deepEqual(list.result.tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), ['add_event', 'add_task', 'add_trip', 'undo_added'])
   const call = await handle({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_day', arguments: { date: '2026-12-20' } } })
   assert.equal(call.result.structuredContent.plan[0].title, '画图')
   assert.equal(JSON.parse(call.result.content[0].text).date, '2026-12-20')

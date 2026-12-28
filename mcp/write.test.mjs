@@ -1,8 +1,8 @@
 // node --test mcp/   (no network)
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { normalize } from '../supabase/functions/_shared/parcel/data.mjs'
-import { addEvent, addTask, freeTime, fromLocal, removeAdded, writable } from '../supabase/functions/_shared/parcel/write.mjs'
+import { day, listTasks, normalize } from '../supabase/functions/_shared/parcel/data.mjs'
+import { addEvent, addTask, addTrip, freeTime, fromLocal, removeAdded, writable } from '../supabase/functions/_shared/parcel/write.mjs'
 
 const TZ = 'Europe/London'
 const now = new Date('2026-12-21T10:02:00Z')
@@ -49,6 +49,32 @@ test('an added task and event look like the app\'s own rows', () => {
   assert.ok(!('alarm' in event))
   assert.throws(() => addEvent(payload, { title: 'x', start: '2026-12-22 18:00', end: '2026-12-22 17:00' }, now, TZ))
   assert.throws(() => addTask(payload, { title: '  ' }, now, TZ))
+})
+
+test('a trip: times follow from the stops, a day puts it in the calendar', () => {
+  const payload = base()
+  const milk = addTask(payload, { title: '买牛奶', pomodoros: 1 }, now, TZ)
+  const stops = [{ title: '博物馆', minutes: 90 }, { task: '买牛奶' }, { title: ' 午饭 ', minutes: 60, at: '13:00', notes: '订了位' }, { title: '看展', at: '13:30' }]
+  const idea = addTrip(payload, { title: '一日', stops }, now, TZ)
+  assert.ok(!('day' in idea.trip) && idea.trip.start === 600 && idea.kind === '生活')
+  assert.deepEqual(idea.trip.stops.map(s => [s.title, s.minutes, s.at, s.taskID]),
+    [['博物馆', 90, undefined, undefined], ['买牛奶', 25, undefined, milk.id], ['午饭', 60, 780, undefined], ['看展', 30, 810, undefined]])
+  assert.equal(idea.estimate, 270) // 10:00 – 14:30, with the wait for lunch
+  assert.equal(payload.nodes.length, 1)
+  assert.equal(day(normalize(payload), '2026-12-23', TZ).events.length, 0)
+  const dated = addTrip(payload, { title: '定了', date: '2026-12-23', start: '11:00', stops: stops.slice(0, 1) }, now, TZ)
+  assert.deepEqual(day(normalize(payload), '2026-12-23', TZ).events, [{ title: '定了', start: '2026-12-23 11:00', end: '2026-12-23 12:30' }])
+  assert.equal(freeTime(normalize(payload), { date: '2026-12-23' }, TZ, now).free[1].start, '2026-12-23 12:30')
+  // A stop is done when its task is.
+  milk.status = '已完成'
+  const view = listTasks(normalize(payload), {}, TZ).tasks.find(t => t.title === '一日')
+  assert.equal(view.trip.date, '日期待定')
+  assert.deepEqual(view.trip.stops.map(s => [s.start, s.end, s.done]), [['10:00', '11:30', false], ['11:30', '11:55', true], ['13:00', '14:00', false], ['14:00', '14:30', false]])
+  for (const bad of [[], [{ title: ' ' }], [{ task: '买牛奶' }], [{ task: '没有' }], [{ title: 'x', at: '25:00' }], Array(51).fill({ title: 'x' })]) {
+    assert.throws(() => addTrip(payload, { title: 'x', stops: bad }, now, TZ))
+  }
+  assert.throws(() => addTrip(payload, { title: 'x', date: '下周', stops }, now, TZ))
+  assert.deepEqual(removeAdded(payload, dated.id, now), ['定了'])
 })
 
 test('only untouched rows the assistant added can be taken back', () => {

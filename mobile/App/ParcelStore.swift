@@ -92,6 +92,7 @@ final class ParcelStore: ObservableObject {
         var copy = data
         edit(&copy)
         copy.fileCategories()
+        copy.tidyTrips()
         copy.advanceRepeats()
         do { try copy.recordChanges(from: data, source: source) }
         catch { self.error = error.localizedDescription; return false }
@@ -104,12 +105,12 @@ final class ParcelStore: ObservableObject {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try copy.encoded().write(to: file, options: .atomic)
             let oldSession = data.active
-            let oldEvents = data.events
+            let oldEvents = data.allEvents
             data = copy
             canEdit = true
             if oldSession != copy.active { updateNotification(oldID: oldSession?.id) }
             updateMealNotifications()
-            if oldEvents != copy.events { updateEventAlerts() }
+            if oldEvents != copy.allEvents { updateEventAlerts() }
             return true
         } catch {
             self.error = error.localizedDescription
