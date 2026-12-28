@@ -114,6 +114,8 @@ extension ParcelData {
     /// Whether the scheduler may place a task: its 大类 counts (计入安排), or the user pinned this one.
     func isPlanned(_ task: WorkTask) -> Bool {
         let task = root(of: task)
+        // A 行程单 holds its time as a whole.
+        if task.trip != nil { return false }
         let info = info(task.category)
         // A project with steps is work to plan whatever its 大类 usually holds.
         if info.type.repeats && subtasks(of: task).isEmpty { return false }
@@ -241,7 +243,8 @@ extension ParcelData {
 
     /// The nearest deadline of a task or its unfinished steps.
     func nextDue(of task: WorkTask) -> Date? {
-        ([task.due] + subtasks(of: task).filter { $0.status != .done }.map(\.due)).compactMap { $0 }.min()
+        if let trip = task.trip { return Self.time(of: trip)?.end ?? trip.day }
+        return ([task.due] + subtasks(of: task).filter { $0.status != .done }.map(\.due)).compactMap { $0 }.min()
     }
 
     /// First-level tasks of a scope, all together. Finished ones sink to the bottom and leave a day later.
@@ -270,7 +273,7 @@ extension ParcelData {
             let planned = Set(plan.filter { $0.start < end && $0.end > day }.map { projectID(of: $0.taskID) ?? $0.taskID })
             return sorted(roots.filter { task in
                 type(of: task) == .checkIn || planned.contains(task.id) || task.pinned == true ||
-                    isPlanned(task) && nextDue(of: task).map { $0 < end } == true
+                    (isPlanned(task) || task.trip != nil) && nextDue(of: task).map { $0 < end } == true
             }, dragged: false)
         }
         switch scope {

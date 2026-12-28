@@ -1,4 +1,4 @@
-import { SYSTEM, TASK_SYSTEM, PLAN_SYSTEM, MANUAL_SYSTEM, LIST_SYSTEM, STYLES, EMOJI, NUDGE } from "./prompt.js";
+import { SYSTEM, TASK_SYSTEM, PLAN_SYSTEM, MANUAL_SYSTEM, LIST_SYSTEM, TRIP_SYSTEM, STYLES, EMOJI, NUDGE } from "./prompt.js";
 
 export function systemFor(tone) {
   const {style, emoji, nudge} = tone ?? {};
@@ -138,13 +138,28 @@ function listItems(items) {
   return items.map(i => i.trim());
 }
 
+// 行程单: a day out, said or pasted, as stops. Nothing but the text is sent.
+function tripContext({text}) {
+  if (!string(text,6000) || !text.trim()) throw Error();
+  return {text};
+}
+
+function tripStops(stops) {
+  if (!Array.isArray(stops) || stops.length > 30) throw Error();
+  return stops.map(({title,minutes,at,note}) => {
+    if (!string(title,100) || !title.trim() || !between(minutes,1440) ||
+        (at != null && !(typeof at === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(at))) || (note != null && !string(note,500))) throw Error();
+    return {title:title.trim(),minutes,...(at ? {at} : {}),...(note?.trim() ? {note:note.trim()} : {})};
+  });
+}
+
 const reply = (status, data = {error:status}) => Response.json(data, {status, headers:{"Cache-Control":"no-store"}});
 
 export async function handle(req, env, send = fetch) {
   if (req.method !== "POST") return reply(405);
   const authorization = req.headers.get("authorization") || "";
   if (!/^Bearer [^\s]+$/i.test(authorization)) return reply(401);
-  let input, system, extended, version, list;
+  let input, system, extended, version, list, trip;
   try {
     let size = 0;
     const reader = req.body.getReader();
@@ -158,9 +173,13 @@ export async function handle(req, env, send = fetch) {
     }
     const payload = JSON.parse(raw + decoder.decode());
     list = payload.mode === "list";
+    trip = payload.mode === "trip";
     if (list) {
       input = listContext(payload);
       system = LIST_SYSTEM;
+    } else if (trip) {
+      input = tripContext(payload);
+      system = TRIP_SYSTEM;
     } else {
       input = context(payload);
       version = payload.taskVersion;
@@ -192,7 +211,7 @@ export async function handle(req, env, send = fetch) {
       signal:AbortSignal.timeout(45000), redirect:"error",
       body:JSON.stringify({model:env("DEEPSEEK_MODEL") || "deepseek-flash",
         messages:[{role:"system",content:system},{role:"user",content:JSON.stringify(input)}],
-        response_format:{type:"json_object"},max_tokens:extended ? 3500 : 1500,stream:false,thinking:{type:"disabled"}})
+        response_format:{type:"json_object"},max_tokens:extended || trip ? 3500 : 1500,stream:false,thinking:{type:"disabled"}})
     });
     if (!response.ok) return failure(502,"provider");
     stage = "invalid_output";
@@ -200,6 +219,7 @@ export async function handle(req, env, send = fetch) {
     if (choice.finish_reason !== "stop") return failure(502,stage);
     const answer = JSON.parse(choice.message.content);
     if (list) return reply(200,{items:listItems(answer.items)});
+    if (trip) return reply(200,{stops:tripStops(answer.stops)});
     const {tasks,meals=[],plans=[],reply:message,needsClarification=false} = answer;
     if (!string(message,2000) || typeof needsClarification !== "boolean") return failure(502,stage);
     const validated = extended ? taskDrafts(tasks) : drafts(tasks);

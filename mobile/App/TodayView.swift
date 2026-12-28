@@ -131,6 +131,7 @@ struct TodayView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu("添加", systemImage: "plus") {
                     Button("任务") { task = WorkTask(due: WorkTask.endOfDay()) }
+                    Button("行程单") { task = WorkTask(category: TaskCategory.unsorted, trip: Trip()) }
                     Button("固定事件") { event = FixedEvent() }
                     Button("导入", systemImage: "square.and.arrow.down") { importing = true }
                 }
@@ -138,7 +139,9 @@ struct TodayView: View {
             }
         }
         .onAppear { zoomSource(zoom) }
-        .sheet(item: $task) { TaskEditor(task: $0) }
+        .sheet(item: $task) { task in
+            if task.trip != nil { TripView(task: task) } else { TaskEditor(task: task) }
+        }
         .sheet(item: $event) { EventEditor(event: $0) }
         .sheet(isPresented: $importing) { ImportView() }
         .fullScreenCover(item: $tool, onDismiss: {
@@ -242,6 +245,7 @@ struct TodayView: View {
         return HStack(spacing: 8) {
             Text(PlanEntry.dayTime(entry.start, now: now)).monospacedDigit()
             if entry.event != nil { Image(systemName: "lock").font(.caption) }
+            if entry.trip != nil { Image(systemName: "map").font(.caption) }
             if entry.meal != nil { Image(systemName: "fork.knife").font(.caption) }
             Text(entry.title).lineLimit(1)
             Spacer(minLength: 0)
@@ -623,7 +627,7 @@ struct PlanEditor: View {
 
     private func save() {
         let data = store.data
-        let overlaps = data.events.contains { $0.start < block.end && $0.end > block.start } ||
+        let overlaps = data.allEvents.contains { $0.start < block.end && $0.end > block.start } ||
             data.plan.contains { $0.id != block.id && $0.start < block.end && $0.end > block.start }
         guard let task = data.tasks.first(where: { $0.id == block.taskID }),
               !overlaps, block.start >= (task.earliest ?? .distantPast), block.end <= (task.due ?? .distantFuture)

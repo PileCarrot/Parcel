@@ -785,7 +785,7 @@ struct RecordEditor: View {
                 DatePicker("记录时间", selection: $record.date)
                 MenuPicker("任务", selection: $record.taskID) {
                     Text("无").tag(UUID?.none)
-                    ForEach(store.data.tasks) { Text($0.title).tag(Optional($0.id)) }
+                    ForEach(store.data.tasks.filter { $0.trip == nil || $0.id == record.taskID }) { Text($0.title).tag(Optional($0.id)) }
                     if let id = record.taskID, !store.data.tasks.contains(where: { $0.id == id }) {
                         Text("已删除任务").tag(Optional(id))
                     }

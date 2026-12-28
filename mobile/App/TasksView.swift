@@ -152,6 +152,7 @@ struct TasksView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu("添加", systemImage: "plus") {
                     Button("任务", action: add)
+                    Button("行程单", action: addTrip)
                     Button("固定事件") { sheet = .event(FixedEvent()) }
                     Button("导入", systemImage: "square.and.arrow.down") { sheet = .importing }
                 }
@@ -163,7 +164,8 @@ struct TasksView: View {
         }
         .sheet(item: $sheet) { sheet in
             switch sheet {
-            case .task(let task): TaskEditor(task: task, list: openList, added: added)
+            case .task(let task):
+                if task.trip != nil { TripView(task: task) } else { TaskEditor(task: task, list: openList, added: added) }
             case .category(let name, let list): CategoryEditor(name: name, list: list)
             case .list(let id): ListEditor(id: id)
             case .done: DoneTasksView()
@@ -313,6 +315,15 @@ struct TasksView: View {
             if inside.count == 1 { name = inside[0].name }
         }
         sheet = .task(store.data.draft(in: name))
+    }
+
+    /// In the open 大类, or the first of the open list, so it shows where it was added. Its menu changes that.
+    private func addTrip() {
+        var trip = WorkTask(category: TaskCategory.unsorted, trip: Trip())
+        if case .category(let name) = scope, !showingBranch { trip.category = name }
+        else if let first = store.data.categories?.first(where: { $0.listID != nil && $0.listID == openList }) { trip.category = first.name }
+        trip.isOptional = store.data.isInWishList(trip.category) ? true : nil
+        sheet = .task(trip)
     }
 
     /// Shows a new step inside its project, and says where a task went that isn't on this page.
@@ -481,11 +492,13 @@ struct TaskListView: View, Equatable {
         let done = store.data.isDone(task)
         let type = store.data.type(of: task)
         return Group {
+            if task.trip != nil { TripCard(task: task, compact: compact).onTapGesture { edit(task) } } else {
             switch type {
             case .pomodoro: pomodoroRow(task, done: done)
             case .checkIn: checkInRow(task)
             case .count: countRow(task)
             case .saved: savedRow(task)
+            }
             }
         }
         .padding(.vertical, 12).padding(.horizontal, compact ? 10 : 14)
@@ -1006,7 +1019,7 @@ struct FullTaskEditor: View {
                 Text("无").tag(UUID?.none)
                 // A finished project has left the page; a step added to it would be lost there.
                 ForEach(store.data.tasks.filter {
-                    $0.id == task.parentTaskID || $0.id != task.id && $0.parentTaskID == nil && !store.data.isDone($0)
+                    $0.id == task.parentTaskID || $0.id != task.id && $0.parentTaskID == nil && $0.trip == nil && !store.data.isDone($0)
                 }) {
                     Text($0.displayTitle).tag(Optional($0.id))
                 }
