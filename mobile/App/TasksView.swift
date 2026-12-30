@@ -166,7 +166,11 @@ struct TasksView: View {
             switch sheet {
             case .task(let task):
                 if task.trip != nil { TripView(task: task) } else { TaskEditor(task: task, list: openList, added: added) }
-            case .category(let name, let list): CategoryEditor(name: name, list: list)
+            case .category(let name, let list):
+                CategoryEditor(name: name, list: list) { new in
+                    // Renamed or merged: stay on it.
+                    if let name, saved == TaskScope.category(name).key { saved = TaskScope.category(new).key }
+                }
             case .list(let id): ListEditor(id: id)
             case .done: DoneTasksView()
             case .event(let event): EventEditor(event: event)
@@ -888,9 +892,12 @@ struct FullTaskEditor: View {
     @EnvironmentObject private var store: ParcelStore
     @Environment(\.dismiss) private var dismiss
     @Binding var task: WorkTask
+    @Binding var category: String?
+    @Binding var openedList: String?
+    let focus: FocusState<TaskField?>.Binding
     /// Adding asks where a task goes; opening one shows its notes and keeps that under 更多设置.
     let isNew: Bool
-    let addCategory: () -> Void
+    let addCategory: (UUID?) -> Void
     let saved: () -> Void
     @State private var delete = false
     @State private var more = false
@@ -901,19 +908,18 @@ struct FullTaskEditor: View {
         return store.data.isUnfamiliar(task) ? "第一次做 · 预估 × \(factor)" : "预估 × \(factor)"
     }
 
-    private var locked: String? { store.data.lockedCategory(project: task.parentTaskID) }
-
     private var incomplete: Bool {
-        (locked ?? task.category) == nil || task.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        task.category == nil || task.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("标题", text: $task.title)
+                    TextField("标题", text: $task.title).focused(focus, equals: .title)
                     // Reading and writing notes is what an existing task gets opened for.
                     TextField("备注", text: $task.notes, axis: .vertical).lineLimit(isNew ? 2... : 10...)
+                        .focused(focus, equals: .notes)
                 }
                 Section {
                     if isNew { placePickers }
@@ -988,7 +994,7 @@ struct FullTaskEditor: View {
             .navigationTitle(isNew ? "新建任务" : "任务详情").navigationBarTitleDisplayMode(.inline)
             .onAppear {
                 // It can't be saved without a 大类, so don't hide where to pick one.
-                if !isNew && (locked ?? task.category) == nil { more = true }
+                if !isNew && task.category == nil { more = true }
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
@@ -1014,33 +1020,17 @@ struct FullTaskEditor: View {
     }
 
     @ViewBuilder private var placePickers: some View {
-        if store.data.subtasks(of: task).isEmpty {
-            MenuPicker("项目", selection: $task.parentTaskID) {
-                Text("无").tag(UUID?.none)
-                // A finished project has left the page; a step added to it would be lost there.
-                ForEach(store.data.tasks.filter {
-                    $0.id == task.parentTaskID || $0.id != task.id && $0.parentTaskID == nil && $0.trip == nil && !store.data.isDone($0)
-                }) {
-                    Text($0.displayTitle).tag(Optional($0.id))
-                }
-            }
-        }
-        // Inside a project the 大类 is the project's; there is nothing to pick.
-        if let locked {
-            LabeledContent("大类", value: locked)
-        } else {
-            CategoryPicker(selection: $task.category, add: addCategory)
-        }
+        CategoryPicker(selection: $category, add: addCategory, opened: $openedList)
+        ProjectPicker(task: $task)
     }
 
     @ViewBuilder private var placeNote: some View {
-        if store.data.subtasks(of: task).isEmpty {
-            Text("选了项目，这件事就是那个项目里的一步，大类跟着项目走。")
+        if store.data.subtasks(of: task).isEmpty && !store.data.projects(for: task).isEmpty {
+            Text("选了项目，这件事就是那个项目里的一步。")
         }
     }
 
     private func save() {
-        if let locked { task.category = locked }
         guard task.category != nil else { return }
         if let due = task.due, let rule = task.repeats { task.due = rule.fitted(due) }
         store.data.settle(&task, was: store.data.tasks.first { $0.id == task.id })

@@ -239,6 +239,23 @@ extension ParcelData {
             .map { (list: $0.0, names: $0.1) }
     }
 
+    /// The unfinished projects a task can become a step of: those in its 大类. In a 大类 that isn't 番茄钟 work,
+    /// only what already has steps counts as one.
+    func projects(for task: WorkTask) -> [WorkTask] {
+        guard let category = task.category else { return [] }
+        let light = info(category).type != .pomodoro
+        return tasks.filter { other in
+            other.id == task.parentTaskID || other.id != task.id && other.parentTaskID == nil && other.trip == nil &&
+                (other.category ?? TaskCategory.unsorted) == category && !isDone(other) && (!light || !subtasks(of: other).isEmpty)
+        }
+    }
+
+    /// The 大类 was changed: a project in another one no longer goes with it.
+    func leaveProject(_ task: inout WorkTask) {
+        guard let project = tasks.first(where: { $0.id == task.parentTaskID }) else { return }
+        if (project.category ?? TaskCategory.unsorted) != (task.category ?? TaskCategory.unsorted) { task.parentTaskID = nil }
+    }
+
     // MARK: What the page shows
 
     /// The nearest deadline of a task or its unfinished steps.
@@ -380,6 +397,33 @@ extension ParcelData {
         changedList(of: info.name, from: from, now: now)
         unplan(now: now)
         return true
+    }
+
+    /// Puts two 大类 together under `name`. `kept`'s settings stay; the other one's tasks come after its own.
+    /// False when the name is empty or belongs to a third one.
+    @discardableResult
+    mutating func mergeCategories(_ kept: String, _ other: String, as name: String, now: Date = .now) -> Bool {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let known = Set((categories ?? []).map(\.name))
+        guard kept != other, known.isSuperset(of: [kept, other]), kept != TaskCategory.unsorted, other != TaskCategory.unsorted,
+              !name.isEmpty, name == kept || name == other || !known.contains(name) else { return false }
+        let from = info(other).listID
+        // Moves its tasks into or out of 想做 along with it, as dragging it to that list would.
+        if let index = categories?.firstIndex(where: { $0.name == other }) {
+            let list = info(kept).listID
+            categories?[index].listID = list
+            changedList(of: other, from: from, now: now)
+        }
+        let next = (tasks.filter { $0.category == kept }.compactMap(\.order).max() ?? -1) + 1
+        for index in tasks.indices where tasks[index].category == other {
+            tasks[index].category = kept
+            if tasks[index].parentTaskID == nil, let order = tasks[index].order { tasks[index].order = next + order }
+        }
+        categories?.removeAll { $0.name == other }
+        settings.categoryColors[other] = nil
+        var info = info(kept)
+        info.name = name
+        return saveCategory(info, replacing: kept, now: now)
     }
 
     /// Removes a 大类. Its tasks go to 待分类, which itself stays.

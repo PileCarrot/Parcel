@@ -2024,6 +2024,63 @@ struct CoreChecks {
         filing.tasks.append(WorkTask(title: "随手", category: "待分类"))
         precondition(filing.sidebarRows(folded: true).contains(.category("待分类")))
 
+        // Only projects of the picked 大类 can be joined, and changing the 大类 leaves one of another.
+        var picking = ParcelData()
+        picking.lists = [CategoryList(name: "学习工作"), CategoryList(name: "生活"), CategoryList(name: "想做", isWish: true)]
+        let studyList = picking.lists![0].id, lifeList = picking.lists![1].id, wishList = picking.lists![2].id
+        picking.categories = [CategoryInfo(name: "学业", listID: studyList), CategoryInfo(name: "求职", listID: studyList),
+                              CategoryInfo(name: "旅行与文化", listID: lifeList), CategoryInfo(name: "想试的菜谱", listID: wishList, type: .saved, planned: false),
+                              CategoryInfo(name: "兴趣", listID: wishList)]
+        let essay = WorkTask(title: "期末报告", category: "学业"), cv = WorkTask(title: "投递", category: "求职")
+        let dish = WorkTask(title: "收藏的菜", category: "想试的菜谱", isOptional: true)
+        picking.tasks = [essay, cv, dish]
+        var part = WorkTask(category: "学业", parentTaskID: essay.id)
+        precondition(picking.projects(for: part).map(\.id) == [essay.id] && picking.projects(for: WorkTask()).isEmpty)
+        precondition(picking.projects(for: WorkTask(category: "想试的菜谱")).isEmpty)
+        picking.leaveProject(&part); precondition(part.parentTaskID == essay.id)
+        part.category = "求职"; picking.leaveProject(&part); precondition(part.parentTaskID == nil)
+
+        // Guessing a 大类 from the words.
+        precondition(picking.guessCategory(title: "伦敦 某某书店") == "旅行与文化")
+        precondition(picking.guessCategory(title: "番茄炒蛋") == "想试的菜谱" && picking.guessCategory(title: "学做红烧肉") == "想试的菜谱")
+        precondition(picking.guessCategory(title: "申请伦敦的实习") == "求职")
+        precondition(picking.guessCategory(title: "改 CV") == "求职" && picking.guessCategory(title: "随便写点") == nil && picking.guessCategory(title: "") == nil)
+        precondition(picking.guessCategory(title: "看这个", notes: "周末去看展览") == "旅行与文化")
+        // Where similar tasks went before counts too; one word in common doesn't.
+        precondition(picking.guessCategory(title: "色彩练习第二课") == nil)
+        picking.tasks.append(WorkTask(title: "色彩练习第一课", category: "兴趣", isOptional: true))
+        precondition(picking.guessCategory(title: "色彩练习第二课") == "兴趣" && picking.guessCategory(title: "色彩") == nil)
+        // Two that fit alike: the open list's.
+        picking.categories! += [CategoryInfo(name: "想去的城市", listID: wishList)]
+        precondition(picking.guessCategory(title: "巴黎") == "旅行与文化" && picking.guessCategory(title: "巴黎", list: wishList) == "想去的城市")
+
+        // Merging: the first one's settings, both one's tasks, any free name.
+        var merging = picking
+        merging.settings.categoryColors = ["学业": .purple, "求职": .gray]
+        merging.tasks[0].order = 0; merging.tasks[1].order = 0
+        precondition(!merging.mergeCategories("学业", "求职", as: "兴趣") && !merging.mergeCategories("学业", "学业", as: "学业"))
+        precondition(!merging.mergeCategories("学业", "求职", as: " ") && !merging.mergeCategories("学业", "待分类", as: "学业"))
+        precondition(merging.tasks == picking.tasks.enumerated().map { var t = $1; if $0 < 2 { t.order = 0 }; return t })
+        var plain = merging
+        precondition(plain.mergeCategories("学业", "求职", as: "学业") && plain.info("学业").listID == studyList)
+        precondition(plain.shown(.category("学业")).map(\.title) == ["期末报告", "投递"] && !plain.categories!.contains { $0.name == "求职" })
+        precondition(plain.settings.categoryColors == ["学业": .purple])
+        // Under the other one's name, and under a new one.
+        var other = merging
+        precondition(other.mergeCategories("学业", "求职", as: "求职") && other.tasks.prefix(2).allSatisfy { $0.category == "求职" })
+        precondition(other.settings.categoryColors == ["求职": .purple])
+        var fresh = merging
+        precondition(fresh.mergeCategories("学业", "求职", as: " 正事 ") && fresh.tasks.prefix(2).allSatisfy { $0.category == "正事" })
+        // Into 想做: optional, and an overdue deadline is taken off so nothing gets deleted. Steps go along.
+        merging.tasks[0].due = day
+        merging.tasks.append(WorkTask(title: "查资料", category: "学业", parentTaskID: essay.id))
+        precondition(merging.mergeCategories("兴趣", "学业", as: "兴趣", now: day.addingTimeInterval(86400)))
+        precondition(merging.tasks.filter { $0.category == "兴趣" }.count == 3 && merging.tasks[0].isOptional == true && merging.tasks[0].due == nil)
+        // Out of it: has to be done again.
+        precondition(merging.mergeCategories("求职", "兴趣", as: "求职") && merging.tasks[0].isOptional == nil)
+        merging.fileCategories()
+        try merging.validate()
+
         // Old backups decode without plans.
         data.mealPlans = nil
         let restored = try ParcelData.decode(data.encoded())
