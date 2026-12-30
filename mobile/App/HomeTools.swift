@@ -121,6 +121,8 @@ struct QuickListView: View {
     @State private var editing: QuickItem?
     @State private var edited = ""
     @State private var ticks = 0
+    /// Ticked on the home card just now.
+    @State private var leaving: Set<UUID> = []
     /// How tall the lines are, which is how much of the receipt has come out of the printer.
     @State private var printed: CGFloat = 0
     /// Each tick's place on screen, where its confetti comes from.
@@ -130,6 +132,9 @@ struct QuickListView: View {
     @State private var lifted = false
 
     private var items: [QuickItem] { store.data.quickList ?? [] }
+    /// The home card shows what is left, from the top. A line ticked there stays long enough to see it struck out,
+    /// and to take it back.
+    private var left: [QuickItem] { items.filter { !$0.done || leaving.contains($0.id) } }
     private var full: Bool { expand == nil }
     /// 常用列表 are out to pick from.
     private var picks: Bool { full && !items.contains { $0.routine == true } }
@@ -274,7 +279,7 @@ struct QuickListView: View {
     private var card: some View {
         ScrollViewReader { reader in
             ScrollView {
-                VStack(spacing: 0) { ForEach(items) { line($0).padding(.horizontal, 16).id($0.id) } }
+                VStack(spacing: 0) { ForEach(left) { line($0).padding(.horizontal, 16).id($0.id) } }
             }
             .scrollIndicators(.hidden)
             .scrollBounceBehavior(.basedOnSize)
@@ -283,12 +288,14 @@ struct QuickListView: View {
             // Once the new line is laid out, and after that pass.
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { old, tall in
                 printed = tall
-                guard old > 0, tall > old, let last = items.last else { return }
+                guard typing, old > 0, tall > old, let last = left.last else { return }
                 Task { withAnimation { reader.scrollTo(last.id, anchor: .bottom) } }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
-                if let last = items.last { withAnimation { reader.scrollTo(last.id, anchor: .bottom) } }
+                if typing, let last = left.last { withAnimation { reader.scrollTo(last.id, anchor: .bottom) } }
             }
+            // Done adding: back to the first thing to do.
+            .onChange(of: typing) { if !typing, let first = left.first { withAnimation { reader.scrollTo(first.id, anchor: .top) } } }
         }
     }
 
@@ -413,9 +420,18 @@ struct QuickListView: View {
     }
 
     private func tick(_ item: QuickItem) {
+        // First, or the card would drop the line the moment it is done.
+        if !full && !item.done { leaving.insert(item.id) }
         guard withAnimation(.snappy, { store.change { $0.toggleQuick(item.id) } }), !item.done else { return }
         ticks += 1
         let finished = items.allSatisfy(\.done)
+        if !full {
+            Task {
+                try? await Task.sleep(for: .seconds(1.4))
+                // Once everything is done the whole list goes, all together.
+                if !items.allSatisfy(\.done) { withAnimation(.snappy) { _ = leaving.remove(item.id) } }
+            }
+        }
         if let frame = frames[item.id] { Sparks.shared.pop(at: CGPoint(x: frame.midX, y: frame.midY)) }
         if finished { Sparks.shared.rain() }
         // A sound would take the microphone's audio session.

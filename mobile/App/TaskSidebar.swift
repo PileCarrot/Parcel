@@ -53,6 +53,11 @@ struct TaskSidebar: View, Equatable {
     @Binding var sheet: TaskSheet?
     /// The unfolded lines, once the lines below have made room for them.
     @State private var unfolded = false
+    /// Two 大类 between two fingers, and how far they have been pushed together, 0 to 1.
+    @State private var pinched: CategoryPair?
+    @State private var squeeze: CGFloat = 0
+    @State private var merging: CategoryPair?
+    @State private var lines = SidebarLines()
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.folded == b.folded && a.progress == b.progress && a.fullWidth == b.fullWidth && a.scope == b.scope && a.entries == b.entries
@@ -76,7 +81,7 @@ struct TaskSidebar: View, Equatable {
                     line(.list(id), name, short: name.railLabel, bold: true)
                 case .category(let name):
                     line(.category(name), name, short: name.railLabel,
-                         inside: data.info(name).listID != nil)
+                         inside: data.info(name).listID != nil, category: name)
                 }
             }
             // Long-press and drag. A 大类 joins the list it lands under.
@@ -107,6 +112,24 @@ struct TaskSidebar: View, Equatable {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .scrollIndicators(.hidden)
+        .scrollDisabled(pinched != nil)
+        // Two fingers pushing two 大类 together make them one.
+        .gesture(SqueezePinch(began: { a, b in
+            guard !folded, let pair = lines.pair(a, b, in: rows) else { return }
+            squeeze = 0
+            pinched = pair
+        }, changed: { scale in
+            lines.touched = .now
+            if pinched != nil { squeeze = min(1, max(0, (1 - scale) / 0.4)) }
+        }, ended: { done in
+            lines.touched = .now
+            if done, squeeze > 0.7 { merging = pinched }
+            withAnimation(.snappy) { pinched = nil; squeeze = 0 }
+        }))
+        .sensoryFeedback(.impact, trigger: squeeze > 0.7) { _, close in close }
+        .modifier(MergeAlert(pair: $merging) { pair, name in
+            if case .category(let open) = scope, pair.has(open) { select(.category(name)) }
+        })
         .environment(\.defaultMinListRowHeight, 10)
         .contentMargins(.top, 8, for: .scrollContent)
         .contentMargins(.bottom, 40, for: .scrollContent)
@@ -115,6 +138,13 @@ struct TaskSidebar: View, Equatable {
             guard !Task.isCancelled else { return }
             withAnimation(folded ? nil : .easeOut(duration: 0.16)) { unfolded = !folded }
         }
+    }
+
+    /// Pinched lines follow the fingers towards each other.
+    private func shift(_ name: String) -> CGFloat {
+        guard let pinched, let first = lines.frames[pinched.first], let second = lines.frames[pinched.second] else { return 0 }
+        let gap = min(24, (second.midY - first.midY) / 4) * squeeze
+        return name == pinched.first ? gap : name == pinched.second ? -gap : 0
     }
 
     private var divider: some View {
@@ -134,15 +164,27 @@ struct TaskSidebar: View, Equatable {
     }
 
     private func line(_ target: TaskScope, _ name: String, short: String,
-                      bold: Bool = false, inside: Bool = false) -> some View {
+                      bold: Bool = false, inside: Bool = false, category: String? = nil) -> some View {
+        let held = category.map { pinched?.has($0) == true } ?? false
         let selected = isSelected(target)
-        return Button { if selected { toggle() } else { select(target) } } label: {
+        return Button {
+            // Lifting the fingers after a pinch isn't a tap.
+            guard pinched == nil, Date.now.timeIntervalSince(lines.touched) > 0.4 else { return }
+            if selected { toggle() } else { select(target) }
+        } label: {
             label(name, short: short, counting: target, bold: bold, inside: inside, selected: selected)
         }
         .buttonStyle(.plain)
+        .background(Orbital.mint.opacity(held ? 0.35 + 0.4 * squeeze : 0), in: RoundedRectangle(cornerRadius: 10))
         .modifier(Detail(opacity: inside ? detailOpacity : 1, hides: inside, shown: unfolded, progress: progress))
         .accessibilityLabel(name)
         .accessibilityAddTraits(selected ? .isSelected : [])
+        .offset(y: category.map(shift) ?? 0)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+            if let category { lines.frames[category] = frame }
+        }
+        .onDisappear { if let category { lines.frames[category] = nil } }
+        // Outermost: a row's insets set any deeper are lost.
         .modifier(SidebarLine())
     }
 
@@ -196,6 +238,101 @@ struct TaskSidebar: View, Equatable {
         .frame(minHeight: 44)
         .frame(width: currentWidth - 8, alignment: .leading)
         .contentShape(Rectangle())
+    }
+}
+
+/// Two 大类 about to become one, the upper one first.
+struct CategoryPair: Equatable {
+    let first: String
+    let second: String
+    func has(_ name: String) -> Bool { name == first || name == second }
+}
+
+/// Where the 大类 are on screen. Not observed: only read when two fingers come down.
+@MainActor
+private final class SidebarLines {
+    var frames: [String: CGRect] = [:]
+    /// The last moment of a pinch.
+    var touched = Date.distantPast
+
+    /// The 大类 under two fingers. Both on one line means it and the neighbour the fingers are closer to.
+    func pair(_ a: CGPoint, _ b: CGPoint, in rows: [SidebarRow]) -> CategoryPair? {
+        let names = rows.compactMap { row -> String? in
+            if case .category(let name) = row, name != TaskCategory.unsorted, frames[name] != nil { name } else { nil }
+        }
+        func nearest(_ y: CGFloat, but other: String? = nil) -> String? {
+            names.filter { $0 != other }.min { abs(frames[$0]!.midY - y) < abs(frames[$1]!.midY - y) }
+                .flatMap { abs(frames[$0]!.midY - y) < 60 ? $0 : nil }
+        }
+        let top = min(a.y, b.y), bottom = max(a.y, b.y)
+        guard var first = nearest(top), var second = nearest(bottom) else { return nil }
+        if first == second {
+            guard let other = nearest((top + bottom) / 2, but: first) else { return nil }
+            second = other
+        }
+        if frames[first]!.midY > frames[second]!.midY { swap(&first, &second) }
+        return CategoryPair(first: first, second: second)
+    }
+}
+
+/// Asks what two 大类 are called together, then merges them.
+struct MergeAlert: ViewModifier {
+    @EnvironmentObject private var store: ParcelStore
+    @Binding var pair: CategoryPair?
+    let merged: (CategoryPair, String) -> Void
+    @State private var name = ""
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: pair) { if let pair { name = pair.first } }
+            .alert("合并「\(pair?.first ?? "")」和「\(pair?.second ?? "")」",
+                   isPresented: Binding(get: { pair != nil }, set: { if !$0 { pair = nil } }), presenting: pair) { pair in
+                TextField("名字", text: $name)
+                Button("取消", role: .cancel) {}
+                Button("合并") { merge(pair) }
+            } message: { pair in
+                Text("任务会放到一起，沿用「\(pair.first)」的设置。合并后不能撤销。")
+            }
+    }
+
+    private func merge(_ pair: CategoryPair) {
+        let new = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        var done = false
+        let saved = store.change { done = $0.mergeCategories(pair.first, pair.second, as: new) }
+        if !done { store.error = new.isEmpty ? "合并后的大类要有名字" : "已经有叫「\(new)」的大类了" } else if saved { merged(pair, new) }
+    }
+}
+
+/// Two fingers moving together, up and down. Lets the list keep its own gestures.
+private struct SqueezePinch: UIGestureRecognizerRepresentable {
+    let began: (CGPoint, CGPoint) -> Void
+    let changed: (CGFloat) -> Void
+    let ended: (Bool) -> Void
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizer(_ recognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPinchGestureRecognizer {
+        let pinch = UIPinchGestureRecognizer()
+        pinch.delegate = context.coordinator
+        return pinch
+    }
+
+    func handleUIGestureRecognizerAction(_ pinch: UIPinchGestureRecognizer, context: Context) {
+        switch pinch.state {
+        case .began:
+            guard pinch.numberOfTouches == 2 else { return }
+            began(pinch.location(ofTouch: 0, in: nil), pinch.location(ofTouch: 1, in: nil))
+            changed(pinch.scale)
+        case .changed: changed(pinch.scale)
+        case .ended: ended(true)
+        case .cancelled, .failed: ended(false)
+        default: break
+        }
     }
 }
 

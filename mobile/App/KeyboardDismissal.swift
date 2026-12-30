@@ -37,7 +37,8 @@ struct KeyboardDismissal: UIViewRepresentable {
         func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             var view = touch.view
             while let here = view {
-                if here is UITextInput { return false }
+                // An alert moves down when the keyboard goes, from under the finger on its button.
+                if here is UITextInput || here.next is UIAlertController { return false }
                 view = here.superview
             }
             return true
